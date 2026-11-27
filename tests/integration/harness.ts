@@ -318,6 +318,7 @@ export interface IntegrationHarness {
 
 export async function createIntegrationHarness(opts?: {
   ownerId?: number;
+  extraAllowedUserIds?: number[];
   approvalMode?: "auto_all" | "auto_readonly" | "ask";
   webhookSecret?: string;
 }): Promise<IntegrationHarness> {
@@ -337,7 +338,7 @@ export async function createIntegrationHarness(opts?: {
   const config: AppConfig = AppConfigSchema.parse({
     telegram: {
       botToken,
-      allowedUserIds: [ownerId],
+      allowedUserIds: [ownerId, ...(opts?.extraAllowedUserIds ?? [])],
       streamThrottleMs: 150,
       draftHeartbeatMs: 3000,
       preferRichMessages: true,

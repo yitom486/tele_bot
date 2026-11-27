@@ -10,7 +10,8 @@ export function createTurnRoutes(
   const route = new Hono<AppHonoEnv>();
 
   route.get("/sessions/:id/turns", (c) => {
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     const limit = Number(c.req.query("limit") ?? 30);
     const offset = Number(c.req.query("offset") ?? 0);
     const turns = turnUseCases.listTurns(session.id, limit, offset);
@@ -18,8 +19,9 @@ export function createTurnRoutes(
   });
 
   route.get("/turns/:turnId", (c) => {
+    const user = c.get("user");
     const turnId = c.req.param("turnId");
-    const detail = turnUseCases.getTurnDetail(turnId);
+    const detail = turnUseCases.getTurnDetail(turnId, user.id);
     if (!detail) {
       return c.json({ ok: false, error: "Turn not found" }, 404);
     }

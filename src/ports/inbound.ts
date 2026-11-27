@@ -73,7 +73,8 @@ export interface SessionUseCases {
     username?: string;
   }): BootstrapResponseDto;
   getActiveSessionRecord(sessionId: string): SessionRecord | null;
-  getLatestChatId(): number | null;
+  getSessionOwnerId(sessionId: string): number | null;
+  getLatestChatId(userId?: number): number | null;
   setActiveSession(userId: number | undefined, sessionId: string): void;
   createIsolatedSession(params: CreateIsolatedSessionParams): Promise<CreateIsolatedSessionResult>;
   getSessionState(
@@ -101,7 +102,10 @@ export interface TurnUseCases {
   cancelTurn(sessionId: string): Promise<void>;
   isSessionTurnRunning(sessionId: string): boolean;
   listTurns(sessionId: string, limit?: number, offset?: number): TurnRecord[];
-  getTurnDetail(turnId: string): {
+  getTurnDetail(
+    turnId: string,
+    userId?: number,
+  ): {
     turn: TurnRecord;
     session: SessionRuntimeSnapshot | null;
   } | null;
@@ -111,9 +115,14 @@ export interface WorkspaceUseCases {
   listSessionFiles(
     sessionId: string,
     relPath: string,
+    userId?: number,
   ): Promise<{ relPath: string; entries: WorkspaceDirEntryDto[] }>;
-  readSessionFile(sessionId: string, relPath: string): Promise<WorkspaceFileContentDto>;
-  getSessionGitDiff(sessionId: string): Promise<WorkspaceGitDiffDto>;
+  readSessionFile(
+    sessionId: string,
+    relPath: string,
+    userId?: number,
+  ): Promise<WorkspaceFileContentDto>;
+  getSessionGitDiff(sessionId: string, userId?: number): Promise<WorkspaceGitDiffDto>;
 }
 
 export interface NotificationUseCases {

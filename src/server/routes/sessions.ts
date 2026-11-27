@@ -49,7 +49,10 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     const body = await parseJsonBody(c, CreateSessionBodySchema);
     const runtimeId = body.runtimeId || config.runtimes.defaultRuntime;
     const workspacePath = body.workspacePath || config.workspaces.defaultWorkspace;
-    const chatId = body.chatId ?? sessionUseCases.getLatestChatId() ?? user.id;
+    if (body.chatId !== undefined && body.chatId !== user.id) {
+      return c.json({ ok: false, error: "Forbidden: cannot create session for another user chat" }, 403);
+    }
+    const chatId = body.chatId ?? sessionUseCases.getLatestChatId(user.id) ?? user.id;
 
     const res = await sessionUseCases.createIsolatedSession({
       chatId,
@@ -67,7 +70,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.patch("/sessions/:id", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     const body = await parseJsonBody(c, PatchSessionBodySchema);
 
     let view = await sessionUseCases.getSessionState(session.id);
@@ -81,20 +84,23 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
   });
 
   route.delete("/sessions/:id", async (c) => {
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     await sessionUseCases.archiveSession(session.id);
     return c.json({ ok: true });
   });
 
   route.get("/sessions/:id/state", async (c) => {
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     const connect = c.req.query("connect") === "1";
     const view = await sessionUseCases.getSessionState(session.id, { connect });
     return c.json({ view });
   });
 
   route.post("/sessions/:id/config", async (c) => {
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     const body = await parseJsonBody(c, UpdateConfigBodySchema);
     const res = await sessionUseCases.updateConfig(session.id, body);
     if (!res.ok) {
@@ -104,19 +110,22 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
   });
 
   route.post("/sessions/:id/quota/refresh", async (c) => {
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     const { view } = await sessionUseCases.refreshQuota(session.id);
     return c.json({ ok: true, view });
   });
 
   route.post("/sessions/:id/reconnect", async (c) => {
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     const { view } = await sessionUseCases.reconnectSession(session.id);
     return c.json({ ok: true, view });
   });
 
   route.post("/sessions/:id/stop", async (c) => {
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     if (turnUseCases) {
       await turnUseCases.cancelTurn(session.id);
     }
@@ -125,7 +134,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.post("/sessions/:id/prompt", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
     const body = await parseJsonBody(c, SendPromptBodySchema);
     if (!turnUseCases) {
       return c.json({ ok: false, error: "Turn service unavailable" }, 503);

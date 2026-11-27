@@ -24,6 +24,13 @@ export function nextApprovalModeCycle(current: ApprovalMode): ApprovalMode {
   }
 }
 
+export function isSessionOwnedByUser(
+  session: Pick<SessionRecord, "ownerUserId" | "chatId">,
+  userId: number,
+): boolean {
+  return session.ownerUserId === userId || session.chatId === userId;
+}
+
 export function clampTurnPagination(
   limit?: number,
   offset?: number,

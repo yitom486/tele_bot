@@ -137,6 +137,7 @@ describe("Telegram Rich Renderer", () => {
       record: {
         id: "sess-ui-1",
         chatId: 1,
+        ownerUserId: 1,
         threadId: 100,
         runtimeId: "antigravity-cli",
         workspaceRoot: "/home/tty123/projects/go/simhub-MDD",

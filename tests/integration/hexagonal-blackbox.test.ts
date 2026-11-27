@@ -466,4 +466,83 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       await h.dispose();
     }
   });
+
+  test("9. Multi-user allowlist isolation scopes sessions, turns, workspace files, and WebSocket streams per user", async () => {
+    const userA = 10001;
+    const userB = 20002;
+    const h = await createIntegrationHarness({
+      ownerId: userA,
+      extraAllowedUserIds: [userB],
+    });
+    try {
+      const wsA = await h.connectWs(userA);
+      const wsB = await h.connectWs(userB);
+
+      // User A creates a session and completes a turn
+      const createRes = await h.apiFetch(
+        "/api/sessions",
+        {
+          method: "POST",
+          body: JSON.stringify({ runtimeId: "antigravity-cli", workspacePath: h.wsA }),
+        },
+        userA,
+      );
+      expect(createRes.status).toBe(200);
+      const { session: sessA } = (await createRes.json()) as { session: SessionSummaryDto };
+
+      h.acp.resetGate();
+      h.acp.nextScript = { answerChunks: ["User A private response"], waitForGate: true };
+      const promptRes = await h.apiFetch(
+        `/api/sessions/${sessA.id}/prompt`,
+        { method: "POST", body: JSON.stringify({ prompt: "Secret A" }) },
+        userA,
+      );
+      expect(promptRes.status).toBe(202);
+      await h.acp.waitUntilGateEntered();
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Late WS for User B sees ZERO activeStreams
+      const lateWsB = await h.connectWs(userB);
+      const lateHelloB = lateWsB.events.find((e) => e.type === "hello");
+      expect(lateHelloB?.type).toBe("hello");
+      if (lateHelloB?.type === "hello") {
+        expect(lateHelloB.activeStreams ?? []).toHaveLength(0);
+      }
+      lateWsB.close();
+
+      h.acp.releaseGate();
+      await wsA.waitForEvent((e) => e.type === "turn_finished");
+      await h.waitForSessionIdle(sessA.id);
+
+      // User B must NOT receive any of User A's turn/session events
+      expect(wsB.events.filter((e) => e.type !== "hello")).toHaveLength(0);
+
+      // User B bootstrap/sessions list must be empty
+      const bootB = (await (await h.apiFetch("/api/bootstrap", undefined, userB)).json()) as BootstrapResponseDto;
+      expect(bootB.sessions).toHaveLength(0);
+
+      // Cross-user REST endpoints must return 403
+      const turnIdA = h.container.repo.listTurnsBySession(sessA.id)[0].id;
+      expect((await h.apiFetch(`/api/sessions/${sessA.id}/state`, undefined, userB)).status).toBe(403);
+      expect((await h.apiFetch(`/api/sessions/${sessA.id}/files`, undefined, userB)).status).toBe(403);
+      expect((await h.apiFetch(`/api/turns/${turnIdA}`, undefined, userB)).status).toBe(403);
+      expect(
+        (
+          await h.apiFetch(
+            `/api/sessions/${sessA.id}/config`,
+            { method: "POST", body: JSON.stringify({ showThinking: true }) },
+            userB,
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (await h.apiFetch(`/api/sessions/${sessA.id}`, { method: "DELETE" }, userB)).status,
+      ).toBe(403);
+
+      wsA.close();
+      wsB.close();
+    } finally {
+      await h.dispose();
+    }
+  });
 });

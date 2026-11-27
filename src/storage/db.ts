@@ -32,6 +32,7 @@ export function migrateDatabase(db: Database): void {
       status_message_id INTEGER,
       widget_message_id INTEGER,
       archived INTEGER NOT NULL DEFAULT 0,
+      owner_user_id INTEGER,
       custom_title TEXT,
       agent_title TEXT,
       title_locked INTEGER NOT NULL DEFAULT 0,
@@ -89,6 +90,7 @@ export function migrateDatabase(db: Database): void {
       ON turns(session_id, created_at DESC);
   `);
 
+  ensureColumn(db, "sessions", "owner_user_id", "INTEGER");
   ensureColumn(db, "sessions", "custom_title", "TEXT");
   ensureColumn(db, "sessions", "agent_title", "TEXT");
   ensureColumn(db, "sessions", "title_locked", "INTEGER NOT NULL DEFAULT 0");

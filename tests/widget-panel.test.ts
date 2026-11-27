@@ -29,6 +29,7 @@ describe("Bot API 10.4 Interactive Control Panel Widget", () => {
       record: {
         id: "12345678-1234-1234-1234-123456789012",
         chatId: 1,
+        ownerUserId: 1,
         threadId: 2,
         runtimeId: "antigravity-cli",
         workspaceRoot: "/home/tty123/projects/very-long-workspace-folder-name-that-might-overflow",

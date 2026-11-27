@@ -1,5 +1,9 @@
-import type { SessionRuntimeSnapshot, TurnRecord } from "../domain/models";
-import { clampTurnPagination } from "../domain/rules";
+import {
+  SessionAccessDeniedError,
+  type SessionRuntimeSnapshot,
+  type TurnRecord,
+} from "../domain/models";
+import { clampTurnPagination, isSessionOwnedByUser } from "../domain/rules";
 import type { ExecuteTurnParams, TurnUseCases } from "../ports/inbound";
 import type {
   AgentRuntimePort,
@@ -134,12 +138,21 @@ export class TurnService implements TurnUseCases {
     return this.deps.repo.listTurnsBySession(sessionId, safeLimit, safeOffset);
   }
 
-  getTurnDetail(turnId: string): {
+  getTurnDetail(
+    turnId: string,
+    userId?: number,
+  ): {
     turn: TurnRecord;
     session: SessionRuntimeSnapshot | null;
   } | null {
     const turn = this.deps.repo.getTurnById(turnId);
     if (!turn) return null;
+    if (userId !== undefined) {
+      const owning = this.deps.repo.getSessionById(turn.sessionId);
+      if (!owning || !isSessionOwnedByUser(owning, userId)) {
+        throw new SessionAccessDeniedError(turn.sessionId);
+      }
+    }
     const session = this.deps.runtime.getRuntimeView(turn.sessionId);
     return { turn, session };
   }

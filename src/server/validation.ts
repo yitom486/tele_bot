@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import type { z } from "zod";
 import type { SessionRecord } from "../domain/models";
+import { isSessionOwnedByUser } from "../domain/rules";
 import type { SessionUseCases } from "../ports/inbound";
 import type { AppHonoEnv } from "./middleware/auth";
 
@@ -32,10 +33,14 @@ export async function parseJsonBody<T>(c: Context<AppHonoEnv>, schema: z.ZodType
 export function requireActiveSession(
   sessionUseCases: SessionUseCases,
   sessionId: string,
+  userId?: number,
 ): SessionRecord {
   const session = sessionUseCases.getActiveSessionRecord(sessionId);
   if (!session) {
     throw new HttpRequestError(404, "Session not found");
+  }
+  if (userId !== undefined && !isSessionOwnedByUser(session, userId)) {
+    throw new HttpRequestError(403, "Forbidden: session belongs to another user");
   }
   return session;
 }

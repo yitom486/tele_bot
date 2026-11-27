@@ -39,6 +39,7 @@ interface RawSessionRow {
   status_message_id: number | null;
   widget_message_id: number | null;
   archived: number;
+  owner_user_id: number | null;
   custom_title: string | null;
   agent_title: string | null;
   title_locked: number;
@@ -50,6 +51,7 @@ function mapSessionRow(row: RawSessionRow): SessionRecord {
   return {
     id: row.id,
     chatId: row.chat_id,
+    ownerUserId: row.owner_user_id ?? row.chat_id,
     threadId: row.thread_id,
     runtimeId: row.runtime_id,
     workspaceRoot: row.workspace_root,
@@ -91,35 +93,49 @@ export class BotRepository implements SessionRepositoryPort {
     return row ? mapSessionRow(row) : null;
   }
 
-  listSessions(options?: { chatId?: number; includeArchived?: boolean; limit?: number }): SessionRecord[] {
+  listSessions(options?: {
+    chatId?: number;
+    ownerUserId?: number;
+    includeArchived?: boolean;
+    limit?: number;
+  }): SessionRecord[] {
     const includeArchived = options?.includeArchived ?? false;
     const limit = options?.limit ?? 50;
-    if (options?.chatId !== undefined) {
-      const sql = includeArchived
-        ? "SELECT * FROM sessions WHERE chat_id = ? ORDER BY updated_at DESC LIMIT ?"
-        : "SELECT * FROM sessions WHERE chat_id = ? AND archived = 0 ORDER BY updated_at DESC LIMIT ?";
-      return this.db.query<RawSessionRow, [number, number]>(sql).all(options.chatId, limit).map(mapSessionRow);
+    const clauses: string[] = [];
+    const params: Array<number> = [];
+    if (!includeArchived) {
+      clauses.push("archived = 0");
     }
-    const sql = includeArchived
-      ? "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?"
-      : "SELECT * FROM sessions WHERE archived = 0 ORDER BY updated_at DESC LIMIT ?";
-    return this.db.query<RawSessionRow, [number]>(sql).all(limit).map(mapSessionRow);
+    if (options?.chatId !== undefined) {
+      clauses.push("chat_id = ?");
+      params.push(options.chatId);
+    }
+    if (options?.ownerUserId !== undefined) {
+      clauses.push("(owner_user_id = ? OR (owner_user_id IS NULL AND chat_id = ?))");
+      params.push(options.ownerUserId, options.ownerUserId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const sql = `SELECT * FROM sessions ${where} ORDER BY updated_at DESC LIMIT ?`;
+    params.push(limit);
+    return this.db.query<RawSessionRow, number[]>(sql).all(...params).map(mapSessionRow);
   }
 
   createSessionRecord(input: CreateSessionInput): SessionRecord {
     const id = input.id ?? randomUUID();
     const now = Date.now();
+    const ownerUserId = input.ownerUserId ?? input.chatId;
     this.db
       .query(
         `INSERT INTO sessions (
-          id, chat_id, thread_id, runtime_id, workspace_root, acp_session_id,
+          id, chat_id, owner_user_id, thread_id, runtime_id, workspace_root, acp_session_id,
           title, approval_mode, code_mode, show_thinking, show_tools,
           archived, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
       .run(
         id,
         input.chatId,
+        ownerUserId,
         input.threadId,
         input.runtimeId,
         input.workspaceRoot,

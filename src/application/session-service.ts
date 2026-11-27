@@ -45,7 +45,7 @@ export class SessionService implements SessionUseCases {
 
   listEnrichedSessions(userId: number, limit = 50): SessionSummaryDto[] {
     const activeId = this.deps.repo.getUserPrefs(userId)?.activeSessionId ?? null;
-    const sessions = this.deps.repo.listSessions({ limit });
+    const sessions = this.deps.repo.listSessions({ ownerUserId: userId, limit });
     return sessions.map((s) => {
       const view = this.deps.runtime.getRuntimeView(s.id);
       return {
@@ -100,8 +100,19 @@ export class SessionService implements SessionUseCases {
     return session;
   }
 
-  getLatestChatId(): number | null {
-    return this.deps.repo.listSessions({ limit: 1 })[0]?.chatId ?? null;
+  getSessionOwnerId(sessionId: string): number | null {
+    const session = this.deps.repo.getSessionById(sessionId);
+    if (!session) return null;
+    return session.ownerUserId ?? session.chatId;
+  }
+
+  getLatestChatId(userId?: number): number | null {
+    return (
+      this.deps.repo.listSessions({
+        ...(userId !== undefined ? { ownerUserId: userId } : {}),
+        limit: 1,
+      })[0]?.chatId ?? null
+    );
   }
 
   setActiveSession(userId: number | undefined, sessionId: string): void {
@@ -181,6 +192,7 @@ export class SessionService implements SessionUseCases {
 
     const record = repo.createSessionRecord({
       chatId: params.chatId,
+      ownerUserId: params.userId ?? params.chatId,
       threadId: targetThreadId,
       runtimeId: params.runtimeId,
       workspaceRoot: wsCheck.path,

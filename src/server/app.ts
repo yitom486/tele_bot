@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { Hono } from "hono";
 import type { AppConfig } from "../config/schema";
-import { SessionNotFoundError } from "../domain/models";
+import { SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
 import type {
   NotificationUseCases,
   SessionUseCases,
@@ -66,6 +66,9 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
     if (err instanceof SessionNotFoundError) {
       return c.json({ ok: false, error: err.message }, 404);
     }
+    if (err instanceof SessionAccessDeniedError) {
+      return c.json({ ok: false, error: err.message }, 403);
+    }
     const msg = err instanceof Error ? err.message : String(err);
     const isForbidden = /escapes workspace root/i.test(msg);
     const status = isForbidden ? 403 : 400;
@@ -112,7 +115,10 @@ export class AppHttpServer {
   readonly app: Hono<AppHonoEnv>;
   private server: ReturnType<typeof Bun.serve<WsClientData>> | null = null;
   private readonly wsClients = new Set<ServerWebSocket<WsClientData>>();
-  private readonly activeStreams = new Map<string, LiveStreamDeltaDto>();
+  private readonly activeStreams = new Map<
+    string,
+    { delta: LiveStreamDeltaDto; ownerUserId: number | null }
+  >();
   private unsubscribeBus: (() => void) | null = null;
 
   constructor(private readonly deps: AppHttpServerDeps) {
@@ -123,18 +129,31 @@ export class AppHttpServer {
     return this.server?.port;
   }
 
+  private resolveSessionOwner(sessionId?: string): number | null {
+    if (!sessionId) return null;
+    return (
+      this.deps.sessionUseCases.getSessionOwnerId(sessionId) ??
+      this.activeStreams.get(sessionId)?.ownerUserId ??
+      null
+    );
+  }
+
   start(): void {
     const cfg = this.deps.config.webapp;
     if (!cfg.enabled || this.server) return;
 
     if (!this.unsubscribeBus) {
       this.unsubscribeBus = this.deps.eventBus.on((ev) => {
+        const sessionId =
+          ev.type === "turn.delta" ? ev.payload.sessionId : ev.sessionId;
+        const ownerUserId = this.resolveSessionOwner(sessionId);
+
         if (ev.type === "turn.delta") {
-          this.activeStreams.set(ev.payload.sessionId, ev.payload);
+          this.activeStreams.set(ev.payload.sessionId, { delta: ev.payload, ownerUserId });
         } else if (ev.type === "turn.finished") {
           this.activeStreams.delete(ev.sessionId);
         }
-        this.broadcast(mapAppEventToWs(ev));
+        this.broadcast(mapAppEventToWs(ev), ownerUserId);
       });
     }
 
@@ -157,11 +176,14 @@ export class AppHttpServer {
       websocket: {
         open: (ws) => {
           this.wsClients.add(ws);
+          const visibleStreams = [...this.activeStreams.values()]
+            .filter((entry) => entry.ownerUserId === null || entry.ownerUserId === ws.data.userId)
+            .map((entry) => entry.delta);
           ws.send(
             JSON.stringify({
               type: "hello",
               ok: true,
-              activeStreams: [...this.activeStreams.values()],
+              activeStreams: visibleStreams,
             } satisfies WebAppRealtimeEvent),
           );
         },
@@ -186,10 +208,17 @@ export class AppHttpServer {
     this.wsClients.clear();
   }
 
-  broadcast(event: WebAppRealtimeEvent): void {
+  broadcast(event: WebAppRealtimeEvent, targetUserId?: number | null): void {
     if (this.wsClients.size === 0) return;
     const raw = JSON.stringify(event);
     for (const ws of this.wsClients) {
+      if (
+        targetUserId !== undefined &&
+        targetUserId !== null &&
+        ws.data.userId !== targetUserId
+      ) {
+        continue;
+      }
       try {
         ws.send(raw);
       } catch {

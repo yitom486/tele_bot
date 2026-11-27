@@ -44,7 +44,12 @@ export interface EventBusPort {
 export interface SessionRepositoryPort {
   getSessionById(id: string): SessionRecord | null;
   getSessionByThread(chatId: number, threadId?: number): SessionRecord | null;
-  listSessions(options?: { chatId?: number; includeArchived?: boolean; limit?: number }): SessionRecord[];
+  listSessions(options?: {
+    chatId?: number;
+    ownerUserId?: number;
+    includeArchived?: boolean;
+    limit?: number;
+  }): SessionRecord[];
   createSessionRecord(input: CreateSessionInput): SessionRecord;
   updateSessionRecord(id: string, patch: UpdateSessionPatch): SessionRecord | null;
   setSessionCustomTitle(id: string, title: string | null): SessionRecord | null;

@@ -13,6 +13,7 @@ export type CodeModeSetting = CodeModeDto;
 export interface SessionRecord {
   id: string;
   chatId: number;
+  ownerUserId: number;
   threadId: number;
   runtimeId: string;
   workspaceRoot: string;
@@ -37,6 +38,7 @@ export interface SessionRecord {
 export interface CreateSessionInput {
   id?: string;
   chatId: number;
+  ownerUserId?: number;
   threadId: number;
   runtimeId: string;
   workspaceRoot: string;
@@ -268,5 +270,12 @@ export class SessionNotFoundError extends DomainError {
   constructor(sessionId: string) {
     super("SESSION_NOT_FOUND", `Session not found: ${sessionId}`);
     this.name = "SessionNotFoundError";
+  }
+}
+
+export class SessionAccessDeniedError extends DomainError {
+  constructor(sessionId: string) {
+    super("SESSION_ACCESS_DENIED", `Access denied to session: ${sessionId}`);
+    this.name = "SessionAccessDeniedError";
   }
 }
