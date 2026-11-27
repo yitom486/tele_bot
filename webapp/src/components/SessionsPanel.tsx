@@ -203,9 +203,16 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
           <div className="space-y-3 pt-2">
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-muted-foreground">Agent 运行时</label>
-              <Select value={newRuntime} onValueChange={setNewRuntime}>
-                <SelectTrigger>
-                  <SelectValue />
+              <Select
+                value={newRuntime}
+                onValueChange={(val) => {
+                  if (val) setNewRuntime(val);
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue>
+                    {runtimes.find((r) => r.id === newRuntime)?.name ?? newRuntime}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {runtimes.map((rt) => (

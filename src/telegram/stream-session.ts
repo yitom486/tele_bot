@@ -2,6 +2,7 @@ import type { Api, RawApi } from "grammy";
 import type { NormalizedAgentEvent } from "../acp/event-normalizer";
 import type { SessionRuntimeView } from "../acp/session-manager";
 import type { AppConfig } from "../config/schema";
+import type { LiveStreamDeltaDto } from "../shared/contracts";
 import type { BotRepository, TurnRecord } from "../storage/repository";
 import {
   sendDocumentBufferSafe,
@@ -66,15 +67,7 @@ export class ActiveTurnRegistry {
   }
 }
 
-export interface StreamLiveDeltaPayload {
-  sessionId: string;
-  phase: RichTurnSnapshot["phase"];
-  elapsedSec: number;
-  thoughtLength: number;
-  toolCount: number;
-  answerLength: number;
-  answerPreview: string;
-}
+export type StreamLiveDeltaPayload = LiveStreamDeltaDto;
 
 export interface StreamTurnDependencies {
   api: Api<RawApi>;
@@ -89,7 +82,7 @@ export interface StreamTurnDependencies {
   userPrompt?: string;
   mermaidRenderer?: MermaidRenderer | null;
   onLiveDelta?: (payload: StreamLiveDeltaPayload) => void;
-  onTurnFinished?: (turn: TurnRecord) => void;
+  onTurnFinished?: (turn: TurnRecord | null) => void;
 }
 
 /**
@@ -249,7 +242,7 @@ export class TelegramStreamTurn {
 
   private scheduleDraftFlush(): void {
     this.dirty = true;
-    if (this.throttleTimer || this.finished || this.draftUnsupported) return;
+    if (this.throttleTimer || this.finished) return;
     this.throttleTimer = setTimeout(() => {
       this.throttleTimer = null;
       if (this.dirty && !this.finished) {
@@ -264,11 +257,15 @@ export class TelegramStreamTurn {
     const snapshot = this.buildSnapshot(this.phase);
     this.deps.onLiveDelta?.({
       sessionId: this.deps.view.record.id,
+      userPrompt: this.deps.userPrompt ?? "",
       phase: snapshot.phase,
       elapsedSec: snapshot.elapsedSec,
       thoughtLength: snapshot.thoughtText.length,
+      thoughtText: snapshot.thoughtText,
       toolCount: snapshot.tools.length,
+      tools: snapshot.tools.map((t) => ({ ...t })),
       answerLength: snapshot.answerMarkdown.length,
+      answerMarkdown: snapshot.answerMarkdown,
       answerPreview: snapshot.answerMarkdown.slice(-2400),
     });
     if (this.draftUnsupported) return;
@@ -365,8 +362,8 @@ export class TelegramStreamTurn {
         },
         this.deps.config.session.maxSavedTurnsPerSession,
       );
-      this.deps.onTurnFinished?.(savedTurn);
     }
+    this.deps.onTurnFinished?.(savedTurn);
 
     let mermaidMedia: Map<string, { png: Buffer; filename: string }> | undefined;
     if (

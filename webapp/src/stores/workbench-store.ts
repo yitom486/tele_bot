@@ -12,7 +12,6 @@ interface WorkbenchStore {
   selectedTurnId: string | null;
   currentDir: string;
   openFilePath: string | null;
-  zoomMermaidSvg: string | null;
   sessionSearch: string;
   wsConnected: boolean;
   liveStreams: Record<string, LiveStreamState>;
@@ -22,9 +21,9 @@ interface WorkbenchStore {
   selectTurn: (turnId: string | null) => void;
   setCurrentDir: (dir: string) => void;
   setOpenFilePath: (path: string | null) => void;
-  setZoomMermaidSvg: (svg: string | null) => void;
   setSessionSearch: (q: string) => void;
   setWsConnected: (connected: boolean) => void;
+  hydrateLiveStreams: (streams: LiveStreamState[]) => void;
   upsertLiveStream: (payload: LiveStreamState) => void;
   clearLiveStream: (sessionId: string) => void;
 }
@@ -37,7 +36,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
   selectedTurnId: initialDeepLink.turnId ?? null,
   currentDir: "",
   openFilePath: null,
-  zoomMermaidSvg: null,
   sessionSearch: "",
   wsConnected: false,
   liveStreams: {},
@@ -53,9 +51,16 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
   selectTurn: (selectedTurnId) => set({ selectedTurnId }),
   setCurrentDir: (currentDir) => set({ currentDir }),
   setOpenFilePath: (openFilePath) => set({ openFilePath }),
-  setZoomMermaidSvg: (zoomMermaidSvg) => set({ zoomMermaidSvg }),
   setSessionSearch: (sessionSearch) => set({ sessionSearch }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
+  hydrateLiveStreams: (streams) =>
+    set(() => {
+      const next: Record<string, LiveStreamState> = {};
+      for (const s of streams) {
+        next[s.sessionId] = s;
+      }
+      return { liveStreams: next };
+    }),
   upsertLiveStream: (payload) =>
     set((s) => ({
       liveStreams: {

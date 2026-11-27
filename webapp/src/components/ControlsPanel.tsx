@@ -58,12 +58,13 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
             <CardTitle className="flex items-center gap-2">
               <span>{view.runtimeName}</span>
               <Badge
-                variant={
+                variant="outline"
+                className={
                   view.isTurnRunning
-                    ? "warning"
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
                     : view.connectionStatus === "connected"
-                      ? "success"
-                      : "secondary"
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
+                      : "text-muted-foreground"
                 }
               >
                 {view.isTurnRunning
@@ -119,12 +120,13 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                   value={String(modelOpt.currentValue ?? "")}
                   disabled={updateConfig.isPending}
                   onValueChange={(val) => {
+                    if (!val) return;
                     haptic("light");
                     updateConfig.mutate({ configId: modelOpt.configId, value: val });
                   }}
                 >
-                  <SelectTrigger>
-                    <SelectValue />
+                  <SelectTrigger className="w-full">
+                    <SelectValue>{view.meta.modelLabel}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     {modelOpt.options.map((o) => (
@@ -212,10 +214,15 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                 ) : (
                   <Select
                     value={String(opt.currentValue ?? "")}
-                    onValueChange={(val) => updateConfig.mutate({ configId: opt.configId, value: val })}
+                    onValueChange={(val) => {
+                      if (val) updateConfig.mutate({ configId: opt.configId, value: val });
+                    }}
                   >
                     <SelectTrigger className="w-44 h-8 text-xs">
-                      <SelectValue />
+                      <SelectValue>
+                        {opt.options?.find((o) => o.value === String(opt.currentValue ?? ""))?.name ??
+                          String(opt.currentValue ?? "")}
+                      </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       {(opt.options ?? []).map((o) => (

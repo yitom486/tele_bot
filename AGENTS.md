@@ -42,7 +42,7 @@ bun run start           # bun src/index.ts
 - `src/telegram/mermaid-renderer.ts`: Headless Chrome + offline `mermaid` renderer turning ` ```mermaid ` blocks into 2x PNGs cached by SHA-256 LRU and embedded via `InputRichMessage.media`.
 - `src/webapp/auth.ts`, `src/webapp/workspace-fs.ts`: Telegram `initData` HMAC-SHA256 + `allowedUserIds` auth guard (blocking `devBypass` behind Cloudflare Tunnel / proxy headers) and symlink-safe read-only workspace/Git diff explorer.
 - `src/server/app.ts`, `src/server/middleware/auth.ts`, `src/server/routes/*.ts`: Hono HTTP server + `Bun.serve` WebSocket (`/ws`) bridge (`AppHttpServer`), serving `/health`, `/webhook/notify`, `/api/{bootstrap,sessions,turns,workspace}`, and static `webapp/dist/`.
-- `webapp/`: React 19 + Vite + Tailwind v4 + shadcn/ui + Zustand + TanStack Query Mini App workbench frontend.
+- `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + Zustand + TanStack Query Mini App workbench frontend.
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
 - `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities`), config option normalization (`model`, `thinking`/`effort`, `mode`, booleans), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), and `@yitom/acp-client@0.1.14` shims.
 - `src/acp/event-normalizer.ts`: Maps raw ACP `session/update` payloads into the `NormalizedAgentEvent` discriminated union.
@@ -77,3 +77,7 @@ bun run start           # bun src/index.ts
    - All Telegram updates (`message`, `callback_query`, `widget_query`, `stopped_message_generation`) must pass through the `telegram.allowedUserIds` allowlist middleware in `src/telegram/commands/router.ts`.
    - Validate all user-entered paths via `validateWorkspacePath()`.
    - Never commit `.env`, `config.yaml`, `data/`, or `*.sqlite*` files.
+6. **Frontend UI & Community-First Policy (`webapp/`)**:
+   - **Strictly forbidden** to hand-write shadcn / Base UI components or build custom UI wrappers on top of `@radix-ui/*`. Do **NOT** install `@radix-ui/*` in `webapp/`.
+   - **All base UI primitives and components MUST be installed via the official `shadcn` CLI** (`bunx shadcn@latest add ...`) using the **Base UI** variant (`@base-ui/react`, `base-*` style in `webapp/components.json`).
+   - **Do not reinvent the wheel**: chat threads/bubbles/reasoning/tool-calls, streaming Markdown, code highlighting, LaTeX math, and Mermaid pan/zoom/fullscreen MUST use established community libraries (`@assistant-ui/react` + `@assistant-ui` Base UI registry, `streamdown` + `@streamdown/{mermaid,code,math,cjk}`, official `shadcn` Base UI).

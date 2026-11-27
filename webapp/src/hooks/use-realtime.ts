@@ -9,6 +9,7 @@ type WsEvent = WebAppRealtimeEvent;
 export function useRealtimeSocket(): void {
   const qc = useQueryClient();
   const setWsConnected = useWorkbenchStore((s) => s.setWsConnected);
+  const hydrateLiveStreams = useWorkbenchStore((s) => s.hydrateLiveStreams);
   const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
   const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
   const selectTurn = useWorkbenchStore((s) => s.selectTurn);
@@ -43,7 +44,9 @@ export function useRealtimeSocket(): void {
       ws.onmessage = (ev) => {
         try {
           const data = JSON.parse(String(ev.data)) as WsEvent;
-          if (data.type === "session_updated") {
+          if (data.type === "hello") {
+            hydrateLiveStreams(data.activeStreams ?? []);
+          } else if (data.type === "session_updated") {
             void qc.invalidateQueries({ queryKey: ["sessions"] });
             void qc.invalidateQueries({ queryKey: ["bootstrap"] });
             if (data.sessionId) {
@@ -60,7 +63,7 @@ export function useRealtimeSocket(): void {
             void qc.invalidateQueries({ queryKey: ["session-state", data.sessionId] });
             void qc.invalidateQueries({ queryKey: ["session-turns", data.sessionId] });
             const cur = useWorkbenchStore.getState();
-            if (cur.selectedSessionId === data.sessionId && cur.activeTab === "reader") {
+            if (cur.selectedSessionId === data.sessionId && cur.activeTab === "reader" && data.turnId) {
               selectTurn(data.turnId);
             }
           }
@@ -76,5 +79,5 @@ export function useRealtimeSocket(): void {
       if (retryTimer) clearTimeout(retryTimer);
       ws?.close();
     };
-  }, [qc, setWsConnected, upsertLiveStream, clearLiveStream, selectTurn]);
+  }, [qc, setWsConnected, hydrateLiveStreams, upsertLiveStream, clearLiveStream, selectTurn]);
 }

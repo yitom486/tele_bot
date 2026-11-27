@@ -13,6 +13,7 @@ export interface TelegramThemeParams {
 interface TelegramWebAppApi {
   initData?: string;
   colorScheme?: "light" | "dark";
+  viewportStableHeight?: number;
   themeParams?: TelegramThemeParams;
   ready?: () => void;
   expand?: () => void;
@@ -27,6 +28,14 @@ function getTg(): TelegramWebAppApi | undefined {
   return (window as unknown as { Telegram?: { WebApp?: TelegramWebAppApi } }).Telegram?.WebApp;
 }
 
+export function syncTelegramViewport(): void {
+  const tg = getTg();
+  const h = tg?.viewportStableHeight;
+  if (typeof h === "number" && h > 100) {
+    document.documentElement.style.setProperty("--tg-viewport-stable-height", `${h}px`);
+  }
+}
+
 export function initTelegramWebApp(): void {
   const tg = getTg();
   if (!tg) return;
@@ -34,7 +43,9 @@ export function initTelegramWebApp(): void {
     tg.ready?.();
     tg.expand?.();
     syncTelegramTheme();
+    syncTelegramViewport();
     tg.onEvent?.("themeChanged", syncTelegramTheme);
+    tg.onEvent?.("viewportChanged", syncTelegramViewport);
   } catch {
     // ignore outside Telegram host
   }

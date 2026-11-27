@@ -8,7 +8,7 @@ import type { SessionService } from "../application/session-service";
 import type { TurnService } from "../application/turn-service";
 import type { AppConfig } from "../config/schema";
 import type { NotificationBus } from "../notifications/event-bus";
-import type { WebAppRealtimeEvent } from "../shared/contracts";
+import type { LiveStreamDeltaDto, WebAppRealtimeEvent } from "../shared/contracts";
 import type { BotRepository } from "../storage/repository";
 import { authorizeWebAppRequest } from "../webapp/auth";
 import { type AppHonoEnv, createTelegramAuthMiddleware } from "./middleware/auth";
@@ -110,6 +110,7 @@ export class AppHttpServer {
   readonly app: Hono<AppHonoEnv>;
   private server: ReturnType<typeof Bun.serve<WsClientData>> | null = null;
   private readonly wsClients = new Set<ServerWebSocket<WsClientData>>();
+  private readonly activeStreams = new Map<string, LiveStreamDeltaDto>();
   private unsubscribeBus: (() => void) | null = null;
 
   constructor(private readonly deps: AppHttpServerDeps) {
@@ -126,6 +127,11 @@ export class AppHttpServer {
 
     if (!this.unsubscribeBus) {
       this.unsubscribeBus = this.deps.eventBus.on((ev) => {
+        if (ev.type === "turn.delta") {
+          this.activeStreams.set(ev.payload.sessionId, ev.payload);
+        } else if (ev.type === "turn.finished") {
+          this.activeStreams.delete(ev.sessionId);
+        }
         this.broadcast(mapAppEventToWs(ev));
       });
     }
@@ -149,7 +155,13 @@ export class AppHttpServer {
       websocket: {
         open: (ws) => {
           this.wsClients.add(ws);
-          ws.send(JSON.stringify({ type: "hello", ok: true } satisfies WebAppRealtimeEvent));
+          ws.send(
+            JSON.stringify({
+              type: "hello",
+              ok: true,
+              activeStreams: [...this.activeStreams.values()],
+            } satisfies WebAppRealtimeEvent),
+          );
         },
         message: () => undefined,
         close: (ws) => {
@@ -168,6 +180,7 @@ export class AppHttpServer {
       this.server.stop(true);
       this.server = null;
     }
+    this.activeStreams.clear();
     this.wsClients.clear();
   }
 

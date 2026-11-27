@@ -1,320 +1,269 @@
-import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, Loader2, Send, Square, Wrench, Brain, ListChecks } from "lucide-react";
+import { useCallback, useMemo, useState, type FC } from "react";
+import {
+  AssistantRuntimeProvider,
+  useExternalStoreRuntime,
+  type AppendMessage,
+  type ThreadMessageLike,
+} from "@assistant-ui/react";
+import { Check, Copy, Loader2 } from "lucide-react";
+import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useSessionMutations, useSessionTurns, useTurnDetail } from "@/hooks/use-queries";
+import { Card } from "@/components/ui/card";
+import { useSessionMutations, useSessionState, useSessionTurns } from "@/hooks/use-queries";
 import { haptic } from "@/lib/telegram";
 import { useWorkbenchStore } from "@/stores/workbench-store";
-import { MarkdownView } from "./MarkdownView";
+import type { ToolTraceItemDto, TurnRecordDto } from "@shared/contracts";
 
-interface ToolTraceItem {
-  id: string;
-  title: string;
-  kind?: string;
-  status: string;
-  approvalNote?: string;
-  detail?: string;
+type MessageContentPart = Exclude<ThreadMessageLike["content"], string>[number];
+
+function parseTools(toolsJson: string): ToolTraceItemDto[] {
+  if (!toolsJson) return [];
+  try {
+    return JSON.parse(toolsJson) as ToolTraceItemDto[];
+  } catch {
+    return [];
+  }
 }
 
-interface PlanTraceItem {
-  content: string;
-  status: string;
-  priority?: string;
+function buildToolCallPart(t: ToolTraceItemDto): MessageContentPart {
+  return {
+    type: "tool-call",
+    toolCallId: t.id,
+    toolName: t.title,
+    args: {},
+    argsText: t.detail ?? "",
+    result: t.approvalNote ? `${t.status} · ${t.approvalNote}` : t.status,
+    isError: t.status === "failed",
+  };
 }
+
+function buildAssistantContent(params: {
+  thoughtText: string;
+  tools: ToolTraceItemDto[];
+  answerMarkdown: string;
+  errorMessage?: string | null;
+  isStreaming: boolean;
+  elapsedSec: number;
+}): MessageContentPart[] {
+  const parts: MessageContentPart[] = [];
+
+  if (params.thoughtText) {
+    parts.push({ type: "reasoning", text: params.thoughtText });
+  } else if (params.isStreaming && params.tools.length === 0 && !params.answerMarkdown) {
+    parts.push({
+      type: "reasoning",
+      text: `正在思考并规划任务 (${params.elapsedSec}s)...`,
+    });
+  }
+
+  for (const t of params.tools) {
+    parts.push(buildToolCallPart(t));
+  }
+
+  if (params.answerMarkdown) {
+    parts.push({ type: "text", text: params.answerMarkdown });
+  } else if (!params.isStreaming) {
+    parts.push({
+      type: "text",
+      text: params.errorMessage ? `❌ ${params.errorMessage}` : "_（无正文内容）_",
+    });
+  }
+
+  return parts;
+}
+
+function turnToMessages(turn: TurnRecordDto): ThreadMessageLike[] {
+  const out: ThreadMessageLike[] = [];
+  if (turn.userPrompt) {
+    out.push({
+      id: `${turn.id}-user`,
+      role: "user",
+      content: [{ type: "text", text: turn.userPrompt }],
+      createdAt: new Date(turn.createdAt),
+    });
+  }
+  const tools = parseTools(turn.toolsJson);
+  out.push({
+    id: `${turn.id}-assistant`,
+    role: "assistant",
+    status:
+      turn.phase === "stopped"
+        ? { type: "incomplete", reason: "cancelled" }
+        : { type: "complete", reason: "stop" },
+    content: buildAssistantContent({
+      thoughtText: turn.thoughtText,
+      tools,
+      answerMarkdown: turn.answerMarkdown,
+      errorMessage: turn.errorMessage,
+      isStreaming: false,
+      elapsedSec: turn.elapsedSec,
+    }),
+    createdAt: new Date(turn.createdAt),
+  });
+  return out;
+}
+
+const TeleBotWelcome: FC = () => (
+  <div className="aui-thread-welcome-root mb-6 flex flex-col gap-1.5 px-2">
+    <p className="text-xl font-semibold tracking-tight">已就绪，输入指令开始对话</p>
+    <p className="text-xs text-muted-foreground">
+      支持流式思考过程、可折叠工具轨迹、可缩放/全屏 Mermaid 架构图与 KaTeX 数学公式，消息会同步到对应 Telegram 话题。
+    </p>
+  </div>
+);
 
 export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
-  const selectedTurnId = useWorkbenchStore((s) => s.selectedTurnId);
-  const selectTurn = useWorkbenchStore((s) => s.selectTurn);
   const liveStream = useWorkbenchStore((s) => (sessionId ? s.liveStreams[sessionId] : undefined));
-
+  const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
   const turnsQuery = useSessionTurns(sessionId);
-  const turns = turnsQuery.data ?? [];
-
-  useEffect(() => {
-    if (!selectedTurnId && turns.length > 0) {
-      selectTurn(turns[0].id);
-    }
-  }, [selectedTurnId, turns, selectTurn]);
-
-  const activeTurnId = selectedTurnId ?? turns[0]?.id ?? null;
-  const turnDetailQuery = useTurnDetail(activeTurnId);
-  const activeTurn =
-    turnDetailQuery.data?.turn ?? turns.find((t) => t.id === activeTurnId) ?? null;
-
+  const stateQuery = useSessionState(sessionId, false);
   const { sendPrompt, stopTurn } = useSessionMutations(sessionId);
-  const [promptInput, setPromptInput] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [copiedLatest, setCopiedLatest] = useState(false);
 
-  const tools = useMemo<ToolTraceItem[]>(() => {
-    if (!activeTurn?.toolsJson) return [];
-    try {
-      return JSON.parse(activeTurn.toolsJson) as ToolTraceItem[];
-    } catch {
-      return [];
+  const turns = turnsQuery.data ?? [];
+  const view = stateQuery.data;
+
+  const messages = useMemo<ThreadMessageLike[]>(() => {
+    // listTurns returns newest first; render chronological oldest -> newest
+    const ordered = [...turns].reverse();
+    const list: ThreadMessageLike[] = [];
+    for (const t of ordered) {
+      list.push(...turnToMessages(t));
     }
-  }, [activeTurn?.toolsJson]);
 
-  const plan = useMemo<PlanTraceItem[]>(() => {
-    if (!activeTurn?.planJson) return [];
-    try {
-      return JSON.parse(activeTurn.planJson) as PlanTraceItem[];
-    } catch {
-      return [];
+    if (liveStream) {
+      if (liveStream.userPrompt) {
+        list.push({
+          id: `live-${liveStream.sessionId}-user`,
+          role: "user",
+          content: [{ type: "text", text: liveStream.userPrompt }],
+        });
+      }
+      list.push({
+        id: `live-${liveStream.sessionId}-assistant`,
+        role: "assistant",
+        status: { type: "running" },
+        content: buildAssistantContent({
+          thoughtText: liveStream.thoughtText,
+          tools: liveStream.tools ?? [],
+          answerMarkdown: liveStream.answerMarkdown || liveStream.answerPreview,
+          isStreaming: true,
+          elapsedSec: liveStream.elapsedSec,
+        }),
+      });
     }
-  }, [activeTurn?.planJson]);
 
-  const handleSend = () => {
-    const clean = promptInput.trim();
-    if (!clean || !sessionId) return;
-    haptic("light");
-    setPromptInput("");
-    sendPrompt.mutate(clean);
-  };
+    return list;
+  }, [turns, liveStream]);
+
+  const onNew = useCallback(
+    async (message: AppendMessage) => {
+      if (!sessionId) return;
+      const text = message.content
+        .filter((p): p is { type: "text"; text: string } => p.type === "text")
+        .map((p) => p.text)
+        .join("\n")
+        .trim();
+      if (!text) return;
+
+      haptic("light");
+      upsertLiveStream({
+        sessionId,
+        userPrompt: text,
+        phase: "thinking",
+        elapsedSec: 0,
+        thoughtLength: 0,
+        thoughtText: "",
+        toolCount: 0,
+        tools: [],
+        answerLength: 0,
+        answerMarkdown: "",
+        answerPreview: "",
+      });
+      await sendPrompt.mutateAsync(text);
+    },
+    [sessionId, upsertLiveStream, sendPrompt],
+  );
+
+  const onCancel = useCallback(async () => {
+    if (!sessionId) return;
+    haptic("medium");
+    await stopTurn.mutateAsync();
+  }, [sessionId, stopTurn]);
+
+  const runtime = useExternalStoreRuntime({
+    messages,
+    isRunning: Boolean(liveStream),
+    convertMessage: (m) => m,
+    onNew,
+    onCancel,
+  });
 
   if (!sessionId) {
     return (
       <Card className="h-full flex items-center justify-center p-8 text-center text-sm text-muted-foreground">
-        请在左侧或「会话」页选择一个隔离会话，或发送新消息开始对话。
+        请在左侧或「会话」页选择一个隔离会话，或创建新会话开始对话。
       </Card>
     );
   }
 
-  return (
-    <div className="flex flex-col h-full gap-3">
-      {/* Live stream banner */}
-      {liveStream && (
-        <Card className="border-primary/40 bg-primary/10">
-          <CardContent className="p-3 flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-medium text-primary">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>
-                  {liveStream.phase === "tooling"
-                    ? `正在调用工具 (${liveStream.toolCount} 项)`
-                    : liveStream.phase === "thinking"
-                      ? `深度思考中 (${liveStream.thoughtLength} 字)`
-                      : "正在流式生成回复"}
-                  · {liveStream.elapsedSec}s
-                </span>
-              </div>
-              <Button
-                size="sm"
-                variant="destructive"
-                onClick={() => {
-                  haptic("medium");
-                  stopTurn.mutate();
-                }}
-              >
-                <Square className="h-3 w-3" /> 停止
-              </Button>
-            </div>
-            {liveStream.answerPreview && (
-              <div className="max-h-48 overflow-y-auto rounded-md border border-border bg-card/70 p-2.5 text-xs">
-                <MarkdownView markdown={liveStream.answerPreview} />
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      )}
+  const latestAnswer = liveStream?.answerMarkdown || turns[0]?.answerMarkdown || "";
 
-      {/* Turn selector & metadata bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          {turns.length > 0 ? (
-            <Select value={activeTurn?.id ?? ""} onValueChange={(v) => selectTurn(v)}>
-              <SelectTrigger className="max-w-md h-8 text-xs">
-                <SelectValue placeholder="选择历史轮次报告" />
-              </SelectTrigger>
-              <SelectContent>
-                {turns.map((t, idx) => (
-                  <SelectItem key={t.id} value={t.id}>
-                    #{turns.length - idx} · {t.userPrompt.slice(0, 32) || "(无提示词)"} ({t.elapsedSec}s)
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : (
-            <span className="text-xs text-muted-foreground">暂无已保存轮次</span>
-          )}
-          {activeTurn && (
-            <div className="hidden sm:flex items-center gap-1.5">
-              <Badge variant="secondary">{activeTurn.modelLabel}</Badge>
-              {activeTurn.thinkingLabel !== "—" && (
-                <Badge variant="outline">{activeTurn.thinkingLabel}</Badge>
+  return (
+    <div className="flex flex-col h-full min-h-0 gap-2">
+      {/* Slim status strip */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/60 px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {view && (
+            <>
+              <Badge variant="secondary">{view.meta.modelLabel}</Badge>
+              {view.meta.thinkingLabel !== "—" && (
+                <Badge variant="outline">{view.meta.thinkingLabel}</Badge>
               )}
-              <Badge variant="outline">{activeTurn.elapsedSec}s</Badge>
-            </div>
+            </>
+          )}
+          <span className="text-[11px] text-muted-foreground">{turns.length} 轮记录</span>
+          {liveStream && (
+            <Badge
+              variant="outline"
+              className="gap-1 border-primary/40 bg-primary/15 text-primary"
+            >
+              <Loader2 className="size-3 animate-spin" />
+              {liveStream.phase === "tooling"
+                ? `工具 ${liveStream.toolCount} 项`
+                : liveStream.phase === "thinking"
+                  ? "思考中"
+                  : "生成中"}{" "}
+              · {liveStream.elapsedSec}s
+            </Badge>
           )}
         </div>
 
-        {activeTurn && (
+        {latestAnswer && (
           <Button
             size="sm"
-            variant="outline"
+            variant="ghost"
+            className="h-7 px-2 text-xs"
             onClick={() => {
-              void navigator.clipboard.writeText(activeTurn.answerMarkdown);
+              void navigator.clipboard.writeText(latestAnswer);
               haptic("success");
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
+              setCopiedLatest(true);
+              setTimeout(() => setCopiedLatest(false), 1500);
             }}
           >
-            {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            复制 Markdown
+            {copiedLatest ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            复制最新回复
           </Button>
         )}
       </div>
 
-      {/* Turn Content */}
-      <Card className="flex-1 min-h-0 flex flex-col">
-        <CardContent className="flex-1 min-h-0 p-3 sm:p-4 flex flex-col">
-          {!activeTurn ? (
-            <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
-              发送第一条消息后，完整 Markdown、可缩放 Mermaid 架构图、思考过程和工具轨迹会保存在这里。
-            </div>
-          ) : (
-            <Tabs defaultValue="answer" className="flex-1 min-h-0 flex flex-col">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
-                <TabsList>
-                  <TabsTrigger value="answer">正文报告</TabsTrigger>
-                  <TabsTrigger value="thought" className="gap-1">
-                    <Brain className="h-3 w-3" /> 思考 ({activeTurn.thoughtText.length})
-                  </TabsTrigger>
-                  <TabsTrigger value="tools" className="gap-1">
-                    <Wrench className="h-3 w-3" /> 工具 ({tools.length})
-                  </TabsTrigger>
-                  {plan.length > 0 && (
-                    <TabsTrigger value="plan" className="gap-1">
-                      <ListChecks className="h-3 w-3" /> 计划 ({plan.length})
-                    </TabsTrigger>
-                  )}
-                </TabsList>
-                {activeTurn.errorMessage && (
-                  <Badge variant="destructive">{activeTurn.errorMessage}</Badge>
-                )}
-              </div>
-
-              <TabsContent value="answer" className="flex-1 min-h-0 mt-2">
-                <ScrollArea className="h-full pr-2">
-                  {activeTurn.userPrompt && (
-                    <div className="mb-4 rounded-lg border border-border bg-secondary/50 px-3 py-2 text-xs">
-                      <span className="font-semibold text-primary">提问：</span>
-                      <span className="whitespace-pre-wrap">{activeTurn.userPrompt}</span>
-                    </div>
-                  )}
-                  <MarkdownView markdown={activeTurn.answerMarkdown || "_（无正文内容）_"} />
-                </ScrollArea>
-              </TabsContent>
-
-              <TabsContent value="thought" className="flex-1 min-h-0 mt-2">
-                <ScrollArea className="h-full pr-2">
-                  {activeTurn.thoughtText ? (
-                    <pre className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground font-mono">
-                      {activeTurn.thoughtText}
-                    </pre>
-                  ) : (
-                    <div className="text-xs text-muted-foreground py-6 text-center">
-                      该轮未记录思考文本
-                    </div>
-                  )}
-                </ScrollArea>
-              </TabsContent>
-
-              <TabsContent value="tools" className="flex-1 min-h-0 mt-2">
-                <ScrollArea className="h-full pr-2">
-                  {tools.length === 0 ? (
-                    <div className="text-xs text-muted-foreground py-6 text-center">
-                      该轮未调用工具
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {tools.map((t, i) => (
-                        <div
-                          key={`${t.id}-${i}`}
-                          className="rounded-lg border border-border bg-secondary/40 p-2.5 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="font-medium truncate">
-                              {i + 1}. {t.title}
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {t.kind && <Badge variant="outline">{t.kind}</Badge>}
-                              <Badge
-                                variant={
-                                  t.status === "completed"
-                                    ? "success"
-                                    : t.status === "failed"
-                                      ? "destructive"
-                                      : "warning"
-                                }
-                              >
-                                {t.status}
-                              </Badge>
-                            </div>
-                          </div>
-                          {t.detail && (
-                            <div className="mt-1 text-[11px] text-muted-foreground break-all">
-                              {t.detail}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </ScrollArea>
-              </TabsContent>
-
-              {plan.length > 0 && (
-                <TabsContent value="plan" className="flex-1 min-h-0 mt-2">
-                  <ScrollArea className="h-full pr-2">
-                    <div className="space-y-2">
-                      {plan.map((p, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between gap-2 rounded-md border border-border p-2.5 text-xs"
-                        >
-                          <span>{p.content}</span>
-                          <Badge variant={p.status === "completed" ? "success" : "secondary"}>
-                            {p.status}
-                          </Badge>
-                        </div>
-                      ))}
-                    </div>
-                  </ScrollArea>
-                </TabsContent>
-              )}
-            </Tabs>
-          )}
-        </CardContent>
+      {/* assistant-ui Thread */}
+      <Card className="flex-1 min-h-0 overflow-hidden py-0">
+        <AssistantRuntimeProvider runtime={runtime}>
+          <Thread components={{ Welcome: TeleBotWelcome }} autoFocus={false} />
+        </AssistantRuntimeProvider>
       </Card>
-
-      {/* Bottom quick prompt input */}
-      <form
-        className="flex items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          handleSend();
-        }}
-      >
-        <Input
-          placeholder="在此向当前会话发送新指令（同时同步到 Telegram 话题）..."
-          value={promptInput}
-          onChange={(e) => setPromptInput(e.target.value)}
-        />
-        <Button type="submit" disabled={!promptInput.trim() || sendPrompt.isPending}>
-          <Send className="h-4 w-4" /> 发送
-        </Button>
-      </form>
     </div>
   );
 }

@@ -67,6 +67,7 @@ export class TurnService {
 
     await panelManager.refreshControlPanel(params.sessionId).catch(() => undefined);
 
+    let emittedFinished = false;
     const streamer = new TelegramStreamTurn({
       api: botApi,
       config,
@@ -82,35 +83,43 @@ export class TurnService {
       userPrompt: params.promptText,
       mermaidRenderer,
       onLiveDelta: (payload) => eventBus.emit({ type: "turn.delta", payload }),
-      onTurnFinished: (turn) => eventBus.emit({ type: "turn.finished", turnId: turn.id, sessionId: params.sessionId }),
+      onTurnFinished: (turn) => {
+        emittedFinished = true;
+        eventBus.emit({ type: "turn.finished", turnId: turn?.id ?? "", sessionId: params.sessionId });
+      },
     });
 
     streamer.start();
     void panelManager.refreshControlPanel(params.sessionId).catch(() => undefined);
     eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
 
-    const promptRes = await sessionManager.sendPrompt(
-      params.sessionId,
-      params.promptText,
-      params.images?.length ? { images: params.images } : undefined,
-      {
-        onEvent: (ev) => streamer.onEvent(ev),
-        onAutoApproved: (info) => streamer.onAutoApproved(info),
-      },
-    );
+    try {
+      const promptRes = await sessionManager.sendPrompt(
+        params.sessionId,
+        params.promptText,
+        params.images?.length ? { images: params.images } : undefined,
+        {
+          onEvent: (ev) => streamer.onEvent(ev),
+          onAutoApproved: (info) => streamer.onAutoApproved(info),
+        },
+      );
 
-    if (promptRes.ok) {
-      await streamer.finish({ ok: true });
-    } else {
-      await streamer.finish({
-        ok: false,
-        error: promptRes.error.message,
-        isCancelled: promptRes.error.code === "CANCELLED",
-      });
+      if (promptRes.ok) {
+        await streamer.finish({ ok: true });
+      } else {
+        await streamer.finish({
+          ok: false,
+          error: promptRes.error.message,
+          isCancelled: promptRes.error.code === "CANCELLED",
+        });
+      }
+    } finally {
+      if (!emittedFinished) {
+        eventBus.emit({ type: "turn.finished", turnId: "", sessionId: params.sessionId });
+      }
+      await panelManager.refreshControlPanel(params.sessionId).catch(() => undefined);
+      eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
     }
-
-    await panelManager.refreshControlPanel(params.sessionId).catch(() => undefined);
-    eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
   }
 
   async cancelTurn(sessionId: string): Promise<void> {

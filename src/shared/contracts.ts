@@ -194,18 +194,31 @@ export interface WorkspaceGitDiffDto {
   truncated: boolean;
 }
 
+export interface ToolTraceItemDto {
+  id: string;
+  title: string;
+  kind?: string;
+  status: string;
+  approvalNote?: string;
+  detail?: string;
+}
+
 export interface LiveStreamDeltaDto {
   sessionId: string;
+  userPrompt: string;
   phase: TurnPhaseDto;
   elapsedSec: number;
   thoughtLength: number;
+  thoughtText: string;
   toolCount: number;
+  tools: ToolTraceItemDto[];
   answerLength: number;
+  answerMarkdown: string;
   answerPreview: string;
 }
 
 export type WebAppRealtimeEvent =
-  | { type: "hello"; ok: boolean }
+  | { type: "hello"; ok: boolean; activeStreams?: LiveStreamDeltaDto[] }
   | { type: "session_updated"; sessionId?: string }
   | { type: "quota_updated"; sessionId: string }
   | { type: "turn_delta"; payload: LiveStreamDeltaDto }

@@ -146,7 +146,14 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
                 <>
                   <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-border text-xs">
                     <span className="font-mono truncate">{fileQuery.data?.relPath}</span>
-                    {fileQuery.data?.truncated && <Badge variant="warning">已截断预览</Badge>}
+                    {fileQuery.data?.truncated && (
+                      <Badge
+                        variant="outline"
+                        className="border-amber-500/40 bg-amber-500/15 text-amber-300"
+                      >
+                        已截断预览
+                      </Badge>
+                    )}
                   </div>
                   <ScrollArea className="flex-1 min-h-0">
                     <pre className="text-[11px] leading-relaxed font-mono whitespace-pre overflow-x-auto">
