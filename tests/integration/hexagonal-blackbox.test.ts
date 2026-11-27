@@ -78,6 +78,8 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       expect(createRes.status).toBe(200);
       const created = (await createRes.json()) as { session: SessionSummaryDto };
 
+      const liveWs = await h.connectWs();
+
       h.acp.resetGate();
       h.acp.nextScript = {
         thoughtText: "Deep analysis step...",
@@ -92,10 +94,15 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       expect(promptRes.status).toBe(202);
 
       await h.acp.waitUntilGateEntered();
-      // Allow throttle timer to emit at least one live delta
-      await new Promise((r) => setTimeout(r, 35));
+      const thoughtDeltaEv = await liveWs.waitForEvent(
+        (e) =>
+          e.type === "turn_delta" &&
+          Boolean(e.payload.incremental) &&
+          e.payload.thoughtDelta === "Deep analysis step...",
+      );
+      expect(thoughtDeltaEv.type).toBe("turn_delta");
 
-      // Late-joining WS client must immediately observe activeStreams in `hello`
+      // Late-joining WS client must immediately observe accumulated thoughtText in `hello.activeStreams`
       const lateWs = await h.connectWs();
       const helloEv = lateWs.events.find((e) => e.type === "hello");
       expect(helloEv?.type).toBe("hello");
@@ -103,10 +110,18 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
         expect(helloEv.activeStreams?.length).toBe(1);
         expect(helloEv.activeStreams?.[0].sessionId).toBe(created.session.id);
         expect(helloEv.activeStreams?.[0].userPrompt).toBe("Analyze architecture");
+        expect(helloEv.activeStreams?.[0].thoughtText).toBe("Deep analysis step...");
       }
 
       h.acp.releaseGate();
+      await liveWs.waitForEvent(
+        (e) =>
+          e.type === "turn_delta" &&
+          Boolean(e.payload.incremental) &&
+          e.payload.answerDelta === "Partial streaming markdown",
+      );
       await lateWs.waitForEvent((e) => e.type === "turn_finished");
+      liveWs.close();
       lateWs.close();
 
       // Reconnecting WS after completion must see 0 activeStreams

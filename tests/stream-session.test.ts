@@ -148,4 +148,78 @@ describe("TelegramStreamTurn heartbeat & stop cancellation", () => {
     await turn.finish({ ok: true });
     expect(finishedCount).toBe(1);
   });
+
+  test("emits onLiveDelta with 0ms delay independently of streamThrottleMs and treats 429 as rate_limited", async () => {
+    let draftCallCount = 0;
+    const mockApi = {
+      sendRichMessageDraft: async () => {
+        draftCallCount += 1;
+        if (draftCallCount === 1) {
+          throw Object.assign(new Error("Too Many Requests: retry after 1"), {
+            error_code: 429,
+            parameters: { retry_after: 1 },
+          });
+        }
+        return true;
+      },
+      sendChatAction: async () => true,
+      sendRichMessage: async () => ({ message_id: 1001 }),
+    } as unknown as Api<RawApi>;
+
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1], streamThrottleMs: 1200 },
+    });
+    config.telegram.draftHeartbeatMs = 15_000;
+
+    const view = {
+      record: {
+        id: "sess-instant",
+        runtimeId: "codex-acp",
+        approvalMode: "auto_all",
+        showThinking: true,
+        showTools: false,
+      },
+      runtimeName: "ChatGPT",
+      meta: { modelLabel: "gpt-5", thinkingLabel: "high", modeLabel: "auto" },
+    } as unknown as SessionRuntimeView;
+
+    const deltas: Array<{
+      thoughtDelta?: string;
+      answerDelta?: string;
+      startedAt?: number;
+      answerMarkdown: string;
+    }> = [];
+    const turn = new TelegramStreamTurn({
+      api: mockApi,
+      config,
+      view,
+      chatId: 100,
+      threadId: 2,
+      registry: new ActiveTurnRegistry(),
+      onCancelRequested: async () => undefined,
+      userPrompt: "instant test",
+      onLiveDelta: (p) => deltas.push(p),
+    });
+
+    turn.start();
+    // Initial start snapshot delivered synchronously (0ms)
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0].startedAt).toBeGreaterThan(0);
+
+    // Token arrives immediately while Telegram draft throttle (1200ms) & 429 cooldown have NOT elapsed
+    turn.onEvent({ type: "thought_delta", sessionId: "sess-instant", text: "step 1" });
+    turn.onEvent({ type: "message_delta", sessionId: "sess-instant", text: "Hello " });
+    turn.onEvent({ type: "message_delta", sessionId: "sess-instant", text: "world!" });
+
+    // Zero debounce: all 3 token events emitted synchronously to Mini App WS pipeline!
+    expect(deltas).toHaveLength(4);
+    expect(deltas[1].thoughtDelta).toBe("step 1");
+    expect(deltas[2].answerDelta).toBe("Hello ");
+    expect(deltas[3].answerDelta).toBe("world!");
+    expect(deltas[3].answerMarkdown).toBe("Hello world!");
+
+    await turn.finish({ ok: true });
+    // Draft must NOT have been permanently marked unsupported by the initial 429
+    expect((turn as any).draftUnsupported).toBe(false);
+  });
 });

@@ -62,12 +62,42 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
       return { liveStreams: next };
     }),
   upsertLiveStream: (payload) =>
-    set((s) => ({
-      liveStreams: {
-        ...s.liveStreams,
-        [payload.sessionId]: payload,
-      },
-    })),
+    set((s) => {
+      const prev = s.liveStreams[payload.sessionId];
+      if (payload.incremental) {
+        const mergedThought = (prev?.thoughtText ?? "") + (payload.thoughtDelta ?? payload.thoughtText ?? "");
+        const mergedAnswer = (prev?.answerMarkdown ?? "") + (payload.answerDelta ?? payload.answerMarkdown ?? "");
+        return {
+          liveStreams: {
+            ...s.liveStreams,
+            [payload.sessionId]: {
+              sessionId: payload.sessionId,
+              userPrompt: payload.userPrompt || prev?.userPrompt || "",
+              startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
+              phase: payload.phase,
+              elapsedSec: payload.elapsedSec,
+              thoughtLength: mergedThought.length,
+              thoughtText: mergedThought,
+              toolCount: payload.toolCount,
+              tools: payload.tools,
+              answerLength: mergedAnswer.length,
+              answerMarkdown: mergedAnswer,
+              answerPreview: mergedAnswer.slice(-2400),
+            },
+          },
+        };
+      }
+
+      return {
+        liveStreams: {
+          ...s.liveStreams,
+          [payload.sessionId]: {
+            ...payload,
+            startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
+          },
+        },
+      };
+    }),
   clearLiveStream: (sessionId) =>
     set((s) => {
       const next = { ...s.liveStreams };

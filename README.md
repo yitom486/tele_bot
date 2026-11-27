@@ -129,7 +129,7 @@ bun run dev
 
 配置模板见 [config.example.yaml](./config.example.yaml)，支持 `${ENV_VAR}` 与 `${ENV_VAR:-default}` 插值，完整校验规则见 [src/config/schema.ts](./src/config/schema.ts)：
 
-1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `400`）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
+1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `250`，仅控制 Telegram HTTP Draft 频率；Mini App WebSocket 为 0ms 增量直推）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
 2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录）。
 3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
 4. **`session`**：`defaultApprovalMode`（默认 `auto_all`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。

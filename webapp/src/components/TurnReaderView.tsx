@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FC } from "react";
+import { useCallback, useEffect, useMemo, useState, type FC } from "react";
 import {
   AssistantRuntimeProvider,
   useExternalStoreRuntime,
@@ -120,6 +120,21 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const stateQuery = useSessionState(sessionId, false);
   const { sendPrompt, stopTurn } = useSessionMutations(sessionId);
   const [copiedLatest, setCopiedLatest] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!liveStream) return;
+    setNowTick(Date.now());
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [Boolean(liveStream)]);
+
+  const liveElapsedSec = liveStream
+    ? Math.max(
+        liveStream.elapsedSec,
+        Math.floor((nowTick - (liveStream.startedAt ?? nowTick)) / 1000),
+      )
+    : 0;
 
   const turns = turnsQuery.data ?? [];
   const view = stateQuery.data;
@@ -149,13 +164,13 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
           tools: liveStream.tools ?? [],
           answerMarkdown: liveStream.answerMarkdown || liveStream.answerPreview,
           isStreaming: true,
-          elapsedSec: liveStream.elapsedSec,
+          elapsedSec: liveElapsedSec,
         }),
       });
     }
 
     return list;
-  }, [turns, liveStream]);
+  }, [turns, liveStream, liveElapsedSec]);
 
   const onNew = useCallback(
     async (message: AppendMessage) => {
@@ -171,6 +186,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       upsertLiveStream({
         sessionId,
         userPrompt: text,
+        startedAt: Date.now(),
         phase: "thinking",
         elapsedSec: 0,
         thoughtLength: 0,
@@ -235,7 +251,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
                 : liveStream.phase === "thinking"
                   ? "思考中"
                   : "生成中"}{" "}
-              · {liveStream.elapsedSec}s
+              · {liveElapsedSec}s
             </Badge>
           )}
         </div>

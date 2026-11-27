@@ -156,15 +156,15 @@ sequenceDiagram
     TGStream-->>TurnSvc: start() 启动心跳计时器 (15s) 与状态跟踪
     TurnSvc->>ACP: openOrRestoreSession(sessionId) + sendPrompt(...)
 
-    loop ACP 流式事件循环 (每 400ms 节流刷新)
+    loop ACP 实时流式事件循环 (WS 0ms 透传 · Telegram Draft 首帧直推+节流合并)
         ACP-->>TurnSvc: NormalizedAgentEvent (thought_delta / tool_call / message_delta)
         TurnSvc->>TGStream: onEvent(event)
-        par Telegram 侧预览 (Draft 失败绝不阻断 WS)
+        par Telegram 侧预览 (250ms HTTP 节流 + 429 自动退避)
             TGStream->>TGStream: sendRichMessageDraft(tg-thinking + 正文预览)
-        and Mini App 侧实时推流
-            TGStream->>Bus: onLiveDelta(LiveStreamDeltaDto)
-            Bus->>Bus: 更新 activeStreams 缓存并广播 turn_delta
-            Bus-->>User: WebSocket 推送 turn_delta (断线重连通过 hello.activeStreams 恢复)
+        and Mini App 侧实时推流 (0ms 无防抖增量 delta)
+            TGStream->>Bus: onLiveDelta(thoughtDelta / answerDelta)
+            Bus->>Bus: 缓存全量快照供 hello 恢复 · 对在线 WS 发射紧凑增量 turn_delta
+            Bus-->>User: WebSocket 推送 -> Streamdown 原生 fadeIn 逐词流式动画
         end
     end
 
@@ -182,9 +182,10 @@ sequenceDiagram
 
 1. **非阻塞轮询与同会话并发防重入**：grammY `bot.start()` 采用严格串行 `getUpdates` 消费循环，所有长耗时回合均通过 `hctx.dispatchTurn()` 异步后台派发，确保 `/stop`、`stopped_message_generation`、`widget_query` 与 `ask`/`auto_readonly` 审批回调按钮**零阻塞即时响应**；同时 `TurnService` 内置 `runningSessions` 集合，同一会话未结束前重复发消息直接提示（HTTP 返回 `409`）。
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
-3. **草稿通道与 WebSocket 解耦**：当群组/客户端不支持 `sendRichMessageDraft`（标记 `draftUnsupported = true`）时，仅跳过 Telegram Draft API 调用；`onLiveDelta` 与节流定时器依然正常向 Mini App WebSocket 推流。
-4. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@0.1.16` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时。
-5. **重连状态恢复与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端断线重连后在 WebSocket `hello` 帧中立即收到属于自己的进行中流状态；无论回合成功、被 `/stop` 中断或异常失败，`finally` 路径必然触发 `turn.finished`。
+3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
+4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
+5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@0.1.16` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时。
+6. **重连状态恢复与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端断线重连后在 WebSocket `hello` 帧中立即收到属于自己的进行中流状态；无论回合成功、被 `/stop` 中断或异常失败，`finally` 路径必然触发 `turn.finished`。
 
 ---
 

@@ -8,8 +8,8 @@ telegram:
     - 123456789
   # Enable Bot API 10.5 private chat topics & sidebar
   enableTopicSidebar: true
-  # Draft streaming throttle in ms
-  streamThrottleMs: 400
+  # Draft streaming throttle in ms (only throttles Telegram HTTP drafts; Mini App WS is 0ms real-time)
+  streamThrottleMs: 250
   # Heartbeat keepalive during long thinking/tool execution (keeps 30s draft alive)
   draftHeartbeatMs: 15000
   # Use Bot API 10.1+ Rich Messages (auto-falls back to HTML/plain text if unsupported)

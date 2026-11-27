@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FC } from "react";
 import { createPortal } from "react-dom";
 import { Check, Download, Loader2, RefreshCw, Send } from "lucide-react";
+import { cjk } from "@streamdown/cjk";
 import { Streamdown, type MermaidErrorComponentProps, type PluginConfig } from "streamdown";
 import type { MermaidExportFormat } from "@shared/contracts";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,8 @@ import { useWorkbenchStore } from "@/stores/workbench-store";
 
 type PluginKey = "cjk" | "code" | "math" | "mermaid";
 
-const cachedPlugins: PluginConfig = {};
+// Keep `@streamdown/cjk` eager (1.8 KB) so streaming Chinese text never triggers mid-stream remounts.
+const cachedPlugins: PluginConfig = { cjk };
 const inflightLoads: Partial<Record<PluginKey, Promise<void>>> = {};
 
 async function loadStreamdownPlugin(key: PluginKey): Promise<void> {
@@ -417,12 +419,26 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     [isDark, ErrorFallback],
   );
 
+  const streamingAnimated = useMemo(
+    () =>
+      isStreaming
+        ? ({
+            animation: "fadeIn",
+            duration: 160,
+            easing: "ease-out",
+            sep: "word",
+          } as const)
+        : false,
+    [isStreaming],
+  );
+
   return (
     <div ref={wrapperRef}>
       <Streamdown
-        key={pluginSignature || "base"}
+        key={isStreaming ? "streaming" : pluginSignature || "static"}
         mode={isStreaming ? "streaming" : "static"}
         isAnimating={isStreaming}
+        animated={streamingAnimated}
         caret={isStreaming ? "block" : undefined}
         parseIncompleteMarkdown={isStreaming}
         plugins={activePlugins}

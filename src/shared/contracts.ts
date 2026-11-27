@@ -207,15 +207,19 @@ export interface ToolTraceItemDto {
 export interface LiveStreamDeltaDto {
   sessionId: string;
   userPrompt: string;
+  startedAt?: number;
   phase: TurnPhaseDto;
   elapsedSec: number;
   thoughtLength: number;
   thoughtText: string;
+  thoughtDelta?: string;
   toolCount: number;
   tools: ToolTraceItemDto[];
   answerLength: number;
   answerMarkdown: string;
+  answerDelta?: string;
   answerPreview: string;
+  incremental?: boolean;
 }
 
 export type WebAppRealtimeEvent =

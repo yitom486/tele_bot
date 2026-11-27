@@ -45,7 +45,7 @@ export const TelegramConfigSchema = z.object({
     .array(z.number().int().positive())
     .min(1, "telegram.allowedUserIds must contain at least one Telegram user ID"),
   enableTopicSidebar: z.boolean().default(true),
-  streamThrottleMs: z.number().int().min(150).max(5000).default(400),
+  streamThrottleMs: z.number().int().min(50).max(5000).default(250),
   draftHeartbeatMs: z.number().int().min(3000).max(25000).default(15000),
   preferRichMessages: z.boolean().default(true),
   preferWidgetPanel: z.boolean().default(true),

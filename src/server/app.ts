@@ -171,8 +171,44 @@ export class AppHttpServer {
         const ownerUserId = this.resolveSessionOwner(sessionId);
 
         if (ev.type === "turn.delta") {
-          this.activeStreams.set(ev.payload.sessionId, { delta: ev.payload, ownerUserId });
-        } else if (ev.type === "turn.finished") {
+          const hadActive = this.activeStreams.has(ev.payload.sessionId);
+          const {
+            incremental: _ignoredInc,
+            thoughtDelta,
+            answerDelta,
+            ...fullSnapshot
+          } = ev.payload;
+          this.activeStreams.set(ev.payload.sessionId, {
+            delta: fullSnapshot,
+            ownerUserId,
+          });
+
+          const wirePayload: LiveStreamDeltaDto =
+            hadActive && (thoughtDelta !== undefined || answerDelta !== undefined)
+              ? {
+                  sessionId: ev.payload.sessionId,
+                  userPrompt: ev.payload.userPrompt,
+                  startedAt: ev.payload.startedAt,
+                  phase: ev.payload.phase,
+                  elapsedSec: ev.payload.elapsedSec,
+                  thoughtLength: ev.payload.thoughtLength,
+                  thoughtText: "",
+                  thoughtDelta,
+                  toolCount: ev.payload.toolCount,
+                  tools: ev.payload.tools,
+                  answerLength: ev.payload.answerLength,
+                  answerMarkdown: "",
+                  answerDelta,
+                  answerPreview: "",
+                  incremental: true,
+                }
+              : fullSnapshot;
+
+          this.broadcast({ type: "turn_delta", payload: wirePayload }, ownerUserId);
+          return;
+        }
+
+        if (ev.type === "turn.finished") {
           this.activeStreams.delete(ev.sessionId);
         }
         this.broadcast(mapAppEventToWs(ev), ownerUserId);

@@ -25,7 +25,8 @@ export interface RichMessageSendResult {
 
 export interface RichDraftSendResult {
   ok: boolean;
-  mode: "rich" | "text" | "unsupported";
+  mode: "rich" | "text" | "rate_limited" | "unsupported";
+  retryAfterMs?: number;
   error?: string;
 }
 
@@ -313,6 +314,33 @@ export async function editRichMessageSafe(
   }
 }
 
+function extractRateLimitMs(err: unknown): number | null {
+  if (!err || typeof err !== "object") {
+    const msg = typeof err === "string" ? err : "";
+    const m = msg.match(/retry[_\s-]*after[:\s]+(\d+)/i);
+    if (m) return Math.min(30_000, Math.max(500, Number(m[1]) * 1000));
+    if (/too many requests|\b429\b/i.test(msg)) return 1500;
+    return null;
+  }
+  const obj = err as {
+    error_code?: number;
+    message?: string;
+    parameters?: { retry_after?: number };
+  };
+  if (typeof obj.parameters?.retry_after === "number" && obj.parameters.retry_after > 0) {
+    return Math.min(30_000, Math.max(500, obj.parameters.retry_after * 1000));
+  }
+  const msg = typeof obj.message === "string" ? obj.message : "";
+  const m = msg.match(/retry[_\s-]*after[:\s]+(\d+)/i);
+  if (m) {
+    return Math.min(30_000, Math.max(500, Number(m[1]) * 1000));
+  }
+  if (obj.error_code === 429 || /too many requests|\b429\b/i.test(msg)) {
+    return 1500;
+  }
+  return null;
+}
+
 export async function sendRichDraftSafe(
   api: Api<RawApi>,
   params: {
@@ -336,7 +364,16 @@ export async function sendRichDraftSafe(
         keep_on_stop: params.keepOnStop ?? true,
       });
       return { ok: true, mode: "rich" };
-    } catch {
+    } catch (err) {
+      const retryMs = extractRateLimitMs(err);
+      if (retryMs !== null) {
+        return {
+          ok: false,
+          mode: "rate_limited",
+          retryAfterMs: retryMs,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
       // Fallback to text draft
     }
   }
@@ -353,6 +390,15 @@ export async function sendRichDraftSafe(
     });
     return { ok: true, mode: "text" };
   } catch (err) {
+    const retryMs = extractRateLimitMs(err);
+    if (retryMs !== null) {
+      return {
+        ok: false,
+        mode: "rate_limited",
+        retryAfterMs: retryMs,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
     return {
       ok: false,
       mode: "unsupported",

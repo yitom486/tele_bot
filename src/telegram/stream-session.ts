@@ -109,6 +109,8 @@ export class TelegramStreamTurn {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pushingDraft: Promise<void> = Promise.resolve();
   private draftUnsupported = false;
+  private lastDraftSentAt = 0;
+  private rateLimitedUntil = 0;
   private readonly registryEntry: ActiveTurnEntry;
 
   constructor(private readonly deps: StreamTurnDependencies) {
@@ -127,8 +129,9 @@ export class TelegramStreamTurn {
   start(): void {
     this.deps.registry.register(this.registryEntry);
     this.dirty = true;
-    // Push initial thinking indicator immediately
-    this.flushDraftNow();
+    // Push initial thinking indicator immediately to both WS and Telegram
+    this.emitLiveDelta();
+    this.scheduleDraftFlush();
 
     // Heartbeat keepalive during long thinking / silent tool runs
     this.heartbeatTimer = setInterval(() => {
@@ -138,6 +141,7 @@ export class TelegramStreamTurn {
           ...(this.deps.threadId > 0 ? { message_thread_id: this.deps.threadId } : {}),
         })
         .catch(() => undefined);
+      this.emitLiveDelta();
       this.flushDraftNow();
     }, this.deps.config.telegram.draftHeartbeatMs);
   }
@@ -163,6 +167,7 @@ export class TelegramStreamTurn {
       });
     }
     this.phase = "tooling";
+    this.emitLiveDelta();
     this.scheduleDraftFlush();
   }
 
@@ -173,12 +178,14 @@ export class TelegramStreamTurn {
       case "thought_delta":
         this.thoughtText += event.text;
         if (!this.answerMarkdown) this.phase = "thinking";
+        this.emitLiveDelta({ thoughtDelta: event.text });
         this.scheduleDraftFlush();
         break;
 
       case "message_delta":
         this.answerMarkdown += event.text;
         this.phase = "answering";
+        this.emitLiveDelta({ answerDelta: event.text });
         this.scheduleDraftFlush();
         break;
 
@@ -202,6 +209,7 @@ export class TelegramStreamTurn {
           this.tools[idx].status = event.status;
         }
         if (!this.answerMarkdown) this.phase = "tooling";
+        this.emitLiveDelta();
         this.scheduleDraftFlush();
         break;
       }
@@ -223,51 +231,80 @@ export class TelegramStreamTurn {
           if (event.status) this.tools[idx].status = event.status;
           if (event.detail) this.tools[idx].detail = event.detail;
         }
+        this.emitLiveDelta();
         this.scheduleDraftFlush();
         break;
       }
 
       case "plan_update":
         this.plan = event.entries;
+        this.emitLiveDelta();
         this.scheduleDraftFlush();
         break;
 
-      case "notice":
-        this.thoughtText += `\n[Notice] ${event.text}\n`;
+      case "notice": {
+        const line = `\n[Notice] ${event.text}\n`;
+        this.thoughtText += line;
+        this.emitLiveDelta({ thoughtDelta: line });
         this.scheduleDraftFlush();
         break;
+      }
     }
+  }
+
+  private emitLiveDelta(delta?: { thoughtDelta?: string; answerDelta?: string }): void {
+    if (this.finished || !this.deps.onLiveDelta) return;
+    const elapsedSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 1000));
+    this.deps.onLiveDelta({
+      sessionId: this.deps.view.record.id,
+      userPrompt: this.deps.userPrompt ?? "",
+      startedAt: this.startedAt,
+      phase: this.phase,
+      elapsedSec,
+      thoughtLength: this.thoughtText.length,
+      thoughtText: this.thoughtText,
+      ...(delta?.thoughtDelta !== undefined ? { thoughtDelta: delta.thoughtDelta } : {}),
+      toolCount: this.tools.length,
+      tools: this.tools.map((t) => ({ ...t })),
+      answerLength: this.answerMarkdown.length,
+      answerMarkdown: this.answerMarkdown,
+      ...(delta?.answerDelta !== undefined ? { answerDelta: delta.answerDelta } : {}),
+      answerPreview: this.answerMarkdown.slice(-2400),
+    });
   }
 
   private scheduleDraftFlush(): void {
     this.dirty = true;
-    if (this.throttleTimer || this.finished) return;
+    if (this.finished || this.draftUnsupported) return;
+
+    const earliest = Math.max(
+      this.lastDraftSentAt + this.deps.config.telegram.streamThrottleMs,
+      this.rateLimitedUntil,
+    );
+    const delay = Math.max(0, earliest - Date.now());
+    if (delay === 0 && !this.throttleTimer) {
+      this.flushDraftNow();
+      return;
+    }
+    if (this.throttleTimer) return;
+
     this.throttleTimer = setTimeout(() => {
       this.throttleTimer = null;
       if (this.dirty && !this.finished) {
         this.flushDraftNow();
       }
-    }, this.deps.config.telegram.streamThrottleMs);
+    }, delay);
   }
 
   private flushDraftNow(): void {
-    if (this.finished) return;
+    if (this.finished || this.draftUnsupported) return;
+    if (Date.now() < this.rateLimitedUntil) {
+      this.scheduleDraftFlush();
+      return;
+    }
     this.dirty = false;
+    this.lastDraftSentAt = Date.now();
     const snapshot = this.buildSnapshot(this.phase);
-    this.deps.onLiveDelta?.({
-      sessionId: this.deps.view.record.id,
-      userPrompt: this.deps.userPrompt ?? "",
-      phase: snapshot.phase,
-      elapsedSec: snapshot.elapsedSec,
-      thoughtLength: snapshot.thoughtText.length,
-      thoughtText: snapshot.thoughtText,
-      toolCount: snapshot.tools.length,
-      tools: snapshot.tools.map((t) => ({ ...t })),
-      answerLength: snapshot.answerMarkdown.length,
-      answerMarkdown: snapshot.answerMarkdown,
-      answerPreview: snapshot.answerMarkdown.slice(-2400),
-    });
-    if (this.draftUnsupported) return;
     const { richMessage, plainFallback } = buildDraftRichMessage(snapshot);
 
     this.pushingDraft = this.pushingDraft
@@ -283,8 +320,15 @@ export class TelegramStreamTurn {
           keepOnStop: true,
           preferRich: this.deps.config.telegram.preferRichMessages,
         });
-        if (!res.ok && res.mode === "unsupported") {
-          this.draftUnsupported = true;
+        if (!res.ok) {
+          if (res.mode === "rate_limited") {
+            this.rateLimitedUntil = Date.now() + (res.retryAfterMs ?? 1500);
+            if (!this.finished) {
+              this.scheduleDraftFlush();
+            }
+          } else {
+            this.draftUnsupported = true;
+          }
         }
       })
       .catch(() => undefined);
