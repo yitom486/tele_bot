@@ -11,6 +11,7 @@ This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, st
   - `@yitom/acp-client` (`^0.1.16` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
   - `@agentclientprotocol/sdk`
   - `grammy` (`^1.48.0`, shipping Bot API 10.5 types in `@grammyjs/types`)
+  - `hono` (`^4.13.x`, Mini App REST/Webhook HTTP framework)
   - `zod`, `yaml`
 
 Run after any code changes:
@@ -34,10 +35,13 @@ bun run start           # bun src/index.ts
 
 ## 2. Module Map
 
+- `src/shared/contracts.ts`: Pure TypeScript DTOs and WebSocket wire events shared between backend (`src/`) and frontend (`webapp/`).
+- `src/application/event-bus.ts`, `src/application/session-service.ts`, `src/application/turn-service.ts`: Channel-agnostic use-case layer (`AppEventBus`, `SessionService`, `TurnService`) coordinating session lifecycle, configuration, quota, streaming turns, and turn archives.
 - `src/config/schema.ts`, `src/config/loader.ts`: Zod config schema, `${VAR}` / `${VAR:-default}` env interpolation, path normalization, `validateWorkspacePath`, and `formatRedactedConfigSummary`.
 - `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions`, `turns`, `user_prefs`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`).
 - `src/telegram/mermaid-renderer.ts`: Headless Chrome + offline `mermaid` renderer turning ` ```mermaid ` blocks into 2x PNGs cached by SHA-256 LRU and embedded via `InputRichMessage.media`.
-- `src/webapp/auth.ts`, `src/webapp/workspace-fs.ts`, `src/webapp/server.ts`: Single-process Bun Mini App backend (`initData` HMAC-SHA256 + `allowedUserIds` auth, REST API + `/ws` real-time events, sandboxed read-only file/Git diff API, static serving of `webapp/dist/`).
+- `src/webapp/auth.ts`, `src/webapp/workspace-fs.ts`: Telegram `initData` HMAC-SHA256 + `allowedUserIds` auth guard (blocking `devBypass` behind Cloudflare Tunnel / proxy headers) and symlink-safe read-only workspace/Git diff explorer.
+- `src/server/app.ts`, `src/server/middleware/auth.ts`, `src/server/routes/*.ts`: Hono HTTP server + `Bun.serve` WebSocket (`/ws`) bridge (`AppHttpServer`), serving `/health`, `/webhook/notify`, `/api/{bootstrap,sessions,turns,workspace}`, and static `webapp/dist/`.
 - `webapp/`: React 19 + Vite + Tailwind v4 + shadcn/ui + Zustand + TanStack Query Mini App workbench frontend.
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
 - `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities`), config option normalization (`model`, `thinking`/`effort`, `mode`, booleans), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), and `@yitom/acp-client@0.1.14` shims.
@@ -48,8 +52,8 @@ bun run start           # bun src/index.ts
 - `src/telegram/stream-session.ts`: `ActiveTurnRegistry` + `TelegramStreamTurn` (throttled `sendRichMessageDraft` updates, periodic `draftHeartbeatMs` keepalive + `typing` action, native `stopped_message_generation` cancellation).
 - `src/telegram/widget-panel.ts`, `src/telegram/status-card.ts`: Bot API 10.4 compact HTML Widget (`TelegramWidget.chatData` / `TelegramWidget.request`), `PanelManager` syncing Topic title, Widget state, and fallback Rich Status Card.
 - `src/telegram/permissions-ui.ts`: Inline button approval prompts tied to `AbortSignal` when mode is `ask` or `auto_readonly`.
-- `src/telegram/commands/pickers.ts`, `src/telegram/commands/router.ts`: `ShortTokenRegistry`, allowlist guard, command handlers, `widget_query`, `stopped_message_generation`, `callback_query`, and inbound text/photo/document routing.
-- `src/notifications/event-bus.ts`: Async Topic alerts and optional `Bun.serve` HTTP webhook (`GET /health`, `POST /notify`).
+- `src/telegram/commands/pickers.ts`, `src/telegram/commands/router.ts`, `src/telegram/handlers/*.ts`: `ShortTokenRegistry`, strict allowlist guard, and modular handlers (`commands.ts`, `widgets.ts`, `callbacks.ts`, `messages.ts`, `context.ts`).
+- `src/notifications/event-bus.ts`: Async Topic alerts and optional standalone HTTP webhook (`GET /health`, `POST /notify`).
 
 ---
 

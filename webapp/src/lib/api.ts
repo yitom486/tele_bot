@@ -1,183 +1,35 @@
+import type {
+  AcpConfigOptionDto,
+  BootstrapResponseDto,
+  ConfigOptionValueDto,
+  ContextUsageDto,
+  QuotaExtraWindowDto,
+  QuotaInfoDto,
+  QuotaWindowDto,
+  RuntimeEntryDto,
+  SessionRuntimeViewDto,
+  SessionSummaryDto,
+  TurnRecordDto,
+  WorkspaceDirEntryDto,
+  WorkspaceFileContentDto,
+  WorkspaceGitDiffDto,
+} from "@shared/contracts";
 import { getTelegramInitData, isDevBypassEnabled } from "./telegram";
 
-export interface RuntimeEntry {
-  id: string;
-  name: string;
-  description: string;
-  enabled: boolean;
-  isDefault: boolean;
-  commandFound: boolean;
-  authReady: boolean;
-}
-
-export interface ContextUsageInfo {
-  used: number;
-  size?: number;
-}
-
-export interface QuotaWindow {
-  label: string;
-  percentLeft: number;
-  resetsAt?: string;
-}
-
-export interface QuotaExtraWindow {
-  group?: string;
-  label: string;
-  percentLeft: number;
-  resetsAt?: string;
-}
-
-export interface QuotaInfo {
-  status?: string;
-  message?: string;
-  updatedAt: number;
-  account?: { plan?: string; email?: string };
-  primaryWindow?: QuotaWindow;
-  secondaryWindow?: QuotaWindow;
-  extraWindows?: QuotaExtraWindow[];
-  credits?: { unlimited?: boolean; balance?: string | number; currency?: string };
-}
-
-export interface SessionSummary {
-  id: string;
-  chatId: number;
-  threadId: number;
-  runtimeId: string;
-  runtimeName: string;
-  workspaceRoot: string;
-  acpSessionId: string | null;
-  title: string;
-  customTitle: string | null;
-  agentTitle: string | null;
-  displayTitle: string;
-  isActiveDefault: boolean;
-  approvalMode: "auto_all" | "auto_readonly" | "ask";
-  codeMode: "on" | "off";
-  showThinking: boolean;
-  showTools: boolean;
-  connectionStatus: "idle" | "connecting" | "connected" | "awaiting_auth" | "disconnected" | "error";
-  isTurnRunning: boolean;
-  modelLabel: string;
-  thinkingLabel: string;
-  modeLabel: string;
-  contextUsage: ContextUsageInfo | null;
-  quota: QuotaInfo | null;
-  updatedAt: number;
-}
-
-export interface ConfigOptionValue {
-  value: string;
-  name: string;
-}
-
-export interface AcpConfigOption {
-  configId: string;
-  name: string;
-  category?: string;
-  type: string;
-  currentValue?: string | boolean;
-  options?: ConfigOptionValue[];
-}
-
-export interface SessionRuntimeView {
-  record: {
-    id: string;
-    chatId: number;
-    threadId: number;
-    runtimeId: string;
-    workspaceRoot: string;
-    acpSessionId: string | null;
-    title: string;
-    customTitle: string | null;
-    agentTitle: string | null;
-    titleLocked: boolean;
-    approvalMode: "auto_all" | "auto_readonly" | "ask";
-    codeMode: "on" | "off";
-    showThinking: boolean;
-    showTools: boolean;
-  };
-  runtimeName: string;
-  connectionStatus: SessionSummary["connectionStatus"];
-  isTurnRunning: boolean;
-  capabilities: {
-    agentName?: string;
-    agentVersion?: string;
-    supportsResume: boolean;
-    supportsLoad: boolean;
-    supportsImages: boolean;
-    supportsCodeMode: boolean;
-    supportsModelSwitch: boolean;
-    supportsThinkingSwitch: boolean;
-    supportsModeSwitch: boolean;
-    supportsQuota: boolean;
-  };
-  configOptions: AcpConfigOption[];
-  meta: {
-    modelOption?: AcpConfigOption;
-    thinkingOption?: AcpConfigOption;
-    modeOption?: AcpConfigOption;
-    otherOptions: AcpConfigOption[];
-    modelLabel: string;
-    thinkingLabel: string;
-    modeLabel: string;
-  };
-  quota: QuotaInfo | null;
-  contextUsage: ContextUsageInfo | null;
-  lastError?: string;
-}
-
-export interface TurnRecord {
-  id: string;
-  sessionId: string;
-  userPrompt: string;
-  answerMarkdown: string;
-  thoughtText: string;
-  toolsJson: string;
-  planJson: string;
-  modelLabel: string;
-  thinkingLabel: string;
-  modeLabel: string;
-  phase: string;
-  elapsedSec: number;
-  errorMessage: string | null;
-  createdAt: number;
-}
-
-export interface BootstrapResponse {
-  user: { id: number; first_name?: string; username?: string };
-  workspaces: {
-    defaultWorkspace: string;
-    presets: Record<string, string>;
-    allowCustomPaths: boolean;
-  };
-  runtimes: RuntimeEntry[];
-  sessions: SessionSummary[];
-}
-
-export interface WorkspaceDirEntry {
-  name: string;
-  relPath: string;
-  isDirectory: boolean;
-  size: number;
-}
-
-export interface WorkspaceFileContent {
-  relPath: string;
-  content: string;
-  truncated: boolean;
-  isBinary: boolean;
-  size: number;
-  language: string;
-}
-
-export interface WorkspaceGitDiff {
-  isGitRepo: boolean;
-  branch: string;
-  statusLines: string[];
-  diff: string;
-  truncated: boolean;
-}
+export type RuntimeEntry = RuntimeEntryDto;
+export type ContextUsageInfo = ContextUsageDto;
+export type QuotaWindow = QuotaWindowDto;
+export type QuotaExtraWindow = QuotaExtraWindowDto;
+export type QuotaInfo = QuotaInfoDto;
+export type SessionSummary = SessionSummaryDto;
+export type ConfigOptionValue = ConfigOptionValueDto;
+export type AcpConfigOption = AcpConfigOptionDto;
+export type SessionRuntimeView = SessionRuntimeViewDto;
+export type TurnRecord = TurnRecordDto;
+export type BootstrapResponse = BootstrapResponseDto;
+export type WorkspaceDirEntry = WorkspaceDirEntryDto;
+export type WorkspaceFileContent = WorkspaceFileContentDto;
+export type WorkspaceGitDiff = WorkspaceGitDiffDto;
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);

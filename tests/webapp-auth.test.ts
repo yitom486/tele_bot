@@ -60,6 +60,30 @@ describe("WebApp initData auth & workspace path sandbox", () => {
     // Expired auth_date -> invalid
     const expired = buildSignedInitData(token, { id: 5700217151 }, 1_000_000);
     expect(verifyTelegramInitData(expired, token).ok).toBe(false);
+
+    // devBypass is allowed only for pure direct localhost, NEVER behind Cloudflare Tunnel / proxy headers
+    const cfgWithBypass = AppConfigSchema.parse({
+      telegram: { botToken: token, allowedUserIds: [5700217151] },
+      webapp: { devBypassUserId: 5700217151 },
+    });
+    const directBypass = new Request("http://127.0.0.1:8788/api/bootstrap", {
+      headers: { "x-dev-bypass": "1" },
+    });
+    expect(authorizeWebAppRequest(directBypass, cfgWithBypass).ok).toBe(true);
+
+    const proxiedBypassCfRay = new Request("http://127.0.0.1:8788/api/bootstrap", {
+      headers: { "x-dev-bypass": "1", "cf-ray": "99999-SIN" },
+    });
+    const resCfRay = authorizeWebAppRequest(proxiedBypassCfRay, cfgWithBypass);
+    expect(resCfRay.ok).toBe(false);
+    if (!resCfRay.ok) expect(resCfRay.status).toBe(401);
+
+    const proxiedBypassCfIp = new Request("http://127.0.0.1:8788/api/bootstrap", {
+      headers: { "x-dev-bypass": "1", "cf-connecting-ip": "203.0.113.10" },
+    });
+    const resCfIp = authorizeWebAppRequest(proxiedBypassCfIp, cfgWithBypass);
+    expect(resCfIp.ok).toBe(false);
+    if (!resCfIp.ok) expect(resCfIp.status).toBe(401);
   });
 
   test("resolveInsideWorkspace blocks directory traversal and escaping symlinks", () => {

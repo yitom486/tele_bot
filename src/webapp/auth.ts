@@ -104,10 +104,16 @@ export function authorizeWebAppRequest(
     return { ok: true, user: verified.data.user, isDevBypass: false };
   }
 
+  const hasTunnelOrProxyHeader =
+    req.headers.has("cf-connecting-ip") ||
+    req.headers.has("cf-ray") ||
+    req.headers.has("x-forwarded-for");
+
   const devBypassRequested =
     req.headers.get("x-dev-bypass") === "1" || url.searchParams.get("devBypass") === "1";
   if (
     devBypassRequested &&
+    !hasTunnelOrProxyHeader &&
     config.webapp.host === "127.0.0.1" &&
     config.webapp.devBypassUserId &&
     config.telegram.allowedUserIds.includes(config.webapp.devBypassUserId)

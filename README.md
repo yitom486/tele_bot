@@ -183,13 +183,16 @@ tele_bot/
 ├── deploy/                      # systemd 与 Cloudflare Tunnel 模板
 ├── webapp/                      # React + shadcn/ui + Zustand + TanStack Query Mini App 前端
 ├── src/
-│   ├── index.ts                 # 应用入口、Bot 初始化与优雅停机
+│   ├── index.ts                 # 应用组合根、Bot 初始化与优雅停机
+│   ├── shared/                  # 前后端共享纯 TypeScript DTO 与 WS 事件契约
+│   ├── application/             # 通道无关用例层（AppEventBus、SessionService、TurnService）
+│   ├── server/                  # Hono HTTP API + Bun WebSocket 实时网关 + Webhook
 │   ├── config/                  # Zod 配置契约与 YAML/Env 加载器
 │   ├── storage/                 # bun:sqlite 数据库迁移与仓库（sessions / turns / event_log）
 │   ├── acp/                     # 运行时目录、跨 Agent 兼容层、事件归一化、隔离会话管理器
-│   ├── telegram/                # Bot API 10.5 适配、Rich 渲染器、Mermaid 渲染器、心跳推流、Widget、权限 UI、路由
-│   ├── webapp/                  # Mini App initData 鉴权、只读工作区 FS API、HTTP/WebSocket 服务
-│   ├── notifications/           # 异步告警总线与本地 HTTP Webhook
+│   ├── telegram/                # Bot API 10.5、Mermaid、心跳推流、Widget、handlers/* 模块化处理
+│   ├── webapp/                  # Telegram initData HMAC 鉴权与只读工作区沙箱探测
+│   ├── notifications/           # 异步告警总线与可选独立 Webhook
 │   └── scripts/smoke-runtimes.ts# 只读运行时与 Widget 体积检查脚本
 └── tests/                       # 单元与集成测试
 ```

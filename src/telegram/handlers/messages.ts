@@ -1,0 +1,171 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { sendRichMessageSafe } from "../bot-api-10";
+import { buildRuntimePickerKeyboard } from "../commands/pickers";
+import { buildStatusRichMessage } from "../rich-renderer";
+import type { TelegramHandlerContext } from "./context";
+
+export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
+  const {
+    deps: { bot, config, sessionManager, sessionService, turnService },
+    tokens,
+    pendingCustomWorkspace,
+    pendingRename,
+    getThreadId,
+    requireCurrentSession,
+    sendModelPicker,
+  } = hctx;
+
+  bot.on("message", async (ctx) => {
+    const chatId = ctx.chat.id;
+    const threadId = getThreadId(ctx);
+    const text = ctx.message.text ?? ctx.message.caption ?? "";
+    const pendingKey = `${chatId}:${threadId}`;
+
+    // 0. Optional persistent bottom ReplyKeyboard quick bar actions
+    if (config.telegram.replyKeyboardQuickBar && text.trim()) {
+      const t = text.trim();
+      if (t === "🧠 模型") {
+        const session = await requireCurrentSession(ctx);
+        if (!session) return;
+        await sessionManager.openOrRestoreSession(session.id);
+        await sendModelPicker(chatId, threadId, sessionManager.getRuntimeView(session.id)!);
+        return;
+      }
+      if (t === "📊 状态") {
+        const session = await requireCurrentSession(ctx);
+        if (!session) return;
+        await sessionManager.openOrRestoreSession(session.id);
+        const view = sessionManager.getRuntimeView(session.id)!;
+        const card = buildStatusRichMessage(view);
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: card.richMessage,
+          fallbackHtml: card.fallbackHtml,
+          fallbackPlain: card.fallbackPlain,
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
+      }
+      if (t === "🚀 新建") {
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: { markdown: "### 🚀 新建隔离会话\n请选择要使用的 Agent 运行时：" },
+          fallbackPlain: "🚀 新建隔离会话：请选择要使用的 Agent 运行时",
+          preferRich: config.telegram.preferRichMessages,
+          replyMarkup: buildRuntimePickerKeyboard(config, tokens, false),
+        });
+        return;
+      }
+      if (t === "⏹ 停止") {
+        const session = await requireCurrentSession(ctx);
+        if (!session) return;
+        await turnService.cancelTurn(session.id);
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: { markdown: "⏹ 已发送停止信号给当前 Agent 会话。" },
+          fallbackPlain: "⏹ 已发送停止信号。",
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
+      }
+    }
+
+    // 1. Pending custom workspace path prompt
+    const pendingWs = pendingCustomWorkspace.get(pendingKey);
+    if (pendingWs && text.trim() && !text.startsWith("/")) {
+      pendingCustomWorkspace.delete(pendingKey);
+      if (Date.now() <= pendingWs.expiresAt) {
+        await sessionService.createIsolatedSession({
+          chatId,
+          userId: ctx.from?.id,
+          currentThreadId: threadId,
+          isPrivateChat: ctx.chat.type === "private",
+          runtimeId: pendingWs.runtimeId,
+          workspacePath: text.trim(),
+        });
+        return;
+      }
+    }
+
+    // 2. Pending interactive session rename prompt
+    const pendingRen = pendingRename.get(pendingKey);
+    if (pendingRen && text.trim() && !text.startsWith("/")) {
+      pendingRename.delete(pendingKey);
+      if (Date.now() <= pendingRen.expiresAt) {
+        const updated = await sessionService.renameSession(pendingRen.sessionId, text.trim());
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: {
+            markdown: `✅ 已将当前会话重命名为：**${updated?.record.customTitle ?? text.trim()}**`,
+          },
+          fallbackPlain: `✅ 已重命名为：${updated?.record.customTitle ?? text.trim()}`,
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
+      }
+    }
+
+    if (text.startsWith("/")) {
+      return;
+    }
+
+    const session = await requireCurrentSession(ctx);
+    if (!session) return;
+
+    const images: Array<{ mimeType: string; data: string }> = [];
+    const appendedRefs: string[] = [];
+    const view = sessionManager.getRuntimeView(session.id);
+
+    if (ctx.message.photo?.length) {
+      const largest = ctx.message.photo[ctx.message.photo.length - 1];
+      const file = await bot.api.getFile(largest.file_id);
+      if (file.file_path) {
+        const url = `https://api.telegram.org/file/bot${config.telegram.botToken}/${file.file_path}`;
+        const resp = await fetch(url);
+        const buf = Buffer.from(await resp.arrayBuffer());
+        if (view?.capabilities.supportsImages) {
+          images.push({ mimeType: "image/jpeg", data: buf.toString("base64") });
+        } else {
+          const uploadDir = join(session.workspaceRoot, ".tele_bot_uploads");
+          await mkdir(uploadDir, { recursive: true });
+          const target = join(uploadDir, `photo-${Date.now()}.jpg`);
+          await writeFile(target, buf);
+          appendedRefs.push(`[用户上传图片已保存至: ${target}]`);
+        }
+      }
+    }
+
+    if (ctx.message.document) {
+      const doc = ctx.message.document;
+      const file = await bot.api.getFile(doc.file_id);
+      if (file.file_path) {
+        const url = `https://api.telegram.org/file/bot${config.telegram.botToken}/${file.file_path}`;
+        const resp = await fetch(url);
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const uploadDir = join(session.workspaceRoot, ".tele_bot_uploads");
+        await mkdir(uploadDir, { recursive: true });
+        const safeName = (doc.file_name ?? `file-${Date.now()}`).replace(/[/\\]/g, "_");
+        const target = join(uploadDir, safeName);
+        await writeFile(target, buf);
+        appendedRefs.push(`[用户上传文件已保存至: ${target}]`);
+      }
+    }
+
+    const finalPrompt = [text.trim(), ...appendedRefs].filter(Boolean).join("\n\n");
+    if (!finalPrompt && images.length === 0) return;
+
+    await turnService.executeTurn({
+      chatId,
+      inboundThreadId: threadId,
+      sessionId: session.id,
+      promptText: finalPrompt || "请查看附图",
+      images,
+      replyToMessageId: ctx.message.message_id,
+    });
+  });
+}

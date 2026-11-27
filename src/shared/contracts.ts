@@ -1,0 +1,212 @@
+/**
+ * Pure TypeScript DTOs & WebSocket wire events shared between backend (`src/`) and frontend (`webapp/`).
+ * Keep zero Node/Bun runtime imports in this file.
+ */
+
+export type ApprovalModeDto = "auto_all" | "auto_readonly" | "ask";
+export type CodeModeDto = "on" | "off";
+export type ConnectionStatusDto =
+  | "idle"
+  | "connecting"
+  | "connected"
+  | "awaiting_auth"
+  | "disconnected"
+  | "error";
+
+export type TurnPhaseDto = "thinking" | "tooling" | "answering" | "done" | "stopped" | "error";
+
+export interface RuntimeEntryDto {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  isDefault: boolean;
+  commandFound: boolean;
+  authReady: boolean;
+}
+
+export interface ContextUsageDto {
+  used: number;
+  size?: number;
+}
+
+export interface QuotaWindowDto {
+  label: string;
+  percentLeft: number;
+  resetsAt?: string;
+}
+
+export interface QuotaExtraWindowDto {
+  group?: string;
+  label: string;
+  percentLeft: number;
+  resetsAt?: string;
+}
+
+export interface QuotaInfoDto {
+  status?: string;
+  message?: string;
+  updatedAt: number;
+  account?: { plan?: string; email?: string };
+  primaryWindow?: QuotaWindowDto;
+  secondaryWindow?: QuotaWindowDto;
+  extraWindows?: QuotaExtraWindowDto[];
+  credits?: { unlimited?: boolean; balance?: string | number; currency?: string };
+}
+
+export interface ConfigOptionValueDto {
+  value: string;
+  name: string;
+}
+
+export interface AcpConfigOptionDto {
+  configId: string;
+  name: string;
+  category?: string;
+  type: string;
+  currentValue?: string | boolean;
+  options?: ConfigOptionValueDto[];
+}
+
+export interface SessionSummaryDto {
+  id: string;
+  chatId: number;
+  threadId: number;
+  runtimeId: string;
+  runtimeName: string;
+  workspaceRoot: string;
+  acpSessionId: string | null;
+  title: string;
+  customTitle: string | null;
+  agentTitle: string | null;
+  displayTitle: string;
+  isActiveDefault: boolean;
+  approvalMode: ApprovalModeDto;
+  codeMode: CodeModeDto;
+  showThinking: boolean;
+  showTools: boolean;
+  connectionStatus: ConnectionStatusDto;
+  isTurnRunning: boolean;
+  modelLabel: string;
+  thinkingLabel: string;
+  modeLabel: string;
+  contextUsage: ContextUsageDto | null;
+  quota: QuotaInfoDto | null;
+  updatedAt: number;
+}
+
+export interface SessionRuntimeViewDto {
+  record: {
+    id: string;
+    chatId: number;
+    threadId: number;
+    runtimeId: string;
+    workspaceRoot: string;
+    acpSessionId: string | null;
+    title: string;
+    customTitle: string | null;
+    agentTitle: string | null;
+    titleLocked: boolean;
+    approvalMode: ApprovalModeDto;
+    codeMode: CodeModeDto;
+    showThinking: boolean;
+    showTools: boolean;
+  };
+  runtimeName: string;
+  connectionStatus: ConnectionStatusDto;
+  isTurnRunning: boolean;
+  capabilities: {
+    agentName?: string;
+    agentVersion?: string;
+    supportsResume: boolean;
+    supportsLoad: boolean;
+    supportsImages: boolean;
+    supportsCodeMode: boolean;
+    supportsModelSwitch: boolean;
+    supportsThinkingSwitch: boolean;
+    supportsModeSwitch: boolean;
+    supportsQuota: boolean;
+  };
+  configOptions: AcpConfigOptionDto[];
+  meta: {
+    modelOption?: AcpConfigOptionDto;
+    thinkingOption?: AcpConfigOptionDto;
+    modeOption?: AcpConfigOptionDto;
+    otherOptions: AcpConfigOptionDto[];
+    modelLabel: string;
+    thinkingLabel: string;
+    modeLabel: string;
+  };
+  quota: QuotaInfoDto | null;
+  contextUsage: ContextUsageDto | null;
+  lastError?: string;
+}
+
+export interface TurnRecordDto {
+  id: string;
+  sessionId: string;
+  userPrompt: string;
+  answerMarkdown: string;
+  thoughtText: string;
+  toolsJson: string;
+  planJson: string;
+  modelLabel: string;
+  thinkingLabel: string;
+  modeLabel: string;
+  phase: string;
+  elapsedSec: number;
+  errorMessage: string | null;
+  createdAt: number;
+}
+
+export interface BootstrapResponseDto {
+  user: { id: number; first_name?: string; username?: string };
+  workspaces: {
+    defaultWorkspace: string;
+    presets: Record<string, string>;
+    allowCustomPaths: boolean;
+  };
+  runtimes: RuntimeEntryDto[];
+  sessions: SessionSummaryDto[];
+}
+
+export interface WorkspaceDirEntryDto {
+  name: string;
+  relPath: string;
+  isDirectory: boolean;
+  size: number;
+}
+
+export interface WorkspaceFileContentDto {
+  relPath: string;
+  content: string;
+  truncated: boolean;
+  isBinary: boolean;
+  size: number;
+  language: string;
+}
+
+export interface WorkspaceGitDiffDto {
+  isGitRepo: boolean;
+  branch: string;
+  statusLines: string[];
+  diff: string;
+  truncated: boolean;
+}
+
+export interface LiveStreamDeltaDto {
+  sessionId: string;
+  phase: TurnPhaseDto;
+  elapsedSec: number;
+  thoughtLength: number;
+  toolCount: number;
+  answerLength: number;
+  answerPreview: string;
+}
+
+export type WebAppRealtimeEvent =
+  | { type: "hello"; ok: boolean }
+  | { type: "session_updated"; sessionId?: string }
+  | { type: "quota_updated"; sessionId: string }
+  | { type: "turn_delta"; payload: LiveStreamDeltaDto }
+  | { type: "turn_finished"; turnId: string; sessionId: string };

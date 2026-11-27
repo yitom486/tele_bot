@@ -1,14 +1,10 @@
 import { useEffect } from "react";
+import type { WebAppRealtimeEvent } from "@shared/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { getTelegramInitData, isDevBypassEnabled } from "@/lib/telegram";
-import { useWorkbenchStore, type LiveStreamState } from "@/stores/workbench-store";
+import { useWorkbenchStore } from "@/stores/workbench-store";
 
-type WsEvent =
-  | { type: "hello"; ok: boolean }
-  | { type: "session_updated"; sessionId?: string }
-  | { type: "quota_updated"; sessionId: string }
-  | { type: "turn_delta"; payload: LiveStreamState }
-  | { type: "turn_finished"; turnId: string; sessionId: string };
+type WsEvent = WebAppRealtimeEvent;
 
 export function useRealtimeSocket(): void {
   const qc = useQueryClient();

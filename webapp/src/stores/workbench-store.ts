@@ -1,17 +1,10 @@
 import { create } from "zustand";
+import type { LiveStreamDeltaDto } from "@shared/contracts";
 import { getDeepLinkParams } from "@/lib/telegram";
 
 export type WorkbenchTab = "reader" | "controls" | "files" | "sessions";
 
-export interface LiveStreamState {
-  sessionId: string;
-  phase: "thinking" | "tooling" | "answering" | "done" | "stopped" | "error";
-  elapsedSec: number;
-  thoughtLength: number;
-  toolCount: number;
-  answerLength: number;
-  answerPreview: string;
-}
+export type LiveStreamState = LiveStreamDeltaDto;
 
 interface WorkbenchStore {
   activeTab: WorkbenchTab;
