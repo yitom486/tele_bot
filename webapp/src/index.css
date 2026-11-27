@@ -1,0 +1,147 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+@import "highlight.js/styles/github-dark.min.css";
+
+:root {
+  --background: var(--tg-theme-bg-color, #17212b);
+  --foreground: var(--tg-theme-text-color, #f1f5f9);
+  --card: var(--tg-theme-secondary-bg-color, #1e2c3a);
+  --card-foreground: var(--tg-theme-text-color, #f1f5f9);
+  --popover: var(--tg-theme-secondary-bg-color, #1e2c3a);
+  --popover-foreground: var(--tg-theme-text-color, #f1f5f9);
+  --primary: var(--tg-theme-button-color, #3390ec);
+  --primary-foreground: var(--tg-theme-button-text-color, #ffffff);
+  --secondary: var(--tg-theme-section-bg-color, #243447);
+  --secondary-foreground: var(--tg-theme-text-color, #e2e8f0);
+  --muted: var(--tg-theme-section-bg-color, #22303f);
+  --muted-foreground: var(--tg-theme-hint-color, #8fa2b7);
+  --accent: var(--tg-theme-section-bg-color, #27394d);
+  --accent-foreground: var(--tg-theme-text-color, #f8fafc);
+  --destructive: var(--tg-theme-destructive-text-color, #ef4444);
+  --destructive-foreground: #ffffff;
+  --border: rgba(148, 163, 184, 0.18);
+  --input: rgba(148, 163, 184, 0.22);
+  --ring: var(--tg-theme-button-color, #3390ec);
+  --radius: 0.65rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+  }
+}
+
+.markdown-prose {
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  word-break: break-word;
+}
+.markdown-prose h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  margin: 1.25rem 0 0.75rem;
+}
+.markdown-prose h2 {
+  font-size: 1.25rem;
+  font-weight: 700;
+  margin: 1.15rem 0 0.6rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border);
+}
+.markdown-prose h3 {
+  font-size: 1.075rem;
+  font-weight: 600;
+  margin: 0.95rem 0 0.45rem;
+}
+.markdown-prose p {
+  margin: 0.55rem 0;
+}
+.markdown-prose ul,
+.markdown-prose ol {
+  margin: 0.5rem 0;
+  padding-left: 1.5rem;
+}
+.markdown-prose ul {
+  list-style-type: disc;
+}
+.markdown-prose ol {
+  list-style-type: decimal;
+}
+.markdown-prose li {
+  margin: 0.22rem 0;
+}
+.markdown-prose blockquote {
+  border-left: 3px solid var(--primary);
+  padding: 0.35rem 0.85rem;
+  margin: 0.75rem 0;
+  background: rgba(148, 163, 184, 0.08);
+  border-radius: 0 0.4rem 0.4rem 0;
+}
+.markdown-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+  font-size: 0.85rem;
+  display: block;
+  overflow-x: auto;
+}
+.markdown-prose th,
+.markdown-prose td {
+  border: 1px solid var(--border);
+  padding: 0.45rem 0.7rem;
+  text-align: left;
+}
+.markdown-prose th {
+  background: rgba(148, 163, 184, 0.12);
+  font-weight: 600;
+}
+.markdown-prose pre {
+  background: #0d1117;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  padding: 0.85rem;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+  font-size: 0.84rem;
+}
+.markdown-prose :not(pre) > code {
+  background: rgba(148, 163, 184, 0.16);
+  padding: 0.12rem 0.36rem;
+  border-radius: 0.3rem;
+  font-size: 0.86em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.markdown-prose a {
+  color: var(--primary);
+  text-decoration: underline;
+}

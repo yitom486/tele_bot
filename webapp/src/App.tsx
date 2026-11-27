@@ -1,0 +1,143 @@
+import { useEffect } from "react";
+import { BookOpen, FolderCode, Layers, SlidersHorizontal, Wifi, WifiOff } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { ControlsPanel } from "@/components/ControlsPanel";
+import { MermaidZoomModal } from "@/components/MarkdownView";
+import { SessionsPanel } from "@/components/SessionsPanel";
+import { TurnReaderView } from "@/components/TurnReaderView";
+import { WorkspaceExplorer } from "@/components/WorkspaceExplorer";
+import { useBootstrap, useSessions } from "@/hooks/use-queries";
+import { useRealtimeSocket } from "@/hooks/use-realtime";
+import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
+
+export function App() {
+  useRealtimeSocket();
+
+  const bootstrap = useBootstrap();
+  const sessionsQuery = useSessions();
+  const activeTab = useWorkbenchStore((s) => s.activeTab);
+  const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+  const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
+  const selectSession = useWorkbenchStore((s) => s.selectSession);
+  const wsConnected = useWorkbenchStore((s) => s.wsConnected);
+
+  const sessions = sessionsQuery.data ?? bootstrap.data?.sessions ?? [];
+
+  useEffect(() => {
+    if (!selectedSessionId && sessions.length > 0) {
+      const def = sessions.find((s) => s.isActiveDefault) ?? sessions[0];
+      selectSession(def.id);
+    }
+  }, [selectedSessionId, sessions, selectSession]);
+
+  const currentSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
+
+  if (bootstrap.isError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <Card className="max-w-md w-full p-6 space-y-2 text-center">
+          <div className="text-base font-semibold text-destructive">鉴权或连接失败</div>
+          <div className="text-xs text-muted-foreground">{bootstrap.error.message}</div>
+          <div className="text-[11px] text-muted-foreground pt-2">
+            请通过 Telegram 机器人菜单打开本工作台，或在本地开发模式下附带 <code>?devBypass=1</code>。
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  const navItems: Array<{ id: WorkbenchTab; label: string; icon: typeof BookOpen; mobileOnly?: boolean }> = [
+    { id: "reader", label: "阅读器", icon: BookOpen },
+    { id: "controls", label: "控制台", icon: SlidersHorizontal },
+    { id: "files", label: "工作区", icon: FolderCode },
+    { id: "sessions", label: "会话", icon: Layers, mobileOnly: true },
+  ];
+
+  return (
+    <div className="h-dvh flex flex-col bg-background text-foreground overflow-hidden">
+      {/* Top Header */}
+      <header className="shrink-0 border-b border-border bg-card/80 px-3 sm:px-4 py-2 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-bold text-sm tracking-tight">tele_bot 工作台</span>
+          {currentSession && (
+            <Badge variant="secondary" className="truncate max-w-[180px] sm:max-w-xs">
+              {currentSession.displayTitle}
+            </Badge>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="hidden md:flex items-center gap-1 rounded-lg bg-muted p-0.5">
+            {navItems
+              .filter((n) => !n.mobileOnly)
+              .map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => setActiveTab(item.id)}
+                    className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                      active
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" /> {item.label}
+                  </button>
+                );
+              })}
+          </div>
+          <Badge variant={wsConnected ? "success" : "outline"} className="text-[10px]">
+            {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+            {wsConnected ? "实时" : "重连中"}
+          </Badge>
+        </div>
+      </header>
+
+      {/* Main Responsive Body */}
+      <div className="flex-1 min-h-0 flex">
+        {/* Desktop Persistent Sessions Sidebar */}
+        <aside className="hidden md:flex w-72 lg:w-80 shrink-0 border-r border-border p-3 flex-col bg-card/40">
+          <SessionsPanel />
+        </aside>
+
+        {/* Main View */}
+        <main className="flex-1 min-w-0 min-h-0 p-3 sm:p-4">
+          {activeTab === "sessions" && (
+            <div className="h-full md:hidden">
+              <SessionsPanel onSessionChosen={() => setActiveTab("reader")} />
+            </div>
+          )}
+          {activeTab === "reader" && <TurnReaderView sessionId={selectedSessionId} />}
+          {activeTab === "controls" && <ControlsPanel sessionId={selectedSessionId} />}
+          {activeTab === "files" && <WorkspaceExplorer sessionId={selectedSessionId} />}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Tab Bar */}
+      <nav className="md:hidden shrink-0 border-t border-border bg-card grid grid-cols-4">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setActiveTab(item.id)}
+              className={`flex flex-col items-center justify-center py-2 text-[11px] gap-0.5 cursor-pointer ${
+                active ? "text-primary font-semibold" : "text-muted-foreground"
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <MermaidZoomModal />
+    </div>
+  );
+}
+export default App;

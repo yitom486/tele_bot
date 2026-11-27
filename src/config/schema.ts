@@ -51,6 +51,10 @@ export const TelegramConfigSchema = z.object({
   preferWidgetPanel: z.boolean().default(true),
   longTaskNotifyAfterSec: z.number().int().min(0).default(45),
   quietShortReplies: z.boolean().default(false),
+  renderMermaidDiagrams: z.boolean().default(true),
+  mermaidTheme: z.enum(["dark", "light"]).default("dark"),
+  chromeExecutablePath: z.string().optional(),
+  replyKeyboardQuickBar: z.boolean().default(false),
 });
 
 export const WorkspacesConfigSchema = z.object({
@@ -80,6 +84,16 @@ export const SessionConfigSchema = z.object({
   perTopicIsolation: z.boolean().default(true),
   showThinkingDefault: z.boolean().default(false),
   showToolsDefault: z.boolean().default(false),
+  maxSavedTurnsPerSession: z.number().int().min(10).max(1000).default(100),
+});
+
+export const WebAppConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  host: z.string().default("127.0.0.1"),
+  port: z.number().int().min(1).max(65535).default(8788),
+  publicUrl: z.string().default(""),
+  setMenuButton: z.boolean().default(true),
+  devBypassUserId: z.number().int().positive().optional(),
 });
 
 export const WebhookConfigSchema = z.object({
@@ -102,6 +116,7 @@ export const AppConfigSchema = z.object({
   runtimes: RuntimesConfigSchema.default({}),
   session: SessionConfigSchema.default({}),
   notifications: NotificationsConfigSchema.default({}),
+  webapp: WebAppConfigSchema.default({}),
 });
 
 export type AppConfig = z.infer<typeof AppConfigSchema>;

@@ -4,6 +4,7 @@ import type {
   InlineKeyboardMarkup,
   InputRichMessage,
   Message,
+  ReplyKeyboardMarkup,
   ReplyParameters,
 } from "@grammyjs/types";
 import { InputFile } from "grammy";
@@ -131,11 +132,44 @@ export async function pinMessageSafe(
 }
 
 /** Convert rich message or markdown into conservative plain text for final fallback. */
-export function richMessageToPlainText(rich: InputRichMessage<never>, fallbackText?: string): string {
+export function richMessageToPlainText(
+  rich: InputRichMessage<InputFile | never>,
+  fallbackText?: string,
+): string {
   if (fallbackText?.trim()) return fallbackText;
   if (rich.markdown) return rich.markdown;
   if (rich.html) return rich.html.replace(/<[^>]+>/g, "");
   return "";
+}
+
+export async function applyChatMenuButtonSafe(
+  api: Api<RawApi>,
+  params: { chatId?: number; text: string; url: string },
+): Promise<boolean> {
+  try {
+    await api.setChatMenuButton({
+      ...(params.chatId !== undefined ? { chat_id: params.chatId } : {}),
+      menu_button: {
+        type: "web_app",
+        text: params.text.slice(0, 64),
+        web_app: { url: params.url },
+      },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function buildQuickReplyKeyboard(): ReplyKeyboardMarkup {
+  return {
+    keyboard: [
+      [{ text: "🧠 模型" }, { text: "📊 状态" }],
+      [{ text: "🚀 新建" }, { text: "⏹ 停止" }],
+    ],
+    resize_keyboard: true,
+    is_persistent: true,
+  };
 }
 
 export function splitPlainText(text: string, maxLen = TELEGRAM_TEXT_MAX_CHARS - 100): string[] {
@@ -157,11 +191,11 @@ export async function sendRichMessageSafe(
   params: {
     chatId: number;
     threadId?: number;
-    richMessage: InputRichMessage<never>;
+    richMessage: InputRichMessage<InputFile>;
     fallbackHtml?: string;
     fallbackPlain?: string;
     preferRich?: boolean;
-    replyMarkup?: InlineKeyboardMarkup;
+    replyMarkup?: InlineKeyboardMarkup | ReplyKeyboardMarkup;
     disableNotification?: boolean;
     replyParameters?: ReplyParameters;
   },

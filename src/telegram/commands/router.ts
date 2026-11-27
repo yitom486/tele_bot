@@ -13,11 +13,13 @@ import type { AppConfig } from "../../config/schema";
 import type { BotRepository, SessionRecord } from "../../storage/repository";
 import {
   answerWidgetQuerySafe,
+  buildQuickReplyKeyboard,
   closeSessionTopic,
   createSessionTopic,
   editRichMessageSafe,
   sendRichMessageSafe,
 } from "../bot-api-10";
+import type { MermaidRenderer } from "../mermaid-renderer";
 import type { PermissionUiManager } from "../permissions-ui";
 import {
   buildQuotaRichMessage,
@@ -26,7 +28,7 @@ import {
   formatApprovalModeBadge,
 } from "../rich-renderer";
 import { buildApprovalModeKeyboard, type PanelManager } from "../status-card";
-import { ActiveTurnRegistry, TelegramStreamTurn } from "../stream-session";
+import { ActiveTurnRegistry, TelegramStreamTurn, type StreamLiveDeltaPayload } from "../stream-session";
 import { isValidWidgetAction, nextApprovalMode } from "../widget-panel";
 import {
   buildConfigMenuPanel,
@@ -58,6 +60,29 @@ export interface RouterDeps {
   panelManager: PanelManager;
   permissionUi: PermissionUiManager;
   turnRegistry: ActiveTurnRegistry;
+  mermaidRenderer?: MermaidRenderer | null;
+  onLiveDelta?: (payload: StreamLiveDeltaPayload) => void;
+  onTurnFinished?: (turnId: string, sessionId: string) => void;
+  onSessionsChanged?: (sessionId?: string) => void;
+}
+
+export interface BotControllerActions {
+  createIsolatedSessionFlow: (params: {
+    chatId: number;
+    userId?: number;
+    currentThreadId: number;
+    isPrivateChat: boolean;
+    runtimeId: string;
+    workspacePath: string;
+  }) => Promise<SessionRecord | null>;
+  executeAgentTurn: (
+    chatId: number,
+    inboundThreadId: number,
+    sessionId: string,
+    promptText: string,
+    images?: Array<{ mimeType: string; data: string }>,
+    replyToMessageId?: number,
+  ) => Promise<void>;
 }
 
 function getThreadId(ctx: Context): number {
@@ -84,7 +109,7 @@ function getUserId(ctx: Context): number | undefined {
   );
 }
 
-export function registerBotHandlers(deps: RouterDeps): void {
+export function registerBotHandlers(deps: RouterDeps): BotControllerActions {
   const { bot, config, repo, sessionManager, panelManager, permissionUi, turnRegistry } = deps;
   const tokens = new ShortTokenRegistry();
   const pendingCustomWorkspace = new Map<string, PendingCustomWorkspacePrompt>();
@@ -187,7 +212,7 @@ export function registerBotHandlers(deps: RouterDeps): void {
     isPrivateChat: boolean;
     runtimeId: string;
     workspacePath: string;
-  }): Promise<void> {
+  }): Promise<SessionRecord | null> {
     const wsCheck = validateWorkspacePath(params.workspacePath, config);
     if (!wsCheck.ok) {
       await sendRichMessageSafe(bot.api, {
@@ -197,7 +222,7 @@ export function registerBotHandlers(deps: RouterDeps): void {
         fallbackPlain: `❌ 工作区无效：${wsCheck.reason}`,
         preferRich: config.telegram.preferRichMessages,
       });
-      return;
+      return null;
     }
 
     const runtimeInfo = resolveRuntimeInfo(
@@ -212,7 +237,7 @@ export function registerBotHandlers(deps: RouterDeps): void {
         fallbackPlain: `❌ 未知运行时：${params.runtimeId}`,
         preferRich: config.telegram.preferRichMessages,
       });
-      return;
+      return null;
     }
 
     const wsBase = basename(wsCheck.path) || wsCheck.path;
@@ -275,6 +300,7 @@ export function registerBotHandlers(deps: RouterDeps): void {
 
     await panelManager.sendAndPinControlPanel(record.id);
     await panelManager.syncTopicTitle(record.id);
+    deps.onSessionsChanged?.(record.id);
 
     if (topicCreated && targetThreadId !== params.currentThreadId) {
       const botUsername = getBotUsername();
@@ -308,6 +334,7 @@ export function registerBotHandlers(deps: RouterDeps): void {
         preferRich: config.telegram.preferRichMessages,
       });
     }
+    return record;
   }
 
   async function sendModelPicker(chatId: number, threadId: number, view: SessionRuntimeView): Promise<void> {
@@ -401,14 +428,30 @@ export function registerBotHandlers(deps: RouterDeps): void {
       `- \`/archive\` — 关闭并归档当前话题会话`,
     ].join("\n");
 
+    const startKb = buildRuntimePickerKeyboard(config, tokens, false);
+    const webUrl = config.webapp.enabled ? config.webapp.publicUrl.trim() : "";
+    if (webUrl.startsWith("https://")) {
+      startKb.row().webApp("🖥️ 打开全屏工作台 (Mini App)", webUrl);
+    }
+
     await sendRichMessageSafe(bot.api, {
       chatId: ctx.chat.id,
       threadId: getThreadId(ctx),
       richMessage: { markdown: md },
       fallbackPlain: md.replace(/[#`*]/g, ""),
       preferRich: config.telegram.preferRichMessages,
-      replyMarkup: buildRuntimePickerKeyboard(config, tokens, false),
+      replyMarkup: startKb,
     });
+
+    if (config.telegram.replyKeyboardQuickBar && ctx.chat.type === "private") {
+      await bot.api
+        .sendMessage(ctx.chat.id, "⌨️ 已启用底部快捷控制条", {
+          ...(getThreadId(ctx) > 0 ? { message_thread_id: getThreadId(ctx) } : {}),
+          reply_markup: buildQuickReplyKeyboard(),
+          disable_notification: true,
+        })
+        .catch(() => undefined);
+    }
   });
 
   bot.command("new", async (ctx) => {
@@ -1240,10 +1283,16 @@ export function registerBotHandlers(deps: RouterDeps): void {
       onCancelRequested: async () => {
         await sessionManager.cancelTurn(sessionId);
       },
+      repo,
+      userPrompt: promptText,
+      mermaidRenderer: deps.mermaidRenderer,
+      onLiveDelta: deps.onLiveDelta,
+      onTurnFinished: (turn) => deps.onTurnFinished?.(turn.id, sessionId),
     });
 
     streamer.start();
     void panelManager.refreshControlPanel(sessionId);
+    deps.onSessionsChanged?.(sessionId);
 
     const promptRes = await sessionManager.sendPrompt(
       sessionId,
@@ -1266,6 +1315,7 @@ export function registerBotHandlers(deps: RouterDeps): void {
     }
 
     await panelManager.refreshControlPanel(sessionId);
+    deps.onSessionsChanged?.(sessionId);
   }
 
   bot.on("message", async (ctx) => {
@@ -1273,6 +1323,60 @@ export function registerBotHandlers(deps: RouterDeps): void {
     const threadId = getThreadId(ctx);
     const text = ctx.message.text ?? ctx.message.caption ?? "";
     const pendingKey = `${chatId}:${threadId}`;
+
+    // 0. Optional persistent bottom ReplyKeyboard quick bar actions
+    if (config.telegram.replyKeyboardQuickBar && text.trim()) {
+      const t = text.trim();
+      if (t === "🧠 模型") {
+        const session = await requireCurrentSession(ctx);
+        if (!session) return;
+        await sessionManager.openOrRestoreSession(session.id);
+        await sendModelPicker(chatId, threadId, sessionManager.getRuntimeView(session.id)!);
+        return;
+      }
+      if (t === "📊 状态") {
+        const session = await requireCurrentSession(ctx);
+        if (!session) return;
+        await sessionManager.openOrRestoreSession(session.id);
+        const view = sessionManager.getRuntimeView(session.id)!;
+        const card = buildStatusRichMessage(view);
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: card.richMessage,
+          fallbackHtml: card.fallbackHtml,
+          fallbackPlain: card.fallbackPlain,
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
+      }
+      if (t === "🚀 新建") {
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: { markdown: "### 🚀 新建隔离会话\n请选择要使用的 Agent 运行时：" },
+          fallbackPlain: "🚀 新建隔离会话：请选择要使用的 Agent 运行时",
+          preferRich: config.telegram.preferRichMessages,
+          replyMarkup: buildRuntimePickerKeyboard(config, tokens, false),
+        });
+        return;
+      }
+      if (t === "⏹ 停止") {
+        const session = await requireCurrentSession(ctx);
+        if (!session) return;
+        const active = turnRegistry.findBySession(session.id);
+        if (active) await active.cancel();
+        else await sessionManager.cancelTurn(session.id);
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: { markdown: "⏹ 已发送停止信号给当前 Agent 会话。" },
+          fallbackPlain: "⏹ 已发送停止信号。",
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
+      }
+    }
 
     // 1. Pending custom workspace path prompt
     const pendingWs = pendingCustomWorkspace.get(pendingKey);
@@ -1369,4 +1473,9 @@ export function registerBotHandlers(deps: RouterDeps): void {
       ctx.message.message_id,
     );
   });
+
+  return {
+    createIsolatedSessionFlow,
+    executeAgentTurn,
+  };
 }

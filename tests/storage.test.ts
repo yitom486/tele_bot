@@ -72,6 +72,58 @@ describe("SQLite repository", () => {
     repo.appendEventLog({ sessionId: s3.id, kind: "test", summary: "ok" });
     expect(repo.listEventLogs(s3.id).length).toBe(1);
 
+    const t1 = repo.saveTurnRecord(
+      {
+        sessionId: s3.id,
+        userPrompt: "First",
+        answerMarkdown: "Answer 1",
+        thoughtText: "Think 1",
+        tools: [{ id: "a", title: "toolA", status: "completed" }],
+        plan: [],
+        modelLabel: "Model A",
+        thinkingLabel: "High",
+        modeLabel: "Default",
+        phase: "done",
+        elapsedSec: 3,
+      },
+      2,
+    );
+    const t2 = repo.saveTurnRecord(
+      {
+        sessionId: s3.id,
+        userPrompt: "Second",
+        answerMarkdown: "Answer 2",
+        thoughtText: "",
+        tools: [],
+        plan: [],
+        modelLabel: "Model A",
+        thinkingLabel: "High",
+        modeLabel: "Default",
+        phase: "done",
+        elapsedSec: 4,
+      },
+      2,
+    );
+    const t3 = repo.saveTurnRecord(
+      {
+        sessionId: s3.id,
+        userPrompt: "Third",
+        answerMarkdown: "Answer 3",
+        thoughtText: "",
+        tools: [],
+        plan: [],
+        modelLabel: "Model A",
+        thinkingLabel: "High",
+        modeLabel: "Default",
+        phase: "done",
+        elapsedSec: 5,
+      },
+      2,
+    );
+    expect(repo.getTurnById(t1.id)).toBeNull();
+    expect(repo.getTurnById(t2.id)?.answerMarkdown).toBe("Answer 2");
+    expect(repo.listTurnsBySession(s3.id).map((t) => t.id)).toEqual([t3.id, t2.id]);
+
     db.close();
   });
 

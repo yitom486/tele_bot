@@ -19,6 +19,13 @@ telegram:
   # Notify with sound when a turn takes >= N seconds
   longTaskNotifyAfterSec: 45
   quietShortReplies: false
+  # Render ```mermaid code blocks into HD PNGs embedded inline via Bot API 10.1+ Rich Media
+  renderMermaidDiagrams: true
+  mermaidTheme: "dark"
+  # Optional explicit Chrome/Chromium path (auto-detected if omitted)
+  # chromeExecutablePath: "/usr/bin/google-chrome"
+  # Optional persistent bottom quick bar keyboard for mobile
+  replyKeyboardQuickBar: false
 
 workspaces:
   defaultWorkspace: "/home/tty123/projects/javascript/tele_bot"
@@ -80,3 +87,13 @@ notifications:
     host: "127.0.0.1"
     port: 8787
     secret: "${TELE_BOT_WEBHOOK_SECRET}"
+
+webapp:
+  # Built-in Mini App workbench server (React + shadcn/ui + Zustand + TanStack Query)
+  enabled: true
+  host: "127.0.0.1"
+  port: 8788
+  # HTTPS URL exposed via Cloudflare Tunnel / Tailscale Funnel / reverse proxy (or TELE_BOT_WEBAPP_URL)
+  publicUrl: "${TELE_BOT_WEBAPP_URL}"
+  # Automatically set chat menu button to launch the Mini App when publicUrl starts with https://
+  setMenuButton: true

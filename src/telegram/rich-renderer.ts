@@ -1,8 +1,16 @@
+import { InputFile } from "grammy";
 import type { AcpAgentQuota } from "@yitom/acp-client";
-import type { InputRichBlock, InputRichMessage, RichBlockTableCell, RichText } from "@grammyjs/types";
+import type {
+  InputRichBlock,
+  InputRichMessage,
+  InputRichMessageMedia,
+  RichBlockTableCell,
+  RichText,
+} from "@grammyjs/types";
 import type { ContextUsageInfo, SessionRuntimeView } from "../acp/session-manager";
 import type { ApprovalMode } from "../config/schema";
 import { TELEGRAM_RICH_MAX_CHARS } from "./bot-api-10";
+import { extractMermaidBlocks, type MermaidRenderer } from "./mermaid-renderer";
 
 export interface ToolTraceItem {
   id: string;
@@ -40,10 +48,15 @@ export interface RichTurnSnapshot {
 }
 
 export interface BuiltFinalRichOutput {
-  messages: InputRichMessage<never>[];
+  messages: InputRichMessage<InputFile>[];
   fallbackHtmls: string[];
   fallbackPlains: string[];
   attachments: Array<{ filename: string; content: Buffer; caption?: string }>;
+}
+
+export interface FinalRichRenderOptions {
+  mermaidMedia?: Map<string, { png: Buffer; filename: string }>;
+  webAppTurnUrl?: string;
 }
 
 const ALLOWED_RICH_HTML_TAG_REGEX =
@@ -91,12 +104,21 @@ export function sanitizeRichMarkdown(raw: string, closeOpenFences = false): stri
       continue;
     }
 
-    // Outside fenced code blocks: preserve inline code `...`, escape unknown angle-bracket tags
+    // Outside fenced code blocks: normalize standalone \[ / \] math fence lines
+    if (/^\s*\\\[\s*$/.test(line) || /^\s*\\\]\s*$/.test(line)) {
+      out.push("$$");
+      continue;
+    }
+
+    // Preserve inline code `...`, normalize inline LaTeX \(...\)/\[...\], escape unknown angle-bracket tags
     const parts = line.split(/(`[^`]*`)/g);
     const sanitizedLine = parts
       .map((part, idx) => {
         if (idx % 2 === 1) return part; // inline code
-        return part.replace(/<\/?[A-Za-z][^>\n]*>/g, (tag) => {
+        const mathNormalized = part
+          .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
+          .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`);
+        return mathNormalized.replace(/<\/?[A-Za-z][^>\n]*>/g, (tag) => {
           if (ALLOWED_RICH_HTML_TAG_REGEX.test(tag)) return tag;
           return tag.replace(/</g, "&lt;").replace(/>/g, "&gt;");
         });
@@ -293,8 +315,109 @@ export function splitMarkdownSmart(markdown: string, maxLen: number): string[] {
   return chunks;
 }
 
+/** Inject collapsible `<a name="sec-N">` anchor TOC for long multi-section responses. */
+export function injectAnchorTocIfLong(markdown: string): string {
+  if (!markdown || markdown.length <= 2500) return markdown;
+  const lines = markdown.split(/\r?\n/);
+  const out: string[] = [];
+  const toc: Array<{ level: number; title: string; anchor: string }> = [];
+  let inFence = false;
+  let fenceChar = "`";
+  let fenceLen = 3;
+  let detailsDepth = 0;
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+        inFence = false;
+      }
+      out.push(line);
+      continue;
+    }
+
+    if (!inFence) {
+      if (/<details\b/i.test(line)) detailsDepth += 1;
+      if (/<\/details>/i.test(line)) detailsDepth = Math.max(0, detailsDepth - 1);
+      if (detailsDepth === 0) {
+        const headingMatch = line.match(/^(#{2,3})\s+(.+?)\s*$/);
+        if (headingMatch) {
+          const level = headingMatch[1].length;
+          const cleanTitle = headingMatch[2].replace(/[`*_\[\]()#]/g, "").trim();
+          if (cleanTitle) {
+            const anchor = `sec-${toc.length + 1}`;
+            toc.push({ level, title: cleanTitle, anchor });
+            out.push(`<a name="${anchor}"></a>`);
+          }
+        }
+      }
+    }
+    out.push(line);
+  }
+
+  if (toc.length < 3) return markdown;
+  const tocLines = toc.map((entry) => `${"  ".repeat(entry.level - 2)}- [${entry.title}](#${entry.anchor})`);
+  return `<details><summary>📑 目录跳转 (${toc.length} 节)</summary>\n\n${tocLines.join("\n")}\n\n</details>\n\n${out.join("\n")}`;
+}
+
+/** Render Mermaid blocks to PNGs and embed in-place via `tg://photo?id=...` + collapsed source. */
+export async function inlineMermaidDiagrams(
+  markdown: string,
+  renderer: MermaidRenderer,
+): Promise<{ markdown: string; mediaById: Map<string, { png: Buffer; filename: string }> }> {
+  const mediaById = new Map<string, { png: Buffer; filename: string }>();
+  const blocks = extractMermaidBlocks(markdown);
+  if (blocks.length === 0) {
+    return { markdown, mediaById };
+  }
+
+  const rendered = await Promise.all(blocks.map((b) => renderer.renderToPng(b.source)));
+  let cursor = 0;
+  let diagramNum = 0;
+  const parts: string[] = [];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const result = rendered[i];
+    parts.push(markdown.slice(cursor, block.startOffset));
+    cursor = block.endOffset;
+
+    if (result.ok) {
+      diagramNum += 1;
+      const id = `mermaid-${diagramNum}`;
+      mediaById.set(id, { png: result.png, filename: `${id}.png` });
+      parts.push(
+        [
+          `![](tg://photo?id=${id} "架构图 ${diagramNum}")`,
+          "",
+          `<details><summary>📐 查看 Mermaid 源码 (图 ${diagramNum})</summary>`,
+          "",
+          "```mermaid",
+          block.source,
+          "```",
+          "",
+          "</details>",
+        ].join("\n"),
+      );
+    } else {
+      parts.push(markdown.slice(block.startOffset, block.endOffset));
+    }
+  }
+  parts.push(markdown.slice(cursor));
+
+  return { markdown: parts.join(""), mediaById };
+}
+
 /** Build final persisted `InputRichMessage` list + oversized attachments. */
-export function buildFinalRichMessages(snapshot: RichTurnSnapshot): BuiltFinalRichOutput {
+export function buildFinalRichMessages(
+  snapshot: RichTurnSnapshot,
+  options?: FinalRichRenderOptions,
+): BuiltFinalRichOutput {
   const attachments: BuiltFinalRichOutput["attachments"] = [];
   const headerPreamble: string[] = [];
 
@@ -355,14 +478,17 @@ export function buildFinalRichMessages(snapshot: RichTurnSnapshot): BuiltFinalRi
     body = `${body.slice(0, 24_000)}\n\n---\n\n> 📎 完整回复共 **${body.length}** 字符，已拆分为附件 \`full-response.md\` 发送。`;
   }
 
-  const sanitizedBody = sanitizeRichMarkdown(body, true);
+  const sanitizedBody = injectAnchorTocIfLong(sanitizeRichMarkdown(body, true));
   const footer = `<footer>${escapeBasicHtml(formatFooterLine(snapshot))}</footer>`;
+  const webAppBtnRow = options?.webAppTurnUrl?.startsWith("https://")
+    ? `<tg-button-row align="left"><tg-button type="web_app" style="primary" url="${escapeBasicHtml(options.webAppTurnUrl)}">📖 全屏阅读与代码视图</tg-button></tg-button-row>`
+    : "";
   const preambleStr = headerPreamble.join("\n\n");
 
   const maxChunkLen = TELEGRAM_RICH_MAX_CHARS - 2_000;
   const bodyChunks = splitMarkdownSmart(sanitizedBody, maxChunkLen);
 
-  const messages: InputRichMessage<never>[] = [];
+  const messages: InputRichMessage<InputFile>[] = [];
   const fallbackHtmls: string[] = [];
   const fallbackPlains: string[] = [];
 
@@ -370,10 +496,33 @@ export function buildFinalRichMessages(snapshot: RichTurnSnapshot): BuiltFinalRi
     const parts: string[] = [];
     if (i === 0 && preambleStr) parts.push(preambleStr);
     parts.push(bodyChunks[i]);
-    if (i === bodyChunks.length - 1) parts.push(footer);
+    if (i === bodyChunks.length - 1) {
+      if (webAppBtnRow) parts.push(webAppBtnRow);
+      parts.push(footer);
+    }
 
     const combined = parts.join("\n\n");
-    messages.push({ markdown: combined });
+    const mediaList: InputRichMessageMedia<InputFile>[] = [];
+    if (options?.mermaidMedia?.size) {
+      const seenIds = new Set<string>();
+      for (const m of combined.matchAll(/tg:\/\/photo\?id=(mermaid-\d+)/g)) {
+        const mediaId = m[1];
+        if (seenIds.has(mediaId)) continue;
+        seenIds.add(mediaId);
+        const item = options.mermaidMedia.get(mediaId);
+        if (item) {
+          mediaList.push({
+            id: mediaId,
+            media: {
+              type: "photo",
+              media: new InputFile(item.png, item.filename),
+            },
+          });
+        }
+      }
+    }
+
+    messages.push(mediaList.length > 0 ? { markdown: combined, media: mediaList } : { markdown: combined });
 
     const htmlTitle = `<b>${escapeBasicHtml(snapshot.runtimeName)}</b> · <code>${escapeBasicHtml(snapshot.modelLabel)}</code>`;
     const plainChunk = `${i === 0 ? `[${formatFooterLine(snapshot)}]\n\n` : ""}${bodyChunks[i]}`;

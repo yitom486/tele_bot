@@ -86,6 +86,32 @@ describe("Telegram Rich Renderer", () => {
     expect(statusOnlyFinal.messages[0].markdown).toContain("🛠️ 1");
   });
 
+  test("normalizes LaTeX delimiters, injects anchor TOC for long docs, and adds web_app button row", () => {
+    const md = "Inline \\(x^2 + 1\\) and block:\n\\[\nE = mc^2\n\\]\n`keep \\(raw\\) in code`";
+    const sanitized = sanitizeRichMarkdown(md, true);
+    expect(sanitized).toContain("$x^2 + 1$");
+    expect(sanitized).toContain("$$\nE = mc^2\n$$");
+    expect(sanitized).toContain("`keep \\(raw\\) in code`");
+
+    const longBody = [
+      "## Section One",
+      "A".repeat(1000),
+      "## Section Two",
+      "B".repeat(1000),
+      "### Sub Section",
+      "C".repeat(800),
+    ].join("\n\n");
+
+    const built = buildFinalRichMessages(
+      makeSnapshot({ showThinking: false, showTools: false, answerMarkdown: longBody }),
+      { webAppTurnUrl: "https://agent.example.com/?turn=t1&session=s1" },
+    );
+    expect(built.messages[0].markdown).toContain("📑 目录跳转 (3 节)");
+    expect(built.messages[0].markdown).toContain('<a name="sec-1"></a>');
+    const lastMd = built.messages[built.messages.length - 1].markdown ?? "";
+    expect(lastMd).toContain('<tg-button type="web_app" style="primary" url="https://agent.example.com/?turn=t1&amp;session=s1">');
+  });
+
   test("splits huge outputs cleanly under 32,768 chars and extracts attachments for >60k chars", () => {
     const huge = "line\n".repeat(15_000); // ~75,000 chars
     const built = buildFinalRichMessages(makeSnapshot({ answerMarkdown: huge }));

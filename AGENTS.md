@@ -19,6 +19,8 @@ Run after any code changes:
 bun run typecheck       # tsc --noEmit (must pass with 0 errors)
 bun test                # bun test across tests/*.test.ts
 bun run smoke:runtimes  # non-destructive runtime & Widget zlib-9 size check
+bun run web:typecheck   # Mini App frontend tsc --noEmit
+bun run web:build       # Mini App production bundle into webapp/dist/
 ```
 
 Dev / start commands:
@@ -33,7 +35,10 @@ bun run start           # bun src/index.ts
 ## 2. Module Map
 
 - `src/config/schema.ts`, `src/config/loader.ts`: Zod config schema, `${VAR}` / `${VAR:-default}` env interpolation, path normalization, `validateWorkspacePath`, and `formatRedactedConfigSummary`.
-- `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions`, `user_prefs`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`).
+- `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions`, `turns`, `user_prefs`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`).
+- `src/telegram/mermaid-renderer.ts`: Headless Chrome + offline `mermaid` renderer turning ` ```mermaid ` blocks into 2x PNGs cached by SHA-256 LRU and embedded via `InputRichMessage.media`.
+- `src/webapp/auth.ts`, `src/webapp/workspace-fs.ts`, `src/webapp/server.ts`: Single-process Bun Mini App backend (`initData` HMAC-SHA256 + `allowedUserIds` auth, REST API + `/ws` real-time events, sandboxed read-only file/Git diff API, static serving of `webapp/dist/`).
+- `webapp/`: React 19 + Vite + Tailwind v4 + shadcn/ui + Zustand + TanStack Query Mini App workbench frontend.
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
 - `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities`), config option normalization (`model`, `thinking`/`effort`, `mode`, booleans), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), and `@yitom/acp-client@0.1.14` shims.
 - `src/acp/event-normalizer.ts`: Maps raw ACP `session/update` payloads into the `NormalizedAgentEvent` discriminated union.

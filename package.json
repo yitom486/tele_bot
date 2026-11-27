@@ -9,12 +9,18 @@
     "start": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "smoke:runtimes": "bun src/scripts/smoke-runtimes.ts"
+    "smoke:runtimes": "bun src/scripts/smoke-runtimes.ts",
+    "web:install": "cd webapp && bun install",
+    "web:dev": "cd webapp && bun run dev",
+    "web:build": "cd webapp && bun run build",
+    "web:typecheck": "cd webapp && bun run typecheck"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.9.1",
     "@yitom/acp-client": "^0.1.16",
     "grammy": "^1.48.0",
+    "mermaid": "^12.3.0",
+    "puppeteer-core": "^25.19.0",
     "yaml": "^2.7.0",
     "zod": "^3.24.2"
   },

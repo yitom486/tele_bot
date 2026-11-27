@@ -1,0 +1,384 @@
+import { RefreshCw, Shield, Sparkles, Square, Zap } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { useSessionMutations, useSessionState } from "@/hooks/use-queries";
+import { haptic } from "@/lib/telegram";
+
+function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
+  const stateQuery = useSessionState(sessionId, false);
+  const view = stateQuery.data;
+  const { updateConfig, refreshQuota, reconnect, stopTurn } = useSessionMutations(sessionId);
+
+  if (!sessionId) {
+    return (
+      <Card className="p-8 text-center text-sm text-muted-foreground">
+        请先选择一个会话以调节模型、思考等级、审批策略与配额。
+      </Card>
+    );
+  }
+
+  if (stateQuery.isLoading || !view) {
+    return <Card className="p-8 text-center text-sm text-muted-foreground">加载会话状态中...</Card>;
+  }
+
+  const modelOpt = view.meta.modelOption;
+  const thinkingOpt = view.meta.thinkingOption;
+  const modeOpt = view.meta.modeOption;
+  const isOrchestrator = String(modelOpt?.currentValue ?? "")
+    .toLowerCase()
+    .includes("orchestrator");
+
+  const ctxPct =
+    view.contextUsage && view.contextUsage.size
+      ? Math.min(100, Math.round((view.contextUsage.used / view.contextUsage.size) * 100))
+      : null;
+
+  return (
+    <ScrollArea className="h-full pr-1">
+      <div className="space-y-3 pb-4">
+        {/* Connection & Quick Actions */}
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0">
+            <CardTitle className="flex items-center gap-2">
+              <span>{view.runtimeName}</span>
+              <Badge
+                variant={
+                  view.isTurnRunning
+                    ? "warning"
+                    : view.connectionStatus === "connected"
+                      ? "success"
+                      : "secondary"
+                }
+              >
+                {view.isTurnRunning
+                  ? "生成中"
+                  : view.connectionStatus === "connected"
+                    ? "已连接"
+                    : view.connectionStatus}
+              </Badge>
+            </CardTitle>
+            <div className="flex items-center gap-1.5">
+              {view.isTurnRunning && (
+                <Button size="sm" variant="destructive" onClick={() => stopTurn.mutate()}>
+                  <Square className="h-3 w-3" /> 停止
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={reconnect.isPending}
+                onClick={() => {
+                  haptic("medium");
+                  reconnect.mutate();
+                }}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${reconnect.isPending ? "animate-spin" : ""}`} />
+                {view.connectionStatus === "idle" ? "连接/唤醒" : "重连"}
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="text-xs text-muted-foreground space-y-1">
+            <div className="truncate">工作区：{view.record.workspaceRoot}</div>
+            {view.capabilities.agentName && (
+              <div>
+                Agent：{view.capabilities.agentName} {view.capabilities.agentVersion ?? ""}
+              </div>
+            )}
+            {view.lastError && <div className="text-destructive">错误：{view.lastError}</div>}
+          </CardContent>
+        </Card>
+
+        {/* Model / Thinking / Mode */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-1.5">
+              <Sparkles className="h-4 w-4 text-primary" /> 模型与推理控制
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="space-y-1.5">
+              <label className="text-xs text-muted-foreground">主模型 ({view.meta.modelLabel})</label>
+              {modelOpt?.options?.length ? (
+                <Select
+                  value={String(modelOpt.currentValue ?? "")}
+                  disabled={updateConfig.isPending}
+                  onValueChange={(val) => {
+                    haptic("light");
+                    updateConfig.mutate({ configId: modelOpt.configId, value: val });
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {modelOpt.options.map((o) => (
+                      <SelectItem key={o.value} value={o.value}>
+                        {o.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <div className="text-xs text-muted-foreground">
+                  {view.connectionStatus === "idle"
+                    ? "点击右上角「连接/唤醒」以读取实时可选模型列表"
+                    : "当前运行时未暴露可切换模型列表"}
+                </div>
+              )}
+            </div>
+
+            {thinkingOpt?.options?.length ? (
+              <div className="space-y-1.5">
+                <label className="text-xs text-muted-foreground">思考等级 (Thinking / Effort)</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {thinkingOpt.options.map((opt) => {
+                    const active = opt.value === String(thinkingOpt.currentValue ?? "");
+                    return (
+                      <Button
+                        key={opt.value}
+                        size="sm"
+                        variant={active ? "default" : "outline"}
+                        disabled={updateConfig.isPending}
+                        onClick={() => {
+                          haptic("light");
+                          updateConfig.mutate({ configId: thinkingOpt.configId, value: opt.value });
+                        }}
+                      >
+                        {opt.name}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              isOrchestrator && (
+                <div className="rounded-md bg-secondary/70 p-2.5 text-[11px] text-muted-foreground">
+                  当前 Orchestrator 模式的思考等级由 agy acp 服务端固定；切换到单模型后可自由调节。
+                </div>
+              )
+            )}
+
+            {modeOpt?.options?.length && (
+              <div className="space-y-1.5">
+                <label className="text-xs text-muted-foreground">运行模式</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {modeOpt.options.map((opt) => {
+                    const active = opt.value === String(modeOpt.currentValue ?? "");
+                    return (
+                      <Button
+                        key={opt.value}
+                        size="sm"
+                        variant={active ? "default" : "outline"}
+                        disabled={updateConfig.isPending}
+                        onClick={() => {
+                          haptic("light");
+                          updateConfig.mutate({ configId: modeOpt.configId, value: opt.value });
+                        }}
+                      >
+                        {opt.name}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {view.meta.otherOptions.map((opt) => (
+              <div key={opt.configId} className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-xs">{opt.name}</span>
+                {opt.type === "boolean" ? (
+                  <Switch
+                    checked={opt.currentValue === true || opt.currentValue === "true"}
+                    onCheckedChange={(checked) =>
+                      updateConfig.mutate({ configId: opt.configId, value: checked })
+                    }
+                  />
+                ) : (
+                  <Select
+                    value={String(opt.currentValue ?? "")}
+                    onValueChange={(val) => updateConfig.mutate({ configId: opt.configId, value: val })}
+                  >
+                    <SelectTrigger className="w-44 h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(opt.options ?? []).map((o) => (
+                        <SelectItem key={o.value} value={o.value}>
+                          {o.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+
+        {/* Approval & Display Preferences */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-1.5">
+              <Shield className="h-4 w-4 text-primary" /> 审批策略与气泡显示
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: "auto_all", label: "⚡ 全自动" },
+                  { id: "auto_readonly", label: "🔍 只读自动" },
+                  { id: "ask", label: "🛡️ 人工审批" },
+                ] as const
+              ).map((item) => (
+                <Button
+                  key={item.id}
+                  size="sm"
+                  variant={view.record.approvalMode === item.id ? "default" : "outline"}
+                  onClick={() => {
+                    haptic("light");
+                    updateConfig.mutate({ approvalMode: item.id });
+                  }}
+                >
+                  {item.label}
+                </Button>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <div>
+                <div className="text-xs font-medium">聊天中显示思考详情</div>
+                <div className="text-[11px] text-muted-foreground">
+                  关闭时仅显示状态（完整思考仍可在工作台查看）
+                </div>
+              </div>
+              <Switch
+                checked={view.record.showThinking}
+                onCheckedChange={(checked) => updateConfig.mutate({ showThinking: checked })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-xs font-medium">聊天中显示工具详情</div>
+                <div className="text-[11px] text-muted-foreground">
+                  关闭时仅显示步数状态（工具明细留存在工作台）
+                </div>
+              </div>
+              <Switch
+                checked={view.record.showTools}
+                onCheckedChange={(checked) => updateConfig.mutate({ showTools: checked })}
+              />
+            </div>
+
+            {view.capabilities.supportsCodeMode && (
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-medium">Code Mode (PTC)</div>
+                  <div className="text-[11px] text-muted-foreground">重连会话后生效</div>
+                </div>
+                <Switch
+                  checked={view.record.codeMode === "on"}
+                  onCheckedChange={(checked) =>
+                    updateConfig.mutate({ codeMode: checked ? "on" : "off" })
+                  }
+                />
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Quota & Context Window */}
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0">
+            <CardTitle className="flex items-center gap-1.5">
+              <Zap className="h-4 w-4 text-primary" /> 配额与上下文窗口
+            </CardTitle>
+            {view.capabilities.supportsQuota && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={refreshQuota.isPending}
+                onClick={() => refreshQuota.mutate()}
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshQuota.isPending ? "animate-spin" : ""}`} />
+                刷新配额
+              </Button>
+            )}
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            {view.contextUsage && (
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">上下文窗口占用</span>
+                  <span>
+                    {formatTokens(view.contextUsage.used)}
+                    {view.contextUsage.size ? ` / ${formatTokens(view.contextUsage.size)} (${ctxPct}%)` : ""}
+                  </span>
+                </div>
+                {ctxPct !== null && (
+                  <div className="h-2 rounded-full bg-secondary overflow-hidden">
+                    <div className="h-full bg-primary transition-all" style={{ width: `${ctxPct}%` }} />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {view.quota?.primaryWindow && (
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{view.quota.primaryWindow.label}</span>
+                  <span>
+                    {view.quota.primaryWindow.percentLeft}% 剩余
+                    {view.quota.primaryWindow.resetsAt ? ` · ${view.quota.primaryWindow.resetsAt}` : ""}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-secondary overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-500 transition-all"
+                    style={{ width: `${Math.max(0, Math.min(100, view.quota.primaryWindow.percentLeft))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {view.quota?.secondaryWindow && (
+              <div className="space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">{view.quota.secondaryWindow.label}</span>
+                  <span>{view.quota.secondaryWindow.percentLeft}% 剩余</span>
+                </div>
+                <div className="h-2 rounded-full bg-secondary overflow-hidden">
+                  <div
+                    className="h-full bg-sky-500 transition-all"
+                    style={{ width: `${Math.max(0, Math.min(100, view.quota.secondaryWindow.percentLeft))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {!view.quota && !view.contextUsage && (
+              <div className="text-muted-foreground">暂未采集到上下文占用或配额数据</div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </ScrollArea>
+  );
+}

@@ -2,15 +2,18 @@ import type { Api, RawApi } from "grammy";
 import type { NormalizedAgentEvent } from "../acp/event-normalizer";
 import type { SessionRuntimeView } from "../acp/session-manager";
 import type { AppConfig } from "../config/schema";
+import type { BotRepository, TurnRecord } from "../storage/repository";
 import {
   sendDocumentBufferSafe,
   sendPhotoBufferSafe,
   sendRichDraftSafe,
   sendRichMessageSafe,
 } from "./bot-api-10";
+import type { MermaidRenderer } from "./mermaid-renderer";
 import {
   buildDraftRichMessage,
   buildFinalRichMessages,
+  inlineMermaidDiagrams,
   type PlanTraceItem,
   type RichTurnSnapshot,
   type ToolTraceItem,
@@ -63,6 +66,16 @@ export class ActiveTurnRegistry {
   }
 }
 
+export interface StreamLiveDeltaPayload {
+  sessionId: string;
+  phase: RichTurnSnapshot["phase"];
+  elapsedSec: number;
+  thoughtLength: number;
+  toolCount: number;
+  answerLength: number;
+  answerPreview: string;
+}
+
 export interface StreamTurnDependencies {
   api: Api<RawApi>;
   config: AppConfig;
@@ -72,6 +85,11 @@ export interface StreamTurnDependencies {
   replyToMessageId?: number;
   registry: ActiveTurnRegistry;
   onCancelRequested: () => Promise<void>;
+  repo?: BotRepository;
+  userPrompt?: string;
+  mermaidRenderer?: MermaidRenderer | null;
+  onLiveDelta?: (payload: StreamLiveDeltaPayload) => void;
+  onTurnFinished?: (turn: TurnRecord) => void;
 }
 
 /**
@@ -241,9 +259,19 @@ export class TelegramStreamTurn {
   }
 
   private flushDraftNow(): void {
-    if (this.finished || this.draftUnsupported) return;
+    if (this.finished) return;
     this.dirty = false;
     const snapshot = this.buildSnapshot(this.phase);
+    this.deps.onLiveDelta?.({
+      sessionId: this.deps.view.record.id,
+      phase: snapshot.phase,
+      elapsedSec: snapshot.elapsedSec,
+      thoughtLength: snapshot.thoughtText.length,
+      toolCount: snapshot.tools.length,
+      answerLength: snapshot.answerMarkdown.length,
+      answerPreview: snapshot.answerMarkdown.slice(-2400),
+    });
+    if (this.draftUnsupported) return;
     const { richMessage, plainFallback } = buildDraftRichMessage(snapshot);
 
     this.pushingDraft = this.pushingDraft
@@ -316,8 +344,52 @@ export class TelegramStreamTurn {
         ? "stopped"
         : "error";
 
-    const snapshot = this.buildSnapshot(finalPhase, outcome.ok ? undefined : outcome.error);
-    const built = buildFinalRichMessages(snapshot);
+    let snapshot = this.buildSnapshot(finalPhase, outcome.ok ? undefined : outcome.error);
+
+    let savedTurn: TurnRecord | null = null;
+    if (this.deps.repo) {
+      savedTurn = this.deps.repo.saveTurnRecord(
+        {
+          sessionId: this.deps.view.record.id,
+          userPrompt: this.deps.userPrompt ?? "",
+          answerMarkdown: snapshot.answerMarkdown,
+          thoughtText: snapshot.thoughtText,
+          tools: snapshot.tools,
+          plan: snapshot.plan,
+          modelLabel: snapshot.modelLabel,
+          thinkingLabel: snapshot.thinkingLabel,
+          modeLabel: snapshot.modeLabel,
+          phase: snapshot.phase,
+          elapsedSec: snapshot.elapsedSec,
+          errorMessage: snapshot.errorMessage ?? null,
+        },
+        this.deps.config.session.maxSavedTurnsPerSession,
+      );
+      this.deps.onTurnFinished?.(savedTurn);
+    }
+
+    let mermaidMedia: Map<string, { png: Buffer; filename: string }> | undefined;
+    if (
+      this.deps.config.telegram.renderMermaidDiagrams &&
+      this.deps.mermaidRenderer &&
+      snapshot.answerMarkdown.includes("mermaid")
+    ) {
+      const inlined = await inlineMermaidDiagrams(snapshot.answerMarkdown, this.deps.mermaidRenderer);
+      if (inlined.mediaById.size > 0) {
+        snapshot = { ...snapshot, answerMarkdown: inlined.markdown };
+        mermaidMedia = inlined.mediaById;
+      }
+    }
+
+    const baseWebUrl = this.deps.config.webapp.enabled
+      ? this.deps.config.webapp.publicUrl.trim().replace(/\/$/, "")
+      : "";
+    const webAppTurnUrl =
+      baseWebUrl.startsWith("https://") && savedTurn
+        ? `${baseWebUrl}/?turn=${encodeURIComponent(savedTurn.id)}&session=${encodeURIComponent(this.deps.view.record.id)}`
+        : undefined;
+
+    const built = buildFinalRichMessages(snapshot, { mermaidMedia, webAppTurnUrl });
 
     const isLongTask = snapshot.elapsedSec >= this.deps.config.telegram.longTaskNotifyAfterSec;
     const disableNotification = this.deps.config.telegram.quietShortReplies && !isLongTask;

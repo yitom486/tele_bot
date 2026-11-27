@@ -5,11 +5,13 @@ import { loadConfig } from "./config/loader";
 import { NotificationBus } from "./notifications/event-bus";
 import { openBotDatabase } from "./storage/db";
 import { BotRepository } from "./storage/repository";
-import { applyBotSettings } from "./telegram/bot-api-10";
+import { applyBotSettings, applyChatMenuButtonSafe } from "./telegram/bot-api-10";
 import { registerBotHandlers } from "./telegram/commands/router";
+import { MermaidRenderer } from "./telegram/mermaid-renderer";
 import { PermissionUiManager } from "./telegram/permissions-ui";
 import { PanelManager } from "./telegram/status-card";
 import { ActiveTurnRegistry } from "./telegram/stream-session";
+import { WebAppServer } from "./webapp/server";
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -21,18 +23,28 @@ async function main(): Promise<void> {
   const notificationBus = new NotificationBus(bot.api, config, repo);
   const permissionUi = new PermissionUiManager(bot.api, config, repo);
   const turnRegistry = new ActiveTurnRegistry();
+  const mermaidRenderer = config.telegram.renderMermaidDiagrams
+    ? new MermaidRenderer({
+        executablePath: config.telegram.chromeExecutablePath,
+        theme: config.telegram.mermaidTheme,
+      })
+    : null;
 
   let panelManagerRef: PanelManager | null = null;
+  let webAppServerRef: WebAppServer | null = null;
   const sessionManager = new SessionManager(config, repo, {
     onPermissionPrompt: (req) => permissionUi.promptUser(req),
     onAsyncAlert: (alert) => notificationBus.emitAlert(alert),
-    onConfigOrMetaChanged: (sessionId) => panelManagerRef?.refreshControlPanel(sessionId),
+    onConfigOrMetaChanged: async (sessionId) => {
+      await panelManagerRef?.refreshControlPanel(sessionId);
+      webAppServerRef?.broadcast({ type: "session_updated", sessionId });
+    },
   });
 
   const panelManager = new PanelManager(bot.api, config, repo, sessionManager);
   panelManagerRef = panelManager;
 
-  registerBotHandlers({
+  const actions = registerBotHandlers({
     bot,
     config,
     repo,
@@ -40,7 +52,23 @@ async function main(): Promise<void> {
     panelManager,
     permissionUi,
     turnRegistry,
+    mermaidRenderer,
+    onLiveDelta: (payload) => webAppServerRef?.broadcast({ type: "turn_delta", payload }),
+    onTurnFinished: (turnId, sessionId) =>
+      webAppServerRef?.broadcast({ type: "turn_finished", turnId, sessionId }),
+    onSessionsChanged: (sessionId) =>
+      webAppServerRef?.broadcast({ type: "session_updated", sessionId }),
   });
+
+  const webAppServer = new WebAppServer({
+    config,
+    repo,
+    sessionManager,
+    panelManager,
+    turnRegistry,
+    actions,
+  });
+  webAppServerRef = webAppServer;
 
   bot.catch((err) => {
     console.error("[tele_bot] Telegram update error:", err.error);
@@ -73,6 +101,15 @@ async function main(): Promise<void> {
 
   sessionManager.startHealthLoop();
   notificationBus.startWebhook();
+  webAppServer.start();
+
+  const publicWebUrl = config.webapp.enabled ? config.webapp.publicUrl.trim() : "";
+  if (config.webapp.setMenuButton && publicWebUrl.startsWith("https://")) {
+    await applyChatMenuButtonSafe(bot.api, {
+      text: "🖥️ 工作台",
+      url: publicWebUrl,
+    });
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -81,6 +118,8 @@ async function main(): Promise<void> {
     console.info(`[tele_bot] Received ${signal}, shutting down cleanly...`);
     await bot.stop().catch(() => undefined);
     notificationBus.stopWebhook();
+    webAppServer.stop();
+    await mermaidRenderer?.dispose().catch(() => undefined);
     await sessionManager.disposeAll();
     db.close();
     process.exit(0);

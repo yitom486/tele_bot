@@ -1,0 +1,15 @@
+[Unit]
+Description=tele_bot Multi-Runtime ACP Telegram Bot & Mini App Workbench
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/tty123/projects/javascript/tele_bot
+ExecStart=/home/tty123/.bun/bin/bun run start
+Restart=always
+RestartSec=3
+Environment=PATH=/home/tty123/.bun/bin:/home/tty123/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

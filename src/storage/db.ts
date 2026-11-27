@@ -67,6 +67,26 @@ export function migrateDatabase(db: Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_event_log_session
       ON event_log(session_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS turns (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      user_prompt TEXT NOT NULL,
+      answer_markdown TEXT NOT NULL,
+      thought_text TEXT NOT NULL DEFAULT '',
+      tools_json TEXT NOT NULL DEFAULT '[]',
+      plan_json TEXT NOT NULL DEFAULT '[]',
+      model_label TEXT NOT NULL DEFAULT '—',
+      thinking_label TEXT NOT NULL DEFAULT '—',
+      mode_label TEXT NOT NULL DEFAULT '—',
+      phase TEXT NOT NULL DEFAULT 'done',
+      elapsed_sec INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_turns_session_created
+      ON turns(session_id, created_at DESC);
   `);
 
   ensureColumn(db, "sessions", "custom_title", "TEXT");

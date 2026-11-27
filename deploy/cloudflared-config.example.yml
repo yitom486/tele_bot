@@ -1,0 +1,15 @@
+# Cloudflare Tunnel configuration template (Zero-VPS HTTPS ingress for Mini App)
+# Usage:
+#   1. cloudflared tunnel login
+#   2. cloudflared tunnel create tele-bot-miniapp
+#   3. cloudflared tunnel route dns tele-bot-miniapp agent.yourdomain.com
+#   4. Copy to ~/.cloudflared/config.yml, replace <TUNNEL_UUID> & domain, then run:
+#      cloudflared tunnel run tele-bot-miniapp
+
+tunnel: <TUNNEL_UUID>
+credentials-file: /home/<USER>/.cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  - hostname: agent.yourdomain.com
+    service: http://127.0.0.1:8788
+  - service: http_status:404

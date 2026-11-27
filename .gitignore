@@ -7,3 +7,5 @@ config.yaml
 *.sqlite-shm
 .tele_bot_uploads/
 dist/
+webapp/node_modules/
+webapp/dist/

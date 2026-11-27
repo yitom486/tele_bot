@@ -102,6 +102,14 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     };
   }
 
+  if (env.TELE_BOT_WEBAPP_URL?.trim()) {
+    const waRaw = (rawObj.webapp as Record<string, unknown> | undefined) ?? {};
+    mergedRaw.webapp = {
+      ...waRaw,
+      publicUrl: env.TELE_BOT_WEBAPP_URL.trim(),
+    };
+  }
+
   const config = AppConfigSchema.parse(mergedRaw);
 
   // Normalize all filesystem paths to absolute paths
@@ -195,6 +203,9 @@ export function formatRedactedConfigSummary(config: AppConfig): Record<string, u
       enableTopicSidebar: config.telegram.enableTopicSidebar,
       preferRichMessages: config.telegram.preferRichMessages,
       preferWidgetPanel: config.telegram.preferWidgetPanel,
+      renderMermaidDiagrams: config.telegram.renderMermaidDiagrams,
+      mermaidTheme: config.telegram.mermaidTheme,
+      replyKeyboardQuickBar: config.telegram.replyKeyboardQuickBar,
       streamThrottleMs: config.telegram.streamThrottleMs,
       draftHeartbeatMs: config.telegram.draftHeartbeatMs,
       longTaskNotifyAfterSec: config.telegram.longTaskNotifyAfterSec,
@@ -215,12 +226,20 @@ export function formatRedactedConfigSummary(config: AppConfig): Record<string, u
       idleTimeoutMs: config.session.idleTimeoutMs,
       healthCheckIntervalMs: config.session.healthCheckIntervalMs,
       perTopicIsolation: config.session.perTopicIsolation,
+      maxSavedTurnsPerSession: config.session.maxSavedTurnsPerSession,
     },
     notifications: {
       notifyOnDisconnect: config.notifications.notifyOnDisconnect,
       notifyOnError: config.notifications.notifyOnError,
       notifyOnQuotaWarning: config.notifications.notifyOnQuotaWarning,
       webhookEnabled: config.notifications.webhook.enabled,
+    },
+    webapp: {
+      enabled: config.webapp.enabled,
+      host: config.webapp.host,
+      port: config.webapp.port,
+      publicUrlConfigured: Boolean(config.webapp.publicUrl),
+      setMenuButton: config.webapp.setMenuButton,
     },
   };
 }

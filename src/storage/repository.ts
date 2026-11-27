@@ -78,6 +78,39 @@ export interface EventLogRecord {
   createdAt: number;
 }
 
+export interface TurnRecord {
+  id: string;
+  sessionId: string;
+  userPrompt: string;
+  answerMarkdown: string;
+  thoughtText: string;
+  toolsJson: string;
+  planJson: string;
+  modelLabel: string;
+  thinkingLabel: string;
+  modeLabel: string;
+  phase: string;
+  elapsedSec: number;
+  errorMessage: string | null;
+  createdAt: number;
+}
+
+export interface SaveTurnInput {
+  id?: string;
+  sessionId: string;
+  userPrompt: string;
+  answerMarkdown: string;
+  thoughtText: string;
+  tools: unknown[];
+  plan: unknown[];
+  modelLabel: string;
+  thinkingLabel: string;
+  modeLabel: string;
+  phase: string;
+  elapsedSec: number;
+  errorMessage?: string | null;
+}
+
 interface RawSessionRow {
   id: string;
   chat_id: number;
@@ -404,6 +437,124 @@ export class BotRepository {
       summary: r.summary,
       payloadJson: r.payload_json,
       createdAt: r.created_at,
+    }));
+  }
+
+  saveTurnRecord(input: SaveTurnInput, maxPerSession = 100): TurnRecord {
+    const id = input.id ?? randomUUID();
+    const now = Date.now();
+    this.db
+      .query(
+        `INSERT INTO turns (
+          id, session_id, user_prompt, answer_markdown, thought_text,
+          tools_json, plan_json, model_label, thinking_label, mode_label,
+          phase, elapsed_sec, error_message, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.sessionId,
+        input.userPrompt,
+        input.answerMarkdown,
+        input.thoughtText,
+        JSON.stringify(input.tools ?? []),
+        JSON.stringify(input.plan ?? []),
+        input.modelLabel,
+        input.thinkingLabel,
+        input.modeLabel,
+        input.phase,
+        Math.max(0, Math.round(input.elapsedSec)),
+        input.errorMessage ?? null,
+        now,
+      );
+
+    if (maxPerSession > 0) {
+      this.db
+        .query(
+          `DELETE FROM turns WHERE session_id = ? AND id NOT IN (
+            SELECT id FROM turns WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+          )`,
+        )
+        .run(input.sessionId, input.sessionId, maxPerSession);
+    }
+
+    return this.getTurnById(id)!;
+  }
+
+  getTurnById(id: string): TurnRecord | null {
+    const row = this.db
+      .query<{
+        id: string;
+        session_id: string;
+        user_prompt: string;
+        answer_markdown: string;
+        thought_text: string;
+        tools_json: string;
+        plan_json: string;
+        model_label: string;
+        thinking_label: string;
+        mode_label: string;
+        phase: string;
+        elapsed_sec: number;
+        error_message: string | null;
+        created_at: number;
+      }, [string]>("SELECT * FROM turns WHERE id = ?")
+      .get(id);
+    if (!row) return null;
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      userPrompt: row.user_prompt,
+      answerMarkdown: row.answer_markdown,
+      thoughtText: row.thought_text,
+      toolsJson: row.tools_json,
+      planJson: row.plan_json,
+      modelLabel: row.model_label,
+      thinkingLabel: row.thinking_label,
+      modeLabel: row.mode_label,
+      phase: row.phase,
+      elapsedSec: row.elapsed_sec,
+      errorMessage: row.error_message,
+      createdAt: row.created_at,
+    };
+  }
+
+  listTurnsBySession(sessionId: string, limit = 30, offset = 0): TurnRecord[] {
+    const rows = this.db
+      .query<{
+        id: string;
+        session_id: string;
+        user_prompt: string;
+        answer_markdown: string;
+        thought_text: string;
+        tools_json: string;
+        plan_json: string;
+        model_label: string;
+        thinking_label: string;
+        mode_label: string;
+        phase: string;
+        elapsed_sec: number;
+        error_message: string | null;
+        created_at: number;
+      }, [string, number, number]>(
+        "SELECT * FROM turns WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+      )
+      .all(sessionId, limit, offset);
+    return rows.map((row) => ({
+      id: row.id,
+      sessionId: row.session_id,
+      userPrompt: row.user_prompt,
+      answerMarkdown: row.answer_markdown,
+      thoughtText: row.thought_text,
+      toolsJson: row.tools_json,
+      planJson: row.plan_json,
+      modelLabel: row.model_label,
+      thinkingLabel: row.thinking_label,
+      modeLabel: row.mode_label,
+      phase: row.phase,
+      elapsedSec: row.elapsed_sec,
+      errorMessage: row.error_message,
+      createdAt: row.created_at,
     }));
   }
 }
