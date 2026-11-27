@@ -7,7 +7,8 @@ import type {
   RichBlockTableCell,
   RichText,
 } from "@grammyjs/types";
-import type { ContextUsageInfo, SessionRuntimeView } from "../acp/session-manager";
+import type { SessionRuntimeSnapshot } from "../domain/models";
+import type { ContextUsageDto as ContextUsageInfo, QuotaInfoDto } from "../shared/contracts";
 import type { ApprovalMode } from "../config/schema";
 import { TELEGRAM_RICH_MAX_CHARS } from "./bot-api-10";
 import { extractMermaidBlocks, type MermaidRenderer } from "./mermaid-renderer";
@@ -35,7 +36,7 @@ export interface RichTurnSnapshot {
   thinkingLabel: string;
   modeLabel: string;
   approvalMode: ApprovalMode;
-  contextUsage?: ContextUsageInfo | null;
+  contextUsage?: { used: number; size?: number } | null;
   phase: "thinking" | "tooling" | "answering" | "done" | "stopped" | "error";
   elapsedSec: number;
   thoughtText: string;
@@ -543,7 +544,7 @@ function tableCell(text: RichText, isHeader = false): RichBlockTableCell {
 }
 
 /** Build structured `InputRichBlock[]` status card (for fallback or `/status`). */
-export function buildStatusRichMessage(view: SessionRuntimeView): {
+export function buildStatusRichMessage(view: SessionRuntimeSnapshot): {
   richMessage: InputRichMessage<never>;
   fallbackHtml: string;
   fallbackPlain: string;
@@ -653,7 +654,7 @@ export function buildStatusRichMessage(view: SessionRuntimeView): {
 
 export function buildQuotaRichMessage(
   runtimeName: string,
-  quota: AcpAgentQuota | null,
+  quota: QuotaInfoDto | AcpAgentQuota | null,
   quotaSupported: boolean,
 ): {
   richMessage: InputRichMessage<never>;

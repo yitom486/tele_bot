@@ -1,8 +1,7 @@
 import type { Bot, Context } from "grammy";
 import type { SessionManager, SessionRuntimeView } from "../../acp/session-manager";
-import type { AppEventBus } from "../../application/event-bus";
-import type { SessionService } from "../../application/session-service";
-import type { TurnService } from "../../application/turn-service";
+import type { SessionUseCases, TurnUseCases } from "../../ports/inbound";
+import type { EventBusPort } from "../../ports/outbound";
 import type { AppConfig } from "../../config/schema";
 import type { BotRepository, SessionRecord } from "../../storage/repository";
 import { sendRichMessageSafe } from "../bot-api-10";
@@ -31,12 +30,12 @@ export interface RouterDeps {
   config: AppConfig;
   repo: BotRepository;
   sessionManager: SessionManager;
-  sessionService: SessionService;
-  turnService: TurnService;
+  sessionService: SessionUseCases;
+  turnService: TurnUseCases;
   panelManager: PanelManager;
   permissionUi: PermissionUiManager;
   turnRegistry: ActiveTurnRegistry;
-  eventBus: AppEventBus;
+  eventBus: EventBusPort;
 }
 
 export interface TelegramHandlerContext {

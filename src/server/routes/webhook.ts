@@ -1,10 +1,7 @@
 import { Hono } from "hono";
-import type { Api, RawApi } from "grammy";
 import { z } from "zod";
 import type { AppConfig } from "../../config/schema";
-import type { NotificationBus } from "../../notifications/event-bus";
-import { sendRichMessageSafe } from "../../telegram/bot-api-10";
-import { escapeBasicHtml } from "../../telegram/rich-renderer";
+import type { NotificationUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
 import { parseJsonBody } from "../validation";
 
@@ -22,8 +19,7 @@ const NotifyBodySchema = z
 
 export interface WebhookRoutesDeps {
   config: AppConfig;
-  notificationBus?: NotificationBus;
-  botApi?: Api<RawApi>;
+  notificationUseCases?: NotificationUseCases;
 }
 
 export function createWebhookRoutes(deps: WebhookRoutesDeps): Hono<AppHonoEnv> {
@@ -39,33 +35,15 @@ export function createWebhookRoutes(deps: WebhookRoutesDeps): Hono<AppHonoEnv> {
     }
 
     const body = await parseJsonBody(c, NotifyBodySchema);
-    if (body.sessionId && deps.notificationBus) {
-      await deps.notificationBus.emitAlert({
-        sessionId: body.sessionId,
-        kind: "external",
-        title: body.title,
-        message: body.message,
-      });
-      return c.json({ ok: true });
+    if (!deps.notificationUseCases) {
+      return c.json({ ok: false, error: "Notification service unavailable" }, 503);
     }
 
-    if (typeof body.chatId === "number" && deps.botApi) {
-      await sendRichMessageSafe(deps.botApi, {
-        chatId: body.chatId,
-        threadId: body.threadId,
-        richMessage: {
-          markdown: body.title ? `### 📣 ${body.title}\n\n${body.message}` : body.message,
-        },
-        fallbackHtml: body.title
-          ? `<b>📣 ${escapeBasicHtml(body.title)}</b>\n\n${escapeBasicHtml(body.message)}`
-          : escapeBasicHtml(body.message),
-        fallbackPlain: body.title ? `${body.title}\n${body.message}` : body.message,
-        preferRich: deps.config.telegram.preferRichMessages,
-      });
-      return c.json({ ok: true });
+    const res = await deps.notificationUseCases.sendExternalNotification(body);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, res.status);
     }
-
-    return c.json({ ok: false, error: "Notification target unavailable" }, 503);
+    return c.json({ ok: true });
   });
 
   return route;

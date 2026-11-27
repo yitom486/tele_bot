@@ -533,7 +533,7 @@ export class SessionManager {
           images?: Array<{ mimeType: string; data: string }>;
         }
       | undefined,
-    sink: TurnEventSink,
+    sink?: TurnEventSink,
   ): Promise<Result<unknown, AppError>> {
     const openRes = await this.openOrRestoreSession(sessionId);
     if (!openRes.ok) return openRes;
@@ -546,7 +546,7 @@ export class SessionManager {
       return { ok: false, error: { code: "INVALID_STATE", message: "当前会话正在生成中，请先停止或等待完成" } };
     }
 
-    entry.activeTurnSink = sink;
+    entry.activeTurnSink = sink ?? null;
     entry.lastActivityAt = Date.now();
 
     const promptOptions = {

@@ -1,115 +1,26 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import type { ApprovalMode, CodeModeSetting } from "../config/schema";
+import type {
+  CreateSessionInput,
+  EventLogRecord,
+  SaveTurnInput,
+  SessionRecord,
+  TurnRecord,
+  UpdateSessionPatch,
+  UserPrefsRecord,
+} from "../domain/models";
+import type { SessionRepositoryPort } from "../ports/outbound";
 
-export interface SessionRecord {
-  id: string;
-  chatId: number;
-  threadId: number;
-  runtimeId: string;
-  workspaceRoot: string;
-  acpSessionId: string | null;
-  title: string;
-  approvalMode: ApprovalMode;
-  codeMode: CodeModeSetting;
-  showThinking: boolean;
-  showTools: boolean;
-  configSnapshotJson: string | null;
-  capabilitiesJson: string | null;
-  statusMessageId: number | null;
-  widgetMessageId: number | null;
-  archived: boolean;
-  customTitle: string | null;
-  agentTitle: string | null;
-  titleLocked: boolean;
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface CreateSessionInput {
-  id?: string;
-  chatId: number;
-  threadId: number;
-  runtimeId: string;
-  workspaceRoot: string;
-  acpSessionId?: string | null;
-  title: string;
-  approvalMode?: ApprovalMode;
-  codeMode?: CodeModeSetting;
-  showThinking?: boolean;
-  showTools?: boolean;
-}
-
-export interface UpdateSessionPatch {
-  runtimeId?: string;
-  workspaceRoot?: string;
-  acpSessionId?: string | null;
-  title?: string;
-  approvalMode?: ApprovalMode;
-  codeMode?: CodeModeSetting;
-  showThinking?: boolean;
-  showTools?: boolean;
-  configSnapshotJson?: string | null;
-  capabilitiesJson?: string | null;
-  statusMessageId?: number | null;
-  widgetMessageId?: number | null;
-  archived?: boolean;
-  customTitle?: string | null;
-  agentTitle?: string | null;
-  titleLocked?: boolean;
-}
-
-export interface UserPrefsRecord {
-  userId: number;
-  defaultRuntimeId: string | null;
-  defaultWorkspace: string | null;
-  activeSessionId: string | null;
-  showThinking: boolean;
-  showTools: boolean;
-  updatedAt: number;
-}
-
-export interface EventLogRecord {
-  id: number;
-  sessionId: string | null;
-  kind: string;
-  summary: string;
-  payloadJson: string | null;
-  createdAt: number;
-}
-
-export interface TurnRecord {
-  id: string;
-  sessionId: string;
-  userPrompt: string;
-  answerMarkdown: string;
-  thoughtText: string;
-  toolsJson: string;
-  planJson: string;
-  modelLabel: string;
-  thinkingLabel: string;
-  modeLabel: string;
-  phase: string;
-  elapsedSec: number;
-  errorMessage: string | null;
-  createdAt: number;
-}
-
-export interface SaveTurnInput {
-  id?: string;
-  sessionId: string;
-  userPrompt: string;
-  answerMarkdown: string;
-  thoughtText: string;
-  tools: unknown[];
-  plan: unknown[];
-  modelLabel: string;
-  thinkingLabel: string;
-  modeLabel: string;
-  phase: string;
-  elapsedSec: number;
-  errorMessage?: string | null;
-}
+export type {
+  CreateSessionInput,
+  EventLogRecord,
+  SaveTurnInput,
+  SessionRecord,
+  TurnRecord,
+  UpdateSessionPatch,
+  UserPrefsRecord,
+};
 
 interface RawSessionRow {
   id: string;
@@ -161,7 +72,7 @@ function mapSessionRow(row: RawSessionRow): SessionRecord {
   };
 }
 
-export class BotRepository {
+export class BotRepository implements SessionRepositoryPort {
   constructor(private readonly db: Database) {}
 
   getSessionById(id: string): SessionRecord | null {

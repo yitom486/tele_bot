@@ -3,18 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Api, RawApi } from "grammy";
-import { SessionManager } from "../src/acp/session-manager";
-import { AppEventBus, type AppEvent } from "../src/application/event-bus";
-import { SessionService } from "../src/application/session-service";
-import { TurnService } from "../src/application/turn-service";
+import { Bot } from "grammy";
+import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema } from "../src/config/schema";
-import { NotificationBus } from "../src/notifications/event-bus";
-import { AppHttpServer } from "../src/server/app";
-import { openBotDatabase } from "../src/storage/db";
-import { BotRepository } from "../src/storage/repository";
-import { PanelManager } from "../src/telegram/status-card";
-import { ActiveTurnRegistry } from "../src/telegram/stream-session";
 
 function signInitData(botToken: string, userId: number): string {
   const params = new URLSearchParams();
@@ -37,8 +28,6 @@ describe("Hono AppHttpServer endpoints", () => {
     writeFileSync(join(ws, "README.md"), "# Hello Repo\n");
     writeFileSync(join(dist, "index.html"), "<html><body>Mock Mini App</body></html>");
 
-    const db = openBotDatabase(":memory:");
-    const repo = new BotRepository(db);
     const botToken = "999999:test-webapp-token";
     const config = AppConfigSchema.parse({
       telegram: { botToken, allowedUserIds: [42] },
@@ -48,14 +37,27 @@ describe("Hono AppHttpServer endpoints", () => {
     });
     config.webapp.port = 0;
 
-    const session = repo.createSessionRecord({
+    const bot = new Bot(botToken);
+    bot.api.config.use(async (_prev, method, payload) => {
+      return { ok: true, result: method === "getChat" ? { id: 42, type: "private" } : { message_id: 1, ...((payload as object) ?? {}) } } as any;
+    });
+
+    const container = createAppContainer({
+      config,
+      dbPath: ":memory:",
+      bot,
+      mermaidRenderer: null,
+      distDir: dist,
+    });
+
+    const session = container.repo.createSessionRecord({
       chatId: 42,
       threadId: 101,
       runtimeId: "antigravity-cli",
       workspaceRoot: ws,
       title: "[Antigravity · repo]",
     });
-    const turn = repo.saveTurnRecord({
+    const turn = container.repo.saveTurnRecord({
       sessionId: session.id,
       userPrompt: "Analyze",
       answerMarkdown: "# Analysis\n\nLooks great.",
@@ -69,46 +71,12 @@ describe("Hono AppHttpServer endpoints", () => {
       elapsedSec: 5,
     });
 
-    const sm = new SessionManager(config, repo);
-    const fakeApi = {} as Api<RawApi>;
-    const panelManager = new PanelManager(fakeApi, config, repo, sm);
-    const turnRegistry = new ActiveTurnRegistry();
-    const eventBus = new AppEventBus();
-    const emitted: AppEvent[] = [];
-    eventBus.on((ev) => emitted.push(ev));
-
-    const notificationBus = new NotificationBus(fakeApi, config, repo);
-    const sessionService = new SessionService({
-      config,
-      repo,
-      sessionManager: sm,
-      panelManager,
-      eventBus,
-    });
-    const turnService = new TurnService({
-      botApi: fakeApi,
-      config,
-      repo,
-      sessionManager: sm,
-      panelManager,
-      turnRegistry,
-      eventBus,
-    });
-
-    const server = new AppHttpServer({
-      config,
-      repo,
-      sessionService,
-      turnService,
-      eventBus,
-      notificationBus,
-      botApi: fakeApi,
-      distDir: dist,
-    });
-    server.start();
+    const emitted: unknown[] = [];
+    container.eventBus.on((ev) => emitted.push(ev));
+    const port = container.startHttpOnly();
 
     try {
-      const base = `http://127.0.0.1:${server.port}`;
+      const base = `http://127.0.0.1:${port}`;
 
       const health = await fetch(`${base}/health`);
       expect(health.status).toBe(200);
@@ -176,9 +144,11 @@ describe("Hono AppHttpServer endpoints", () => {
       };
       expect(renameJson.ok).toBe(true);
       expect(renameJson.view.record.customTitle).toBe("Renamed By Test");
-      expect(emitted.some((e) => e.type === "session.updated" && e.sessionId === session.id)).toBe(
-        true,
-      );
+      expect(
+        emitted.some(
+          (e: any) => e.type === "session.updated" && e.sessionId === session.id,
+        ),
+      ).toBe(true);
 
       // POST /api/sessions/:id/config approvalMode update
       const configRes = await fetch(`${base}/api/sessions/${session.id}/config`, {
@@ -228,10 +198,7 @@ describe("Hono AppHttpServer endpoints", () => {
       });
       expect(afterArchive.status).toBe(404);
     } finally {
-      server.stop();
-      eventBus.clear();
-      await sm.disposeAll();
-      db.close();
+      await container.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   });

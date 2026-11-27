@@ -1,0 +1,160 @@
+import type {
+  ApprovalMode,
+  ChannelAlert,
+  CodeModeSetting,
+  CreateSessionInput,
+  DomainResult,
+  EventLogRecord,
+  NormalizedAgentEvent,
+  PromptImageInput,
+  RuntimeBasicInfo,
+  SaveTurnInput,
+  SessionRecord,
+  SessionRuntimeSnapshot,
+  ToolAutoApproveInfo,
+  TurnEventSink,
+  TurnRecord,
+  UpdateSessionPatch,
+  UserPrefsRecord,
+  WorkspaceValidationResult,
+} from "../domain/models";
+import type {
+  LiveStreamDeltaDto,
+  QuotaInfoDto,
+  RuntimeEntryDto,
+  WorkspaceDirEntryDto,
+  WorkspaceFileContentDto,
+  WorkspaceGitDiffDto,
+} from "../shared/contracts";
+
+export type AppEvent =
+  | { type: "session.updated"; sessionId?: string }
+  | { type: "session.quota_updated"; sessionId: string }
+  | { type: "turn.delta"; payload: LiveStreamDeltaDto }
+  | { type: "turn.finished"; turnId: string; sessionId: string };
+
+export type AppEventListener = (event: AppEvent) => void;
+
+export interface EventBusPort {
+  on(listener: AppEventListener): () => void;
+  emit(event: AppEvent): void;
+  clear(): void;
+}
+
+export interface SessionRepositoryPort {
+  getSessionById(id: string): SessionRecord | null;
+  getSessionByThread(chatId: number, threadId?: number): SessionRecord | null;
+  listSessions(options?: { chatId?: number; includeArchived?: boolean; limit?: number }): SessionRecord[];
+  createSessionRecord(input: CreateSessionInput): SessionRecord;
+  updateSessionRecord(id: string, patch: UpdateSessionPatch): SessionRecord | null;
+  setSessionCustomTitle(id: string, title: string | null): SessionRecord | null;
+  setSessionAgentTitle(id: string, title: string): SessionRecord | null;
+  archiveSessionRecord(id: string): SessionRecord | null;
+  getUserPrefs(userId: number): UserPrefsRecord | null;
+  upsertUserPrefs(input: {
+    userId: number;
+    defaultRuntimeId?: string | null;
+    defaultWorkspace?: string | null;
+    activeSessionId?: string | null;
+    showThinking?: boolean;
+    showTools?: boolean;
+  }): UserPrefsRecord;
+  appendEventLog(input: {
+    sessionId?: string | null;
+    kind: string;
+    summary: string;
+    payload?: unknown;
+  }): void;
+  listEventLogs(sessionId?: string, limit?: number): EventLogRecord[];
+  saveTurnRecord(input: SaveTurnInput, maxPerSession?: number): TurnRecord;
+  getTurnById(id: string): TurnRecord | null;
+  listTurnsBySession(sessionId: string, limit?: number, offset?: number): TurnRecord[];
+}
+
+export interface AgentRuntimePort {
+  listRuntimeCatalog(): RuntimeEntryDto[];
+  resolveRuntime(runtimeId: string): RuntimeBasicInfo | null;
+  getRuntimeView(sessionId: string): SessionRuntimeSnapshot | null;
+  openOrRestoreSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>>;
+  sendPrompt(
+    sessionId: string,
+    prompt: string,
+    options?: { images?: PromptImageInput[] },
+    sink?: TurnEventSink,
+  ): Promise<DomainResult<unknown>>;
+  cancelTurn(sessionId: string): Promise<DomainResult<void>>;
+  setConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string | number | boolean,
+  ): Promise<DomainResult<SessionRuntimeSnapshot>>;
+  setApprovalMode(sessionId: string, mode: ApprovalMode): SessionRuntimeSnapshot | null;
+  setDisplayPreferences(
+    sessionId: string,
+    prefs: { showThinking?: boolean; showTools?: boolean; codeMode?: CodeModeSetting },
+  ): SessionRuntimeSnapshot | null;
+  setManualTitle(sessionId: string, title: string | null): SessionRuntimeSnapshot | null;
+  ensureInitialAutoTitle(sessionId: string, promptText: string): void;
+  refreshQuota(sessionId: string): Promise<QuotaInfoDto | null>;
+  authenticate(sessionId: string, methodId: string): Promise<DomainResult<void>>;
+  reconnectSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>>;
+  archiveSession(sessionId: string): Promise<void>;
+  startHealthLoop(): void;
+  disposeAll(): Promise<void>;
+}
+
+export interface TurnStreamHandlePort {
+  start(): void;
+  onEvent(event: NormalizedAgentEvent): void;
+  onAutoApproved(info: ToolAutoApproveInfo): void;
+  finish(outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean }): Promise<void>;
+}
+
+export interface CreateTurnStreamParams {
+  view: SessionRuntimeSnapshot;
+  chatId: number;
+  threadId: number;
+  replyToMessageId?: number;
+  userPrompt: string;
+  onCancelRequested: () => Promise<void>;
+  onLiveDelta: (payload: LiveStreamDeltaDto) => void;
+  onTurnFinished: (turn: TurnRecord | null) => void;
+}
+
+export interface ChannelPresenterPort {
+  createTopic(
+    chatId: number,
+    title: string,
+  ): Promise<{ ok: true; threadId: number } | { ok: false; error: string }>;
+  closeTopic(chatId: number, threadId: number): Promise<void>;
+  sendNotice(params: {
+    chatId: number;
+    threadId: number;
+    markdown: string;
+    fallbackPlain: string;
+    jumpUrl?: { label: string; url: string };
+  }): Promise<void>;
+  sendAndPinControlPanel(sessionId: string): Promise<void>;
+  syncTopicTitle(sessionId: string): Promise<void>;
+  refreshControlPanel(sessionId: string): Promise<void>;
+  getBotUsername(): string | undefined;
+  createTurnStream(params: CreateTurnStreamParams): TurnStreamHandlePort;
+  cancelActiveTurn(sessionId: string): Promise<boolean>;
+  sendSessionAlert(session: SessionRecord, alert: ChannelAlert): Promise<void>;
+  sendDirectMessage(params: {
+    chatId: number;
+    threadId?: number;
+    title?: string;
+    message: string;
+  }): Promise<void>;
+}
+
+export interface WorkspaceFsPort {
+  validateWorkspacePath(inputPath: string): WorkspaceValidationResult;
+  listDir(
+    workspaceRoot: string,
+    relPath: string,
+  ): Promise<{ relPath: string; entries: WorkspaceDirEntryDto[] }>;
+  readFile(workspaceRoot: string, relPath: string): Promise<WorkspaceFileContentDto>;
+  getGitDiff(workspaceRoot: string): Promise<WorkspaceGitDiffDto>;
+}

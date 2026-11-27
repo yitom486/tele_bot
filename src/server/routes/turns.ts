@@ -1,23 +1,25 @@
 import { Hono } from "hono";
-import type { TurnService } from "../../application/turn-service";
-import type { BotRepository } from "../../storage/repository";
+import type { SessionUseCases, TurnUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
-import { requireActiveSessionRecord } from "../validation";
+import { requireActiveSession } from "../validation";
 
-export function createTurnRoutes(repo: BotRepository, turnService: TurnService): Hono<AppHonoEnv> {
+export function createTurnRoutes(
+  sessionUseCases: SessionUseCases,
+  turnUseCases: TurnUseCases,
+): Hono<AppHonoEnv> {
   const route = new Hono<AppHonoEnv>();
 
   route.get("/sessions/:id/turns", (c) => {
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
     const limit = Number(c.req.query("limit") ?? 30);
     const offset = Number(c.req.query("offset") ?? 0);
-    const turns = turnService.listTurns(session.id, limit, offset);
+    const turns = turnUseCases.listTurns(session.id, limit, offset);
     return c.json({ turns });
   });
 
   route.get("/turns/:turnId", (c) => {
     const turnId = c.req.param("turnId");
-    const detail = turnService.getTurnDetail(turnId);
+    const detail = turnUseCases.getTurnDetail(turnId);
     if (!detail) {
       return c.json({ ok: false, error: "Turn not found" }, 404);
     }

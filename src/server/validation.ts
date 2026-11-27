@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import type { z } from "zod";
-import type { BotRepository, SessionRecord } from "../storage/repository";
+import type { SessionRecord } from "../domain/models";
+import type { SessionUseCases } from "../ports/inbound";
 import type { AppHonoEnv } from "./middleware/auth";
 
 export class HttpRequestError extends Error {
@@ -28,9 +29,12 @@ export async function parseJsonBody<T>(c: Context<AppHonoEnv>, schema: z.ZodType
   return parsed.data;
 }
 
-export function requireActiveSessionRecord(repo: BotRepository, sessionId: string): SessionRecord {
-  const session = repo.getSessionById(sessionId);
-  if (!session || session.archived) {
+export function requireActiveSession(
+  sessionUseCases: SessionUseCases,
+  sessionId: string,
+): SessionRecord {
+  const session = sessionUseCases.getActiveSessionRecord(sessionId);
+  if (!session) {
     throw new HttpRequestError(404, "Session not found");
   }
   return session;

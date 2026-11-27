@@ -1,10 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { InlineKeyboard } from "grammy";
 import type { AcpAvailableCommand, AcpConfigOption } from "@yitom/acp-client";
-import type { SessionRuntimeView } from "../../acp/session-manager";
 import { checkRuntimeAvailability, listAllRuntimeEntries } from "../../acp/runtime-catalog";
 import type { AppConfig } from "../../config/schema";
-import type { SessionRecord } from "../../storage/repository";
+import type { SessionRecord, SessionRuntimeSnapshot } from "../../domain/models";
 import { formatApprovalModeBadge } from "../rich-renderer";
 
 export type ShortActionPayload =
@@ -137,7 +136,7 @@ function shortThinkingButtonLabel(name: string, value: string): string {
  * Returns fresh Markdown text AND InlineKeyboard so edits update both in place.
  */
 export function buildUnifiedModelAndConfigPanel(
-  view: SessionRuntimeView,
+  view: SessionRuntimeSnapshot,
   tokens: ShortTokenRegistry,
 ): {
   markdown: string;
@@ -235,7 +234,7 @@ export function buildUnifiedModelAndConfigPanel(
 }
 
 export function buildConfigMenuPanel(
-  view: SessionRuntimeView,
+  view: SessionRuntimeSnapshot,
   tokens: ShortTokenRegistry,
 ): {
   markdown: string;
@@ -267,7 +266,7 @@ export function buildConfigMenuPanel(
 }
 
 export function buildConfigMenuKeyboard(
-  view: SessionRuntimeView,
+  view: SessionRuntimeSnapshot,
   tokens: ShortTokenRegistry,
 ): InlineKeyboard {
   const kb = new InlineKeyboard();

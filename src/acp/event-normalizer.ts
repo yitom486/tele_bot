@@ -1,41 +1,9 @@
-import type { AcpAvailableCommand, AcpConfigOption } from "@yitom/acp-client";
+import type { AcpAvailableCommand } from "@yitom/acp-client";
 import { parseAcpConfigOptions } from "@yitom/acp-client";
+import type { NormalizedAgentEvent } from "../domain/models";
 import { extractTextFromContent } from "./compatibility";
 
-export type NormalizedAgentEvent =
-  | { type: "thought_delta"; sessionId: string; text: string }
-  | { type: "message_delta"; sessionId: string; text: string }
-  | { type: "image_output"; sessionId: string; mimeType: string; data: string; uri?: string }
-  | {
-      type: "tool_call";
-      sessionId: string;
-      toolCallId: string;
-      title: string;
-      kind?: string;
-      status: string;
-      rawInput?: unknown;
-    }
-  | {
-      type: "tool_call_update";
-      sessionId: string;
-      toolCallId: string;
-      title?: string;
-      kind?: string;
-      status?: string;
-      detail?: string;
-    }
-  | {
-      type: "plan_update";
-      sessionId: string;
-      entries: Array<{ content: string; status: string; priority?: string }>;
-    }
-  | { type: "config_updated"; sessionId: string; configOptions: AcpConfigOption[] }
-  | { type: "mode_updated"; sessionId: string; currentModeId: string }
-  | { type: "commands_updated"; sessionId: string; commands: AcpAvailableCommand[] }
-  | { type: "usage_updated"; sessionId: string; usage: Record<string, unknown> }
-  | { type: "session_info_updated"; sessionId: string; title?: string }
-  | { type: "notice"; sessionId: string; text: string; level?: string }
-  | { type: "unknown"; sessionId: string; kind: string; raw: Record<string, unknown> };
+export type { NormalizedAgentEvent };
 
 function extractToolDetail(update: Record<string, unknown>): string | undefined {
   const parts: string[] = [];

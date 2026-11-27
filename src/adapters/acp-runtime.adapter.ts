@@ -1,0 +1,117 @@
+import { checkRuntimeAvailability, listAllRuntimeEntries, resolveRuntimeInfo } from "../acp/runtime-catalog";
+import type { SessionManager } from "../acp/session-manager";
+import type { AppConfig } from "../config/schema";
+import type {
+  ApprovalMode,
+  CodeModeSetting,
+  DomainResult,
+  PromptImageInput,
+  RuntimeBasicInfo,
+  SessionRuntimeSnapshot,
+  TurnEventSink,
+} from "../domain/models";
+import type { AgentRuntimePort } from "../ports/outbound";
+import type { QuotaInfoDto, RuntimeEntryDto } from "../shared/contracts";
+
+/**
+ * Driven adapter exposing multi-runtime ACP management via `AgentRuntimePort`.
+ */
+export class AcpRuntimeAdapter implements AgentRuntimePort {
+  constructor(
+    private readonly config: AppConfig,
+    private readonly sessionManager: SessionManager,
+  ) {}
+
+  listRuntimeCatalog(): RuntimeEntryDto[] {
+    return listAllRuntimeEntries(this.config).map((e) => {
+      const av = checkRuntimeAvailability(e.info.id, this.config);
+      return {
+        id: e.info.id,
+        name: e.info.name,
+        description: e.info.description,
+        enabled: e.enabled,
+        isDefault: e.isDefault,
+        commandFound: av?.commandFound ?? false,
+        authReady: av?.authReady ?? false,
+      };
+    });
+  }
+
+  resolveRuntime(runtimeId: string): RuntimeBasicInfo | null {
+    const info = resolveRuntimeInfo(runtimeId, this.config.runtimes.overrides[runtimeId]);
+    if (!info) return null;
+    return { id: info.id, name: info.name, description: info.description };
+  }
+
+  getRuntimeView(sessionId: string): SessionRuntimeSnapshot | null {
+    return this.sessionManager.getRuntimeView(sessionId);
+  }
+
+  openOrRestoreSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>> {
+    return this.sessionManager.openOrRestoreSession(sessionId);
+  }
+
+  sendPrompt(
+    sessionId: string,
+    prompt: string,
+    options?: { images?: PromptImageInput[] },
+    sink?: TurnEventSink,
+  ): Promise<DomainResult<unknown>> {
+    return this.sessionManager.sendPrompt(sessionId, prompt, options, sink);
+  }
+
+  cancelTurn(sessionId: string): Promise<DomainResult<void>> {
+    return this.sessionManager.cancelTurn(sessionId);
+  }
+
+  setConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string | number | boolean,
+  ): Promise<DomainResult<SessionRuntimeSnapshot>> {
+    return this.sessionManager.setConfigOption(sessionId, configId, String(value));
+  }
+
+  setApprovalMode(sessionId: string, mode: ApprovalMode): SessionRuntimeSnapshot | null {
+    return this.sessionManager.setApprovalMode(sessionId, mode);
+  }
+
+  setDisplayPreferences(
+    sessionId: string,
+    prefs: { showThinking?: boolean; showTools?: boolean; codeMode?: CodeModeSetting },
+  ): SessionRuntimeSnapshot | null {
+    return this.sessionManager.setDisplayPreferences(sessionId, prefs);
+  }
+
+  setManualTitle(sessionId: string, title: string | null): SessionRuntimeSnapshot | null {
+    return this.sessionManager.setManualTitle(sessionId, title);
+  }
+
+  ensureInitialAutoTitle(sessionId: string, promptText: string): void {
+    this.sessionManager.ensureInitialAutoTitle(sessionId, promptText);
+  }
+
+  refreshQuota(sessionId: string): Promise<QuotaInfoDto | null> {
+    return this.sessionManager.refreshQuota(sessionId) as Promise<QuotaInfoDto | null>;
+  }
+
+  authenticate(sessionId: string, methodId: string): Promise<DomainResult<void>> {
+    return this.sessionManager.authenticate(sessionId, methodId);
+  }
+
+  reconnectSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>> {
+    return this.sessionManager.reconnectSession(sessionId);
+  }
+
+  archiveSession(sessionId: string): Promise<void> {
+    return this.sessionManager.archiveSession(sessionId);
+  }
+
+  startHealthLoop(): void {
+    this.sessionManager.startHealthLoop();
+  }
+
+  disposeAll(): Promise<void> {
+    return this.sessionManager.disposeAll();
+  }
+}

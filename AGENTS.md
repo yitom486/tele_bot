@@ -36,12 +36,17 @@ bun run start           # bun src/index.ts
 ## 2. Module Map
 
 - `src/shared/contracts.ts`: Pure TypeScript DTOs and WebSocket wire events shared between backend (`src/`) and frontend (`webapp/`).
-- `src/application/event-bus.ts`, `src/application/session-service.ts`, `src/application/turn-service.ts`: Channel-agnostic use-case layer (`AppEventBus`, `SessionService`, `TurnService`) coordinating session lifecycle, configuration, quota, streaming turns, and turn archives.
+- `src/domain/models.ts`, `src/domain/rules.ts`: Pure framework-free domain entities, events, errors, and business rules.
+- `src/ports/inbound.ts`, `src/ports/outbound.ts`: Hexagonal inbound use-case interfaces (`SessionUseCases`, `TurnUseCases`, `WorkspaceUseCases`, `NotificationUseCases`) and outbound port interfaces (`SessionRepositoryPort`, `AgentRuntimePort`, `ChannelPresenterPort`, `WorkspaceFsPort`, `EventBusPort`).
+- `src/application/*.ts`: Use-case services (`AppEventBus`, `SessionService`, `TurnService`, `WorkspaceService`, `NotificationService`) depending strictly on domain & port interfaces.
+- `src/adapters/*.ts`: Driven adapters (`sqlite-repository.adapter.ts`, `acp-runtime.adapter.ts`, `local-workspace.adapter.ts`, `telegram-channel.adapter.ts`).
+- `src/bootstrap/container.ts`, `src/index.ts`: Hexagonal composition root and slim entrypoint supporting clean dependency injection for black-box integration testing.
 - `src/config/schema.ts`, `src/config/loader.ts`: Zod config schema, `${VAR}` / `${VAR:-default}` env interpolation, path normalization, `validateWorkspacePath`, and `formatRedactedConfigSummary`.
 - `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions`, `turns`, `user_prefs`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`).
 - `src/telegram/mermaid-renderer.ts`: Headless Chrome + offline `mermaid` renderer turning ` ```mermaid ` blocks into 2x PNGs cached by SHA-256 LRU and embedded via `InputRichMessage.media`.
 - `src/webapp/auth.ts`, `src/webapp/workspace-fs.ts`: Telegram `initData` HMAC-SHA256 + `allowedUserIds` auth guard (blocking `devBypass` behind Cloudflare Tunnel / proxy headers) and symlink-safe read-only workspace/Git diff explorer.
-- `src/server/app.ts`, `src/server/middleware/auth.ts`, `src/server/routes/*.ts`: Hono HTTP server + `Bun.serve` WebSocket (`/ws`) bridge (`AppHttpServer`), serving `/health`, `/webhook/notify`, `/api/{bootstrap,sessions,turns,workspace}`, and static `webapp/dist/`.
+- `src/server/app.ts`, `src/server/middleware/auth.ts`, `src/server/routes/*.ts`: Hono HTTP server + `Bun.serve` WebSocket (`/ws`) bridge (`AppHttpServer`) driving inbound ports, serving `/health`, `/webhook/notify`, `/api/{bootstrap,sessions,turns,workspace}`, and static `webapp/dist/`.
+- `tests/architecture-boundaries.test.ts`, `tests/integration/*.ts`: Automated hexagonal layer import checks and mock-adapter black-box integration tests (`FakeAcpController` + mock grammY `Bot`).
 - `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + Zustand + TanStack Query Mini App workbench frontend.
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
 - `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities`), config option normalization (`model`, `thinking`/`effort`, `mode`, booleans), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), and `@yitom/acp-client@0.1.14` shims.

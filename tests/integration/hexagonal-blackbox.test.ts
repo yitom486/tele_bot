@@ -1,0 +1,334 @@
+import { describe, expect, test } from "bun:test";
+import type { TurnRecord } from "../../src/domain/models";
+import type { BootstrapResponseDto, SessionSummaryDto } from "../../src/shared/contracts";
+import { createIntegrationHarness } from "./harness";
+
+describe("Hexagonal black-box end-to-end integration tests", () => {
+  test("1. Telegram /new creates isolated Topic -> streaming turn persists SQLite turns and syncs to Mini App & WS", async () => {
+    const h = await createIntegrationHarness();
+    try {
+      const ws = await h.connectWs();
+
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+
+      const sessions = h.container.repo.listSessions({ chatId: h.ownerId });
+      expect(sessions).toHaveLength(1);
+      const s = sessions[0];
+      expect(s.threadId).toBeGreaterThan(0);
+      expect(s.workspaceRoot).toBe(h.wsA);
+      expect(h.apiCalls.some((c) => c.method === "createForumTopic")).toBe(true);
+      expect(h.apiCalls.some((c) => c.method === "sendWidget" || c.method === "pinChatMessage")).toBe(true);
+
+      h.acp.nextScript = {
+        sessionTitle: "Repo Overview",
+        thoughtText: "Scanning repository structure...",
+        toolCall: { id: "tc-read", title: "read_file README.md", kind: "read", detail: "ok" },
+        answerChunks: ["# Report\n\n", "All modules verified."],
+        usage: { used: 1200, size: 32000 },
+      };
+
+      await h.sendTelegramMessage(h.ownerId, "请总结仓库结构", s.threadId);
+
+      // Verify Telegram streaming drafts & final rich message delivery
+      expect(h.apiCalls.some((c) => c.method === "sendRichMessageDraft")).toBe(true);
+      expect(
+        h.apiCalls.some(
+          (c) =>
+            c.method === "sendRichMessage" &&
+            Number(c.payload.message_thread_id ?? 0) === s.threadId,
+        ),
+      ).toBe(true);
+
+      // Verify WS observed turn_delta and turn_finished
+      const deltaEv = await ws.waitForEvent((e) => e.type === "turn_delta");
+      expect(deltaEv.type).toBe("turn_delta");
+      const finishEv = await ws.waitForEvent((e) => e.type === "turn_finished");
+      expect(finishEv.type).toBe("turn_finished");
+      ws.close();
+
+      // Verify Mini App REST endpoints observe the exact persisted turn
+      const bootRes = await h.apiFetch("/api/bootstrap");
+      expect(bootRes.status).toBe(200);
+      const boot = (await bootRes.json()) as BootstrapResponseDto;
+      expect(boot.sessions[0].displayTitle).toBe("Repo Overview");
+
+      const turnsRes = await h.apiFetch(`/api/sessions/${s.id}/turns`);
+      const turnsJson = (await turnsRes.json()) as { turns: TurnRecord[] };
+      expect(turnsJson.turns).toHaveLength(1);
+      expect(turnsJson.turns[0].answerMarkdown).toBe("# Report\n\nAll modules verified.");
+      expect(turnsJson.turns[0].thoughtText).toBe("Scanning repository structure...");
+
+      const detailRes = await h.apiFetch(`/api/turns/${turnsJson.turns[0].id}`);
+      expect(detailRes.status).toBe(200);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test("2. Mini App POST /prompt streams live, hydrates late WS hello.activeStreams, and clears cleanly", async () => {
+    const h = await createIntegrationHarness();
+    try {
+      h.failDrafts = true; // Simulate client/method lacking rich drafts; WS stream must STILL flow
+
+      const createRes = await h.apiFetch("/api/sessions", {
+        method: "POST",
+        body: JSON.stringify({ runtimeId: "antigravity-cli", workspacePath: h.wsA }),
+      });
+      expect(createRes.status).toBe(200);
+      const created = (await createRes.json()) as { session: SessionSummaryDto };
+
+      h.acp.resetGate();
+      h.acp.nextScript = {
+        thoughtText: "Deep analysis step...",
+        answerChunks: ["Partial streaming markdown"],
+        waitForGate: true,
+      };
+
+      const promptRes = await h.apiFetch(`/api/sessions/${created.session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Analyze architecture" }),
+      });
+      expect(promptRes.status).toBe(202);
+
+      await h.acp.waitUntilGateEntered();
+      // Allow throttle timer to emit at least one live delta
+      await new Promise((r) => setTimeout(r, 35));
+
+      // Late-joining WS client must immediately observe activeStreams in `hello`
+      const lateWs = await h.connectWs();
+      const helloEv = lateWs.events.find((e) => e.type === "hello");
+      expect(helloEv?.type).toBe("hello");
+      if (helloEv?.type === "hello") {
+        expect(helloEv.activeStreams?.length).toBe(1);
+        expect(helloEv.activeStreams?.[0].sessionId).toBe(created.session.id);
+        expect(helloEv.activeStreams?.[0].userPrompt).toBe("Analyze architecture");
+      }
+
+      h.acp.releaseGate();
+      await lateWs.waitForEvent((e) => e.type === "turn_finished");
+      lateWs.close();
+
+      // Reconnecting WS after completion must see 0 activeStreams
+      const afterWs = await h.connectWs();
+      const afterHello = afterWs.events.find((e) => e.type === "hello");
+      if (afterHello?.type === "hello") {
+        expect(afterHello.activeStreams ?? []).toHaveLength(0);
+      }
+      afterWs.close();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test("3. Cross-channel Rename, Config (model/approval/showThinking), and Quota refresh synchronize across adapters", async () => {
+    const h = await createIntegrationHarness();
+    try {
+      const ws = await h.connectWs();
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+      const session = h.container.repo.listSessions({ chatId: h.ownerId })[0];
+
+      // Rename from Mini App PATCH -> updates DB & Telegram forum topic title
+      const renameRes = await h.apiFetch(`/api/sessions/${session.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ customTitle: "Architecture Audit" }),
+      });
+      expect(renameRes.status).toBe(200);
+      expect(
+        h.apiCalls.some(
+          (c) =>
+            c.method === "editForumTopic" &&
+            String(c.payload.name ?? "").includes("Architecture Audit"),
+        ),
+      ).toBe(true);
+
+      // Config change from Mini App -> forwards to ACP client
+      const cfgRes = await h.apiFetch(`/api/sessions/${session.id}/config`, {
+        method: "POST",
+        body: JSON.stringify({
+          configId: "model",
+          value: "claude-opus-5.5",
+          approvalMode: "auto_readonly",
+          showThinking: true,
+        }),
+      });
+      expect(cfgRes.status).toBe(200);
+      expect(h.acp.spawned[0].configUpdates).toContainEqual({
+        configId: "model",
+        value: "claude-opus-5.5",
+      });
+
+      // Quota refresh -> emits WS quota_updated
+      const quotaRes = await h.apiFetch(`/api/sessions/${session.id}/quota/refresh`, {
+        method: "POST",
+      });
+      expect(quotaRes.status).toBe(200);
+      await ws.waitForEvent((e) => e.type === "quota_updated");
+
+      // Rename via Telegram /rename command
+      await h.sendTelegramMessage(h.ownerId, "/rename Hex Core", session.threadId);
+      const updated = h.container.repo.getSessionById(session.id)!;
+      expect(updated.customTitle).toBe("Hex Core");
+
+      ws.close();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test("4. Strict per-topic isolation spawns separate ACP clients and keeps turn histories separate", async () => {
+    const h = await createIntegrationHarness();
+    try {
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+      await h.sendTelegramMessage(h.ownerId, `/new opencode ${h.wsB}`);
+
+      const sessions = h.container.repo.listSessions({ chatId: h.ownerId });
+      expect(sessions).toHaveLength(2);
+      expect(h.acp.spawned).toHaveLength(2);
+      expect(h.acp.spawned[0].cwd).not.toBe(h.acp.spawned[1].cwd);
+      expect(h.acp.spawned[0].acpSessionId).not.toBe(h.acp.spawned[1].acpSessionId);
+
+      const sAlpha = sessions.find((s) => s.workspaceRoot === h.wsA)!;
+      const sBeta = sessions.find((s) => s.workspaceRoot === h.wsB)!;
+
+      h.acp.nextScript = { answerChunks: ["Alpha only answer"] };
+      await h.sendTelegramMessage(h.ownerId, "Prompt for alpha", sAlpha.threadId);
+
+      h.acp.nextScript = { answerChunks: ["Beta only answer"] };
+      await h.sendTelegramMessage(h.ownerId, "Prompt for beta", sBeta.threadId);
+
+      const turnsAlpha = h.container.repo.listTurnsBySession(sAlpha.id);
+      const turnsBeta = h.container.repo.listTurnsBySession(sBeta.id);
+      expect(turnsAlpha).toHaveLength(1);
+      expect(turnsBeta).toHaveLength(1);
+      expect(turnsAlpha[0].answerMarkdown).toBe("Alpha only answer");
+      expect(turnsBeta[0].answerMarkdown).toBe("Beta only answer");
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test("5. Interactive permission approval (ask mode) & cancellation via Mini App /stop and Telegram stopped_message_generation", async () => {
+    const h = await createIntegrationHarness({ approvalMode: "ask" });
+    try {
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+      const session = h.container.repo.listSessions({ chatId: h.ownerId })[0];
+
+      // Part A: Ask-mode permission prompt -> approve via callback_query
+      h.acp.nextScript = {
+        toolCall: { id: "tc-perm", title: "rm -rf /tmp/demo", kind: "execute", requirePermission: true },
+        answerChunks: ["Executed after approval."],
+      };
+
+      const turnPromise = h.sendTelegramMessage(h.ownerId, "Run command", session.threadId);
+
+      // Wait until Telegram permission inline keyboard is emitted
+      let permCallbackData = "";
+      for (let i = 0; i < 40; i++) {
+        for (const call of h.apiCalls) {
+          const markup = call.payload.reply_markup as
+            | { inline_keyboard?: Array<Array<{ callback_data?: string }>> }
+            | undefined;
+          const flat = markup?.inline_keyboard?.flat() ?? [];
+          const hit = flat.find((b) => b.callback_data?.startsWith("perm:") && !b.callback_data.endsWith(":cancel"));
+          if (hit?.callback_data) {
+            permCallbackData = hit.callback_data;
+            break;
+          }
+        }
+        if (permCallbackData) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(permCallbackData).toMatch(/^perm:/);
+
+      await h.clickTelegramCallback(h.ownerId, permCallbackData, 999, session.threadId);
+      await turnPromise;
+
+      const afterPermTurns = h.container.repo.listTurnsBySession(session.id);
+      expect(afterPermTurns[0].answerMarkdown).toBe("Executed after approval.");
+
+      // Part B: Cancellation via Mini App POST /stop
+      h.acp.resetGate();
+      h.acp.nextScript = { answerChunks: ["Should not finish"], waitForGate: true };
+      const ws = await h.connectWs();
+
+      await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Long task to stop" }),
+      });
+      await h.acp.waitUntilGateEntered();
+
+      const stopRes = await h.apiFetch(`/api/sessions/${session.id}/stop`, { method: "POST" });
+      expect(stopRes.status).toBe(200);
+      await ws.waitForEvent((e) => e.type === "turn_finished");
+      ws.close();
+
+      expect(h.acp.spawned[0].cancelledCount).toBe(1);
+      const turnsAfterStop = h.container.repo.listTurnsBySession(session.id);
+      expect(turnsAfterStop[0].phase).toBe("stopped");
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test("6. Security allowlist, tunnel devBypass block, workspace sandbox, webhook secret, and archive lifecycle", async () => {
+    const h = await createIntegrationHarness({ webhookSecret: "top-secret" });
+    try {
+      // Unauthorized Telegram user must produce zero session creation
+      await h.sendTelegramMessage(99999999, `/new antigravity-cli ${h.wsA}`);
+      expect(h.container.repo.listSessions()).toHaveLength(0);
+
+      // Authorized creation
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+      const session = h.container.repo.listSessions()[0];
+
+      // Non-allowlisted HTTP user -> 403
+      const forbiddenApi = await h.apiFetch("/api/bootstrap", undefined, 99999999);
+      expect(forbiddenApi.status).toBe(403);
+
+      // Tunnel header blocks devBypass even on 127.0.0.1 -> 401
+      const bypassTunnel = await fetch(`${h.baseUrl}/api/bootstrap`, {
+        headers: { "x-dev-bypass": "1", "cf-ray": "123456-SJC" },
+      });
+      expect(bypassTunnel.status).toBe(401);
+
+      // Workspace read OK vs traversal 403
+      const okFile = await h.apiFetch(
+        `/api/sessions/${session.id}/file?path=README.md`,
+      );
+      expect(okFile.status).toBe(200);
+      const traversal = await h.apiFetch(
+        `/api/sessions/${session.id}/file?path=../../etc/passwd`,
+      );
+      expect(traversal.status).toBe(403);
+
+      // Webhook secret validation & alert delivery
+      const badWh = await fetch(`${h.baseUrl}/webhook/notify`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-webhook-secret": "wrong" },
+        body: JSON.stringify({ sessionId: session.id, message: "ping" }),
+      });
+      expect(badWh.status).toBe(401);
+
+      const okWh = await fetch(`${h.baseUrl}/webhook/notify`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-webhook-secret": "top-secret" },
+        body: JSON.stringify({ sessionId: session.id, title: "Deploy", message: "Success" }),
+      });
+      expect(okWh.status).toBe(200);
+      expect(h.container.repo.listEventLogs(session.id).some((e) => e.kind === "alert:external")).toBe(
+        true,
+      );
+
+      // Archive disconnects ACP, closes Telegram Topic, and returns 404 afterward
+      const delRes = await h.apiFetch(`/api/sessions/${session.id}`, { method: "DELETE" });
+      expect(delRes.status).toBe(200);
+      expect(h.acp.spawned[0].disconnectedReasons).toContain("archived");
+      expect(h.apiCalls.some((c) => c.method === "closeForumTopic")).toBe(true);
+
+      const postDeleteState = await h.apiFetch(`/api/sessions/${session.id}/state`);
+      expect(postDeleteState.status).toBe(404);
+    } finally {
+      await h.dispose();
+    }
+  });
+});

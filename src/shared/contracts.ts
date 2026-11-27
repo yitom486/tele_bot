@@ -33,17 +33,18 @@ export interface ContextUsageDto {
 export interface QuotaWindowDto {
   label: string;
   percentLeft: number;
-  resetsAt?: string;
+  resetsAt?: string | number;
 }
 
 export interface QuotaExtraWindowDto {
   group?: string;
   label: string;
   percentLeft: number;
-  resetsAt?: string;
+  resetsAt?: string | number;
 }
 
 export interface QuotaInfoDto {
+  runtimeId?: string;
   status?: string;
   message?: string;
   updatedAt: number;
@@ -64,7 +65,7 @@ export interface AcpConfigOptionDto {
   name: string;
   category?: string;
   type: string;
-  currentValue?: string | boolean;
+  currentValue?: string | number | boolean;
   options?: ConfigOptionValueDto[];
 }
 

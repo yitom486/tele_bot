@@ -1,9 +1,8 @@
 import type { Api, RawApi } from "grammy";
-import type { NormalizedAgentEvent } from "../acp/event-normalizer";
-import type { SessionRuntimeView } from "../acp/session-manager";
 import type { AppConfig } from "../config/schema";
+import type { NormalizedAgentEvent, SessionRuntimeSnapshot, TurnRecord } from "../domain/models";
+import type { SessionRepositoryPort } from "../ports/outbound";
 import type { LiveStreamDeltaDto } from "../shared/contracts";
-import type { BotRepository, TurnRecord } from "../storage/repository";
 import {
   sendDocumentBufferSafe,
   sendPhotoBufferSafe,
@@ -72,13 +71,13 @@ export type StreamLiveDeltaPayload = LiveStreamDeltaDto;
 export interface StreamTurnDependencies {
   api: Api<RawApi>;
   config: AppConfig;
-  view: SessionRuntimeView;
+  view: SessionRuntimeSnapshot;
   chatId: number;
   threadId: number;
   replyToMessageId?: number;
   registry: ActiveTurnRegistry;
   onCancelRequested: () => Promise<void>;
-  repo?: BotRepository;
+  repo?: SessionRepositoryPort;
   userPrompt?: string;
   mermaidRenderer?: MermaidRenderer | null;
   onLiveDelta?: (payload: StreamLiveDeltaPayload) => void;

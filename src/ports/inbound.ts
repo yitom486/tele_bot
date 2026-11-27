@@ -1,0 +1,123 @@
+import type {
+  ApprovalMode,
+  ChannelAlert,
+  CodeModeSetting,
+  PromptImageInput,
+  SessionRecord,
+  SessionRuntimeSnapshot,
+  TurnRecord,
+} from "../domain/models";
+import type {
+  BootstrapResponseDto,
+  QuotaInfoDto,
+  RuntimeEntryDto,
+  SessionSummaryDto,
+  WorkspaceDirEntryDto,
+  WorkspaceFileContentDto,
+  WorkspaceGitDiffDto,
+} from "../shared/contracts";
+
+export interface CreateIsolatedSessionParams {
+  chatId: number;
+  userId?: number;
+  currentThreadId: number;
+  isPrivateChat: boolean;
+  runtimeId: string;
+  workspacePath: string;
+  notifyTelegram?: boolean;
+}
+
+export type CreateIsolatedSessionResult =
+  | {
+      ok: true;
+      record: SessionRecord;
+      targetThreadId: number;
+      topicCreated: boolean;
+      topicError?: string;
+      openError?: { code: string; message: string };
+    }
+  | { ok: false; error: string };
+
+export interface UpdateSessionConfigPatch {
+  configId?: string;
+  value?: string | number | boolean;
+  approvalMode?: ApprovalMode;
+  showThinking?: boolean;
+  showTools?: boolean;
+  codeMode?: CodeModeSetting;
+}
+
+export interface ExecuteTurnParams {
+  chatId: number;
+  inboundThreadId: number;
+  sessionId: string;
+  promptText: string;
+  images?: PromptImageInput[];
+  replyToMessageId?: number;
+}
+
+export interface ExternalNotificationInput {
+  sessionId?: string;
+  chatId?: number;
+  threadId?: number;
+  title?: string;
+  message: string;
+}
+
+export interface SessionUseCases {
+  listRuntimeCatalog(): RuntimeEntryDto[];
+  listEnrichedSessions(userId: number, limit?: number): SessionSummaryDto[];
+  getBootstrapData(user: {
+    id: number;
+    first_name?: string;
+    username?: string;
+  }): BootstrapResponseDto;
+  getActiveSessionRecord(sessionId: string): SessionRecord | null;
+  getLatestChatId(): number | null;
+  setActiveSession(userId: number | undefined, sessionId: string): void;
+  createIsolatedSession(params: CreateIsolatedSessionParams): Promise<CreateIsolatedSessionResult>;
+  getSessionState(
+    sessionId: string,
+    opts?: { connect?: boolean },
+  ): Promise<SessionRuntimeSnapshot | null>;
+  renameSession(sessionId: string, customTitle: string | null): Promise<SessionRuntimeSnapshot | null>;
+  updateConfig(
+    sessionId: string,
+    patch: UpdateSessionConfigPatch,
+  ): Promise<{ ok: true; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }>;
+  refreshQuota(sessionId: string): Promise<{
+    quota: QuotaInfoDto | null;
+    view: SessionRuntimeSnapshot | null;
+  }>;
+  reconnectSession(sessionId: string): Promise<{
+    ok: boolean;
+    view: SessionRuntimeSnapshot | null;
+  }>;
+  archiveSession(sessionId: string): Promise<SessionRecord | null>;
+}
+
+export interface TurnUseCases {
+  executeTurn(params: ExecuteTurnParams): Promise<void>;
+  cancelTurn(sessionId: string): Promise<void>;
+  listTurns(sessionId: string, limit?: number, offset?: number): TurnRecord[];
+  getTurnDetail(turnId: string): {
+    turn: TurnRecord;
+    session: SessionRuntimeSnapshot | null;
+  } | null;
+}
+
+export interface WorkspaceUseCases {
+  listSessionFiles(
+    sessionId: string,
+    relPath: string,
+  ): Promise<{ relPath: string; entries: WorkspaceDirEntryDto[] }>;
+  readSessionFile(sessionId: string, relPath: string): Promise<WorkspaceFileContentDto>;
+  getSessionGitDiff(sessionId: string): Promise<WorkspaceGitDiffDto>;
+}
+
+export interface NotificationUseCases {
+  emitSessionAlert(alert: ChannelAlert): Promise<void>;
+  sendExternalNotification(
+    input: ExternalNotificationInput,
+  ): Promise<{ ok: true } | { ok: false; status: 400 | 503; error: string }>;
+}

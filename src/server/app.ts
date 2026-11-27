@@ -1,15 +1,17 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
-import type { Api, RawApi } from "grammy";
 import { Hono } from "hono";
-import type { AppEvent, AppEventBus } from "../application/event-bus";
-import type { SessionService } from "../application/session-service";
-import type { TurnService } from "../application/turn-service";
 import type { AppConfig } from "../config/schema";
-import type { NotificationBus } from "../notifications/event-bus";
+import { SessionNotFoundError } from "../domain/models";
+import type {
+  NotificationUseCases,
+  SessionUseCases,
+  TurnUseCases,
+  WorkspaceUseCases,
+} from "../ports/inbound";
+import type { AppEvent, EventBusPort } from "../ports/outbound";
 import type { LiveStreamDeltaDto, WebAppRealtimeEvent } from "../shared/contracts";
-import type { BotRepository } from "../storage/repository";
 import { authorizeWebAppRequest } from "../webapp/auth";
 import { type AppHonoEnv, createTelegramAuthMiddleware } from "./middleware/auth";
 import { createBootstrapRoutes } from "./routes/bootstrap";
@@ -26,12 +28,11 @@ interface WsClientData {
 
 export interface AppHttpServerDeps {
   config: AppConfig;
-  repo: BotRepository;
-  sessionService: SessionService;
-  turnService: TurnService;
-  eventBus: AppEventBus;
-  notificationBus?: NotificationBus;
-  botApi?: Api<RawApi>;
+  sessionUseCases: SessionUseCases;
+  turnUseCases: TurnUseCases;
+  workspaceUseCases: WorkspaceUseCases;
+  notificationUseCases?: NotificationUseCases;
+  eventBus: EventBusPort;
   distDir?: string;
 }
 
@@ -62,6 +63,9 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
     if (err instanceof HttpRequestError) {
       return c.json({ ok: false, error: err.message }, err.status);
     }
+    if (err instanceof SessionNotFoundError) {
+      return c.json({ ok: false, error: err.message }, 404);
+    }
     const msg = err instanceof Error ? err.message : String(err);
     const isForbidden = /escapes workspace root/i.test(msg);
     const status = isForbidden ? 403 : 400;
@@ -80,31 +84,29 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
     "/webhook",
     createWebhookRoutes({
       config: deps.config,
-      notificationBus: deps.notificationBus,
-      botApi: deps.botApi,
+      notificationUseCases: deps.notificationUseCases,
     }),
   );
 
   app.use("/api/*", createTelegramAuthMiddleware(deps.config));
-  app.route("/api", createBootstrapRoutes(deps.sessionService));
+  app.route("/api", createBootstrapRoutes(deps.sessionUseCases));
   app.route(
     "/api",
     createSessionRoutes({
       config: deps.config,
-      repo: deps.repo,
-      sessionService: deps.sessionService,
-      turnService: deps.turnService,
+      sessionUseCases: deps.sessionUseCases,
+      turnUseCases: deps.turnUseCases,
     }),
   );
-  app.route("/api", createTurnRoutes(deps.repo, deps.turnService));
-  app.route("/api", createWorkspaceRoutes(deps.repo));
+  app.route("/api", createTurnRoutes(deps.sessionUseCases, deps.turnUseCases));
+  app.route("/api", createWorkspaceRoutes(deps.workspaceUseCases));
   app.route("/", createStaticRoutes(distDir));
 
   return app;
 }
 
 /**
- * Single-process HTTP + WebSocket server backed by Hono and Bun.serve.
+ * Driving HTTP + WebSocket adapter backed by Hono and Bun.serve.
  */
 export class AppHttpServer {
   readonly app: Hono<AppHonoEnv>;

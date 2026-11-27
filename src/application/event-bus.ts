@@ -1,18 +1,11 @@
-import type { StreamLiveDeltaPayload } from "../telegram/stream-session";
+import type { AppEvent, AppEventListener, EventBusPort } from "../ports/outbound";
 
-export type AppEvent =
-  | { type: "session.updated"; sessionId?: string }
-  | { type: "session.quota_updated"; sessionId: string }
-  | { type: "turn.delta"; payload: StreamLiveDeltaPayload }
-  | { type: "turn.finished"; turnId: string; sessionId: string };
-
-export type AppEventListener = (event: AppEvent) => void;
+export type { AppEvent, AppEventListener };
 
 /**
- * Typed in-process pub/sub bus decoupling application services from transport adapters
- * (WebSocket real-time hub, Telegram panels, metrics/logging).
+ * Typed in-process pub/sub bus implementing `EventBusPort` to decouple use-cases from delivery adapters.
  */
-export class AppEventBus {
+export class AppEventBus implements EventBusPort {
   private readonly listeners = new Set<AppEventListener>();
 
   on(listener: AppEventListener): () => void {

@@ -1,11 +1,9 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import type { SessionService } from "../../application/session-service";
-import type { TurnService } from "../../application/turn-service";
 import { type AppConfig, ApprovalModeSchema, CodeModeSchema } from "../../config/schema";
-import type { BotRepository } from "../../storage/repository";
+import type { SessionUseCases, TurnUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
-import { parseJsonBody, requireActiveSessionRecord } from "../validation";
+import { parseJsonBody, requireActiveSession } from "../validation";
 
 const CreateSessionBodySchema = z.object({
   runtimeId: z.string().trim().min(1).optional(),
@@ -33,18 +31,17 @@ const SendPromptBodySchema = z.object({
 
 export interface SessionRoutesDeps {
   config: AppConfig;
-  repo: BotRepository;
-  sessionService: SessionService;
-  turnService?: TurnService;
+  sessionUseCases: SessionUseCases;
+  turnUseCases?: TurnUseCases;
 }
 
 export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
-  const { config, repo, sessionService, turnService } = deps;
+  const { config, sessionUseCases, turnUseCases } = deps;
   const route = new Hono<AppHonoEnv>();
 
   route.get("/sessions", (c) => {
     const user = c.get("user");
-    return c.json({ sessions: sessionService.listEnrichedSessions(user.id) });
+    return c.json({ sessions: sessionUseCases.listEnrichedSessions(user.id) });
   });
 
   route.post("/sessions", async (c) => {
@@ -52,10 +49,9 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     const body = await parseJsonBody(c, CreateSessionBodySchema);
     const runtimeId = body.runtimeId || config.runtimes.defaultRuntime;
     const workspacePath = body.workspacePath || config.workspaces.defaultWorkspace;
-    const latestSession = repo.listSessions({ limit: 1 })[0];
-    const chatId = body.chatId ?? latestSession?.chatId ?? user.id;
+    const chatId = body.chatId ?? sessionUseCases.getLatestChatId() ?? user.id;
 
-    const res = await sessionService.createIsolatedSession({
+    const res = await sessionUseCases.createIsolatedSession({
       chatId,
       userId: user.id,
       currentThreadId: 0,
@@ -71,36 +67,36 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.patch("/sessions/:id", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
     const body = await parseJsonBody(c, PatchSessionBodySchema);
 
-    let view = await sessionService.getSessionState(session.id);
+    let view = await sessionUseCases.getSessionState(session.id);
     if (body.customTitle !== undefined) {
-      view = await sessionService.renameSession(session.id, body.customTitle);
+      view = await sessionUseCases.renameSession(session.id, body.customTitle);
     }
     if (body.setActive) {
-      sessionService.setActiveSession(user.id, session.id);
+      sessionUseCases.setActiveSession(user.id, session.id);
     }
     return c.json({ ok: true, view });
   });
 
   route.delete("/sessions/:id", async (c) => {
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
-    await sessionService.archiveSession(session.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    await sessionUseCases.archiveSession(session.id);
     return c.json({ ok: true });
   });
 
   route.get("/sessions/:id/state", async (c) => {
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
     const connect = c.req.query("connect") === "1";
-    const view = await sessionService.getSessionState(session.id, { connect });
+    const view = await sessionUseCases.getSessionState(session.id, { connect });
     return c.json({ view });
   });
 
   route.post("/sessions/:id/config", async (c) => {
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
     const body = await parseJsonBody(c, UpdateConfigBodySchema);
-    const res = await sessionService.updateConfig(session.id, body);
+    const res = await sessionUseCases.updateConfig(session.id, body);
     if (!res.ok) {
       return c.json({ ok: false, error: res.error }, 400);
     }
@@ -108,34 +104,34 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
   });
 
   route.post("/sessions/:id/quota/refresh", async (c) => {
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
-    const { view } = await sessionService.refreshQuota(session.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const { view } = await sessionUseCases.refreshQuota(session.id);
     return c.json({ ok: true, view });
   });
 
   route.post("/sessions/:id/reconnect", async (c) => {
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
-    const { view } = await sessionService.reconnectSession(session.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    const { view } = await sessionUseCases.reconnectSession(session.id);
     return c.json({ ok: true, view });
   });
 
   route.post("/sessions/:id/stop", async (c) => {
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
-    if (turnService) {
-      await turnService.cancelTurn(session.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
+    if (turnUseCases) {
+      await turnUseCases.cancelTurn(session.id);
     }
     return c.json({ ok: true });
   });
 
   route.post("/sessions/:id/prompt", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSessionRecord(repo, c.req.param("id"));
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"));
     const body = await parseJsonBody(c, SendPromptBodySchema);
-    if (!turnService) {
+    if (!turnUseCases) {
       return c.json({ ok: false, error: "Turn service unavailable" }, 503);
     }
-    sessionService.setActiveSession(user.id, session.id);
-    void turnService.executeTurn({
+    sessionUseCases.setActiveSession(user.id, session.id);
+    void turnUseCases.executeTurn({
       chatId: session.chatId,
       inboundThreadId: session.threadId,
       sessionId: session.id,

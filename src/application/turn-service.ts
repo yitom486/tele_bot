@@ -1,100 +1,76 @@
-import type { Api, RawApi } from "grammy";
-import type { SessionManager } from "../acp/session-manager";
-import type { AppConfig } from "../config/schema";
-import type { BotRepository, TurnRecord } from "../storage/repository";
-import { sendRichMessageSafe } from "../telegram/bot-api-10";
-import type { MermaidRenderer } from "../telegram/mermaid-renderer";
-import { escapeBasicHtml } from "../telegram/rich-renderer";
-import type { PanelManager } from "../telegram/status-card";
-import { ActiveTurnRegistry, TelegramStreamTurn } from "../telegram/stream-session";
-import type { AppEventBus } from "./event-bus";
+import type { SessionRuntimeSnapshot, TurnRecord } from "../domain/models";
+import { clampTurnPagination } from "../domain/rules";
+import type { ExecuteTurnParams, TurnUseCases } from "../ports/inbound";
+import type {
+  AgentRuntimePort,
+  ChannelPresenterPort,
+  EventBusPort,
+  SessionRepositoryPort,
+} from "../ports/outbound";
+
+export type { ExecuteTurnParams };
 
 export interface TurnServiceDeps {
-  botApi: Api<RawApi>;
-  config: AppConfig;
-  repo: BotRepository;
-  sessionManager: SessionManager;
-  panelManager: PanelManager;
-  turnRegistry: ActiveTurnRegistry;
-  mermaidRenderer?: MermaidRenderer | null;
-  eventBus: AppEventBus;
-}
-
-export interface ExecuteTurnParams {
-  chatId: number;
-  inboundThreadId: number;
-  sessionId: string;
-  promptText: string;
-  images?: Array<{ mimeType: string; data: string }>;
-  replyToMessageId?: number;
+  repo: SessionRepositoryPort;
+  runtime: AgentRuntimePort;
+  channel: ChannelPresenterPort;
+  eventBus: EventBusPort;
 }
 
 /**
  * Channel-agnostic turn execution, streaming coordination, cancellation, and persisted turn queries.
  */
-export class TurnService {
+export class TurnService implements TurnUseCases {
   constructor(private readonly deps: TurnServiceDeps) {}
 
   async executeTurn(params: ExecuteTurnParams): Promise<void> {
-    const {
-      botApi,
-      config,
-      repo,
-      sessionManager,
-      panelManager,
-      turnRegistry,
-      mermaidRenderer,
-      eventBus,
-    } = this.deps;
+    const { runtime, channel, eventBus } = this.deps;
 
-    const openRes = await sessionManager.openOrRestoreSession(params.sessionId);
+    const openRes = await runtime.openOrRestoreSession(params.sessionId);
     if (!openRes.ok) {
-      await sendRichMessageSafe(botApi, {
+      await channel.sendNotice({
         chatId: params.chatId,
         threadId: params.inboundThreadId,
-        richMessage: {
-          markdown: `❌ **无法连接会话**：\`${openRes.error.code}\` ${escapeBasicHtml(openRes.error.message)}`,
-        },
+        markdown: `❌ **无法连接会话**：\`${openRes.error.code}\` ${openRes.error.message}`,
         fallbackPlain: `❌ 无法连接会话 (${openRes.error.code}): ${openRes.error.message}`,
-        preferRich: config.telegram.preferRichMessages,
       });
       return;
     }
 
-    sessionManager.ensureInitialAutoTitle(params.sessionId, params.promptText);
-    const view = sessionManager.getRuntimeView(params.sessionId) ?? openRes.value;
+    runtime.ensureInitialAutoTitle(params.sessionId, params.promptText);
+    const view = runtime.getRuntimeView(params.sessionId) ?? openRes.value;
     const deliveryThreadId = view.record.threadId;
 
-    await panelManager.refreshControlPanel(params.sessionId).catch(() => undefined);
+    await channel.refreshControlPanel(params.sessionId).catch(() => undefined);
 
     let emittedFinished = false;
-    const streamer = new TelegramStreamTurn({
-      api: botApi,
-      config,
+    const streamer = channel.createTurnStream({
       view,
       chatId: params.chatId,
       threadId: deliveryThreadId,
-      replyToMessageId: params.inboundThreadId === deliveryThreadId ? params.replyToMessageId : undefined,
-      registry: turnRegistry,
-      onCancelRequested: async () => {
-        await sessionManager.cancelTurn(params.sessionId);
-      },
-      repo,
+      replyToMessageId:
+        params.inboundThreadId === deliveryThreadId ? params.replyToMessageId : undefined,
       userPrompt: params.promptText,
-      mermaidRenderer,
+      onCancelRequested: async () => {
+        await runtime.cancelTurn(params.sessionId);
+      },
       onLiveDelta: (payload) => eventBus.emit({ type: "turn.delta", payload }),
       onTurnFinished: (turn) => {
         emittedFinished = true;
-        eventBus.emit({ type: "turn.finished", turnId: turn?.id ?? "", sessionId: params.sessionId });
+        eventBus.emit({
+          type: "turn.finished",
+          turnId: turn?.id ?? "",
+          sessionId: params.sessionId,
+        });
       },
     });
 
     streamer.start();
-    void panelManager.refreshControlPanel(params.sessionId).catch(() => undefined);
+    void channel.refreshControlPanel(params.sessionId).catch(() => undefined);
     eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
 
     try {
-      const promptRes = await sessionManager.sendPrompt(
+      const promptRes = await runtime.sendPrompt(
         params.sessionId,
         params.promptText,
         params.images?.length ? { images: params.images } : undefined,
@@ -117,30 +93,30 @@ export class TurnService {
       if (!emittedFinished) {
         eventBus.emit({ type: "turn.finished", turnId: "", sessionId: params.sessionId });
       }
-      await panelManager.refreshControlPanel(params.sessionId).catch(() => undefined);
+      await channel.refreshControlPanel(params.sessionId).catch(() => undefined);
       eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
     }
   }
 
   async cancelTurn(sessionId: string): Promise<void> {
-    const active = this.deps.turnRegistry.findBySession(sessionId);
-    if (active) {
-      await active.cancel();
-    } else {
-      await this.deps.sessionManager.cancelTurn(sessionId);
+    const cancelledActive = await this.deps.channel.cancelActiveTurn(sessionId);
+    if (!cancelledActive) {
+      await this.deps.runtime.cancelTurn(sessionId);
     }
   }
 
   listTurns(sessionId: string, limit = 30, offset = 0): TurnRecord[] {
-    const safeLimit = Math.min(100, Math.max(1, Number.isFinite(limit) ? limit : 30));
-    const safeOffset = Math.max(0, Number.isFinite(offset) ? offset : 0);
+    const { limit: safeLimit, offset: safeOffset } = clampTurnPagination(limit, offset);
     return this.deps.repo.listTurnsBySession(sessionId, safeLimit, safeOffset);
   }
 
-  getTurnDetail(turnId: string) {
+  getTurnDetail(turnId: string): {
+    turn: TurnRecord;
+    session: SessionRuntimeSnapshot | null;
+  } | null {
     const turn = this.deps.repo.getTurnById(turnId);
     if (!turn) return null;
-    const session = this.deps.sessionManager.getRuntimeView(turn.sessionId);
+    const session = this.deps.runtime.getRuntimeView(turn.sessionId);
     return { turn, session };
   }
 }
