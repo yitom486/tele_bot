@@ -159,3 +159,28 @@ export interface MediaExportUseCases {
   >;
   getDownloadArtifact(token: string): { data: Buffer; fileName: string; mimeType: string } | null;
 }
+
+export interface TerminalAttachSink {
+  onOutput(data: string): void;
+  onExit(code: number | null, signal?: number): void;
+}
+
+export interface TerminalUseCases {
+  authorizeSessionTerminal(
+    sessionId: string,
+    userId: number,
+  ): { ok: true; cwd: string } | { ok: false; status: 403 | 404 | 503; error: string };
+  attachClient(params: {
+    sessionId: string;
+    userId: number;
+    clientId: string;
+    cols?: number;
+    rows?: number;
+    sink: TerminalAttachSink;
+  }): { cwd: string; cols: number; rows: number; history: string };
+  writeInput(sessionId: string, data: string): void;
+  resize(sessionId: string, cols: number, rows: number): void;
+  restart(sessionId: string, userId: number): { cwd: string; cols: number; rows: number };
+  detachClient(sessionId: string, clientId: string): void;
+  closeSessionTerminal(sessionId: string): void;
+}

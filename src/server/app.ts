@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
@@ -8,11 +9,17 @@ import type {
   MediaExportUseCases,
   NotificationUseCases,
   SessionUseCases,
+  TerminalUseCases,
   TurnUseCases,
   WorkspaceUseCases,
 } from "../ports/inbound";
 import type { AppEvent, EventBusPort } from "../ports/outbound";
-import type { LiveStreamDeltaDto, WebAppRealtimeEvent } from "../shared/contracts";
+import type {
+  LiveStreamDeltaDto,
+  TerminalClientMessage,
+  TerminalServerMessage,
+  WebAppRealtimeEvent,
+} from "../shared/contracts";
 import { authorizeWebAppRequest } from "../webapp/auth";
 import { type AppHonoEnv, createTelegramAuthMiddleware } from "./middleware/auth";
 import { createBootstrapRoutes } from "./routes/bootstrap";
@@ -24,9 +31,16 @@ import { createWebhookRoutes } from "./routes/webhook";
 import { createWorkspaceRoutes } from "./routes/workspace";
 import { HttpRequestError } from "./validation";
 
-interface WsClientData {
-  userId: number;
-}
+type WsClientData =
+  | { kind: "events"; userId: number }
+  | {
+      kind: "terminal";
+      userId: number;
+      sessionId: string;
+      clientId: string;
+      cols: number;
+      rows: number;
+    };
 
 export interface AppHttpServerDeps {
   config: AppConfig;
@@ -35,6 +49,7 @@ export interface AppHttpServerDeps {
   workspaceUseCases: WorkspaceUseCases;
   notificationUseCases?: NotificationUseCases;
   mediaExportUseCases?: MediaExportUseCases;
+  terminalUseCases?: TerminalUseCases;
   eventBus: EventBusPort;
   distDir?: string;
 }
@@ -174,29 +189,149 @@ export class AppHttpServer {
           if (!auth.ok) {
             return Response.json({ ok: false, error: auth.error }, { status: auth.status });
           }
-          const upgraded = server.upgrade(req, { data: { userId: auth.user.id } });
+          const upgraded = server.upgrade(req, {
+            data: { kind: "events", userId: auth.user.id },
+          });
           if (upgraded) return undefined;
           return Response.json({ ok: false, error: "WebSocket upgrade failed" }, { status: 400 });
         }
+
+        if (url.pathname === "/ws/terminal") {
+          const auth = authorizeWebAppRequest(req, this.deps.config);
+          if (!auth.ok) {
+            return Response.json({ ok: false, error: auth.error }, { status: auth.status });
+          }
+          if (!this.deps.terminalUseCases) {
+            return Response.json({ ok: false, error: "Terminal service unavailable" }, { status: 503 });
+          }
+          const sessionId = url.searchParams.get("sessionId")?.trim() ?? "";
+          if (!sessionId) {
+            return Response.json({ ok: false, error: "sessionId query parameter required" }, { status: 400 });
+          }
+          const check = this.deps.terminalUseCases.authorizeSessionTerminal(sessionId, auth.user.id);
+          if (!check.ok) {
+            return Response.json({ ok: false, error: check.error }, { status: check.status });
+          }
+          const cols = Number(url.searchParams.get("cols") ?? 80);
+          const rows = Number(url.searchParams.get("rows") ?? 24);
+          const upgraded = server.upgrade(req, {
+            data: {
+              kind: "terminal",
+              userId: auth.user.id,
+              sessionId,
+              clientId: randomUUID(),
+              cols: Number.isFinite(cols) ? cols : 80,
+              rows: Number.isFinite(rows) ? rows : 24,
+            },
+          });
+          if (upgraded) return undefined;
+          return Response.json({ ok: false, error: "WebSocket upgrade failed" }, { status: 400 });
+        }
+
         return this.app.fetch(req);
       },
       websocket: {
         open: (ws) => {
-          this.wsClients.add(ws);
-          const visibleStreams = [...this.activeStreams.values()]
-            .filter((entry) => entry.ownerUserId === null || entry.ownerUserId === ws.data.userId)
-            .map((entry) => entry.delta);
-          ws.send(
-            JSON.stringify({
-              type: "hello",
-              ok: true,
-              activeStreams: visibleStreams,
-            } satisfies WebAppRealtimeEvent),
-          );
+          if (ws.data.kind === "events") {
+            this.wsClients.add(ws);
+            const visibleStreams = [...this.activeStreams.values()]
+              .filter(
+                (entry) => entry.ownerUserId === null || entry.ownerUserId === ws.data.userId,
+              )
+              .map((entry) => entry.delta);
+            ws.send(
+              JSON.stringify({
+                type: "hello",
+                ok: true,
+                activeStreams: visibleStreams,
+              } satisfies WebAppRealtimeEvent),
+            );
+            return;
+          }
+
+          if (ws.data.kind === "terminal" && this.deps.terminalUseCases) {
+            const { sessionId, userId, clientId, cols, rows } = ws.data;
+            const sendTerm = (msg: TerminalServerMessage) => {
+              try {
+                ws.send(JSON.stringify(msg));
+              } catch {
+                // ignore closed socket
+              }
+            };
+            try {
+              const attached = this.deps.terminalUseCases.attachClient({
+                sessionId,
+                userId,
+                clientId,
+                cols,
+                rows,
+                sink: {
+                  onOutput: (data) => sendTerm({ type: "output", data }),
+                  onExit: (code, signal) => sendTerm({ type: "exit", code, signal }),
+                },
+              });
+              sendTerm({
+                type: "ready",
+                sessionId,
+                cwd: attached.cwd,
+                cols: attached.cols,
+                rows: attached.rows,
+              });
+              if (attached.history) {
+                sendTerm({ type: "output", data: attached.history });
+              }
+            } catch (err) {
+              sendTerm({
+                type: "error",
+                message: err instanceof Error ? err.message : String(err),
+              });
+              ws.close(1011, "Terminal attach failed");
+            }
+          }
         },
-        message: () => undefined,
+        message: (ws, rawMsg) => {
+          if (ws.data.kind !== "terminal" || !this.deps.terminalUseCases) return;
+          try {
+            const parsed = JSON.parse(String(rawMsg)) as TerminalClientMessage;
+            if (parsed.type === "input" && typeof parsed.data === "string") {
+              this.deps.terminalUseCases.writeInput(ws.data.sessionId, parsed.data);
+            } else if (
+              parsed.type === "resize" &&
+              typeof parsed.cols === "number" &&
+              typeof parsed.rows === "number"
+            ) {
+              this.deps.terminalUseCases.resize(ws.data.sessionId, parsed.cols, parsed.rows);
+            } else if (parsed.type === "restart") {
+              const res = this.deps.terminalUseCases.restart(ws.data.sessionId, ws.data.userId);
+              ws.send(
+                JSON.stringify({
+                  type: "ready",
+                  sessionId: ws.data.sessionId,
+                  cwd: res.cwd,
+                  cols: res.cols,
+                  rows: res.rows,
+                } satisfies TerminalServerMessage),
+              );
+            }
+          } catch (err) {
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: "error",
+                  message: err instanceof Error ? err.message : String(err),
+                } satisfies TerminalServerMessage),
+              );
+            } catch {
+              // ignore
+            }
+          }
+        },
         close: (ws) => {
-          this.wsClients.delete(ws);
+          if (ws.data.kind === "events") {
+            this.wsClients.delete(ws);
+          } else if (ws.data.kind === "terminal" && this.deps.terminalUseCases) {
+            this.deps.terminalUseCases.detachClient(ws.data.sessionId, ws.data.clientId);
+          }
         },
       },
     });

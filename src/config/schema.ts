@@ -93,6 +93,7 @@ export const WebAppConfigSchema = z.object({
   port: z.number().int().min(1).max(65535).default(8788),
   publicUrl: z.string().default(""),
   setMenuButton: z.boolean().default(true),
+  enableTerminal: z.boolean().default(true),
   devBypassUserId: z.number().int().positive().optional(),
 });
 

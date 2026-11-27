@@ -1,8 +1,10 @@
-import { ChevronRight, FileText, Folder, GitBranch } from "lucide-react";
+import { lazy, Suspense, useState } from "react";
+import { ChevronRight, FileText, Folder, GitBranch, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useWorkspaceFile,
@@ -11,7 +13,10 @@ import {
 } from "@/hooks/use-queries";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
+const WorkspaceTerminal = lazy(() => import("@/components/WorkspaceTerminal"));
+
 export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
+  const [subTab, setSubTab] = useState("files");
   const currentDir = useWorkbenchStore((s) => s.currentDir);
   const setCurrentDir = useWorkbenchStore((s) => s.setCurrentDir);
   const openFilePath = useWorkbenchStore((s) => s.openFilePath);
@@ -24,7 +29,7 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
   if (!sessionId) {
     return (
       <Card className="p-8 text-center text-sm text-muted-foreground">
-        请先选择一个会话以只读浏览对应工作区源码与 Git 改动。
+        请先选择一个会话以浏览对应工作区源码、Git 改动与会话终端。
       </Card>
     );
   }
@@ -32,13 +37,16 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
   const breadcrumbs = currentDir ? currentDir.split("/").filter(Boolean) : [];
 
   return (
-    <Tabs defaultValue="files" className="flex flex-col h-full">
+    <Tabs value={subTab} onValueChange={setSubTab} className="flex flex-col h-full">
       <TabsList className="w-fit">
         <TabsTrigger value="files" className="gap-1">
           <Folder className="h-3.5 w-3.5" /> 工作区文件
         </TabsTrigger>
         <TabsTrigger value="git" className="gap-1">
           <GitBranch className="h-3.5 w-3.5" /> Git 状态 / Diff
+        </TabsTrigger>
+        <TabsTrigger value="terminal" className="gap-1">
+          <Terminal className="h-3.5 w-3.5" /> 终端
         </TabsTrigger>
       </TabsList>
 
@@ -197,6 +205,23 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
           </CardContent>
         </Card>
       </TabsContent>
+
+      <TabsContent value="terminal" className="flex-1 min-h-0">
+        {subTab === "terminal" && (
+          <Suspense
+            fallback={
+              <Card className="h-full p-4 space-y-2">
+                <Skeleton className="h-6 w-40" />
+                <Skeleton className="h-full w-full" />
+              </Card>
+            }
+          >
+            <WorkspaceTerminal sessionId={sessionId} />
+          </Suspense>
+        )}
+      </TabsContent>
     </Tabs>
   );
 }
+
+export default WorkspaceExplorer;

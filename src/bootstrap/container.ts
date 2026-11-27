@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import { Bot } from "grammy";
 import { SessionManager, type AcpClientFactory } from "../acp/session-manager";
 import { AcpRuntimeAdapter } from "../adapters/acp-runtime.adapter";
+import { BunTerminalAdapter } from "../adapters/bun-terminal.adapter";
 import { ChromeMermaidAdapter } from "../adapters/chrome-mermaid.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
@@ -11,6 +12,7 @@ import { AppEventBus } from "../application/event-bus";
 import { MediaExportService } from "../application/media-export-service";
 import { NotificationService } from "../application/notification-service";
 import { SessionService } from "../application/session-service";
+import { TerminalService } from "../application/terminal-service";
 import { TurnService } from "../application/turn-service";
 import { WorkspaceService } from "../application/workspace-service";
 import type { AppConfig } from "../config/schema";
@@ -106,6 +108,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
 
   const runtimeAdapter = new AcpRuntimeAdapter(config, sessionManager);
   const workspaceAdapter = new LocalWorkspaceFsAdapter(config);
+  const terminalAdapter = new BunTerminalAdapter();
   const telegramChannel = new TelegramChannelAdapter({
     botApi: bot.api,
     config,
@@ -135,6 +138,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     runtime: runtimeAdapter,
     workspace: workspaceAdapter,
     channel: telegramChannel,
+    terminal: terminalAdapter,
     eventBus,
   });
 
@@ -155,6 +159,12 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     repo,
     mermaid: mermaidAdapter,
     channel: telegramChannel,
+  });
+
+  const terminalService = new TerminalService({
+    config,
+    repo,
+    terminal: terminalAdapter,
   });
 
   const notificationBus = new NotificationBus(bot.api, config, repository);
@@ -179,6 +189,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     workspaceUseCases: workspaceService,
     notificationUseCases: notificationService,
     mediaExportUseCases: mediaExportService,
+    terminalUseCases: terminalService,
     eventBus,
     distDir: options.distDir,
   });
@@ -195,6 +206,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   const dispose = async (): Promise<void> => {
     notificationBus.stopWebhook();
     httpServer.stop();
+    terminalAdapter.disposeAll();
     eventBus.clear();
     await mermaidRenderer?.dispose().catch(() => undefined);
     await sessionManager.disposeAll();

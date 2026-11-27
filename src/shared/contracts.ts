@@ -235,3 +235,14 @@ export interface MermaidExportResponseDto {
   size: number;
   sentToChat: boolean;
 }
+
+export type TerminalClientMessage =
+  | { type: "input"; data: string }
+  | { type: "resize"; cols: number; rows: number }
+  | { type: "restart" };
+
+export type TerminalServerMessage =
+  | { type: "ready"; sessionId: string; cwd: string; cols: number; rows: number }
+  | { type: "output"; data: string }
+  | { type: "exit"; code: number | null; signal?: number }
+  | { type: "error"; message: string };

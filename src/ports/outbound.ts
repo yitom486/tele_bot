@@ -167,6 +167,28 @@ export interface MermaidRenderPort {
   renderToPng(source: string): Promise<{ ok: true; png: Buffer } | { ok: false; error: string }>;
 }
 
+export interface TerminalClientSink {
+  onOutput(data: string): void;
+  onExit(code: number | null, signal?: number): void;
+}
+
+export interface TerminalPort {
+  attach(params: {
+    sessionId: string;
+    clientId: string;
+    cwd: string;
+    cols?: number;
+    rows?: number;
+    sink: TerminalClientSink;
+  }): { cwd: string; cols: number; rows: number; history: string };
+  write(sessionId: string, data: string): void;
+  resize(sessionId: string, cols: number, rows: number): void;
+  restart(sessionId: string, cwd: string): { cwd: string; cols: number; rows: number };
+  detach(sessionId: string, clientId: string): void;
+  disposeSession(sessionId: string): void;
+  disposeAll(): void;
+}
+
 export interface WorkspaceFsPort {
   validateWorkspacePath(inputPath: string): WorkspaceValidationResult;
   listDir(

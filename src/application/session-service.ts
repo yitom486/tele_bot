@@ -12,6 +12,7 @@ import type {
   ChannelPresenterPort,
   EventBusPort,
   SessionRepositoryPort,
+  TerminalPort,
   WorkspaceFsPort,
 } from "../ports/outbound";
 import type {
@@ -30,6 +31,7 @@ export interface SessionServiceDeps {
   runtime: AgentRuntimePort;
   workspace: WorkspaceFsPort;
   channel?: ChannelPresenterPort;
+  terminal?: TerminalPort;
   eventBus: EventBusPort;
 }
 
@@ -353,6 +355,7 @@ export class SessionService implements SessionUseCases {
 
   async archiveSession(sessionId: string): Promise<SessionRecord | null> {
     const session = this.deps.repo.getSessionById(sessionId);
+    this.deps.terminal?.disposeSession(sessionId);
     await this.deps.runtime.archiveSession(sessionId);
     if (this.deps.channel && session && session.threadId > 0) {
       await this.deps.channel.closeTopic(session.chatId, session.threadId).catch(() => undefined);
