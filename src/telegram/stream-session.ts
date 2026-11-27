@@ -1,0 +1,362 @@
+import type { Api, RawApi } from "grammy";
+import type { NormalizedAgentEvent } from "../acp/event-normalizer";
+import type { SessionRuntimeView } from "../acp/session-manager";
+import type { AppConfig } from "../config/schema";
+import {
+  sendDocumentBufferSafe,
+  sendPhotoBufferSafe,
+  sendRichDraftSafe,
+  sendRichMessageSafe,
+} from "./bot-api-10";
+import {
+  buildDraftRichMessage,
+  buildFinalRichMessages,
+  type PlanTraceItem,
+  type RichTurnSnapshot,
+  type ToolTraceItem,
+} from "./rich-renderer";
+
+let nextDraftCounter = Math.floor(Date.now() % 1_000_000) + 1;
+export function allocateDraftId(): number {
+  nextDraftCounter = (nextDraftCounter % 2_000_000_000) + 1;
+  return nextDraftCounter;
+}
+
+export interface ActiveTurnEntry {
+  sessionId: string;
+  chatId: number;
+  threadId: number;
+  draftId: number;
+  cancel: () => Promise<void>;
+}
+
+/** Tracks live turns so Telegram `stopped_message_generation` or `/stop` cancels the exact turn. */
+export class ActiveTurnRegistry {
+  private readonly bySessionId = new Map<string, ActiveTurnEntry>();
+  private readonly byDraftKey = new Map<string, ActiveTurnEntry>();
+
+  private draftKey(chatId: number, draftId: number): string {
+    return `${chatId}:${draftId}`;
+  }
+
+  register(entry: ActiveTurnEntry): void {
+    this.bySessionId.set(entry.sessionId, entry);
+    this.byDraftKey.set(this.draftKey(entry.chatId, entry.draftId), entry);
+  }
+
+  unregister(entry: ActiveTurnEntry): void {
+    if (this.bySessionId.get(entry.sessionId) === entry) {
+      this.bySessionId.delete(entry.sessionId);
+    }
+    const dk = this.draftKey(entry.chatId, entry.draftId);
+    if (this.byDraftKey.get(dk) === entry) {
+      this.byDraftKey.delete(dk);
+    }
+  }
+
+  findBySession(sessionId: string): ActiveTurnEntry | undefined {
+    return this.bySessionId.get(sessionId);
+  }
+
+  findByDraft(chatId: number, draftId: number): ActiveTurnEntry | undefined {
+    return this.byDraftKey.get(this.draftKey(chatId, draftId));
+  }
+}
+
+export interface StreamTurnDependencies {
+  api: Api<RawApi>;
+  config: AppConfig;
+  view: SessionRuntimeView;
+  chatId: number;
+  threadId: number;
+  replyToMessageId?: number;
+  registry: ActiveTurnRegistry;
+  onCancelRequested: () => Promise<void>;
+}
+
+/**
+ * Manages a single streaming turn:
+ * - Throttled `sendRichMessageDraft` updates (`streamThrottleMs`)
+ * - Periodic Heartbeat Timer (`draftHeartbeatMs`, default 15s) keeping the 30s ephemeral draft alive
+ *   during silent thinking / long tool execution + `sendChatAction('typing')`
+ * - Native `can_stop` cancellation via `ActiveTurnRegistry`
+ * - Final `sendRichMessageSafe` + oversized attachments + generated images
+ */
+export class TelegramStreamTurn {
+  readonly draftId = allocateDraftId();
+  private readonly startedAt = Date.now();
+  private thoughtText = "";
+  private answerMarkdown = "";
+  private readonly tools: ToolTraceItem[] = [];
+  private readonly toolIndex = new Map<string, number>();
+  private plan: PlanTraceItem[] = [];
+  private readonly imageOutputs: Array<{ mimeType: string; data: string }> = [];
+  private phase: RichTurnSnapshot["phase"] = "thinking";
+  private cancelledByUser = false;
+  private finished = false;
+  private dirty = false;
+  private throttleTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private pushingDraft: Promise<void> = Promise.resolve();
+  private draftUnsupported = false;
+  private readonly registryEntry: ActiveTurnEntry;
+
+  constructor(private readonly deps: StreamTurnDependencies) {
+    this.registryEntry = {
+      sessionId: deps.view.record.id,
+      chatId: deps.chatId,
+      threadId: deps.threadId,
+      draftId: this.draftId,
+      cancel: async () => {
+        this.cancelledByUser = true;
+        await this.deps.onCancelRequested();
+      },
+    };
+  }
+
+  start(): void {
+    this.deps.registry.register(this.registryEntry);
+    this.dirty = true;
+    // Push initial thinking indicator immediately
+    this.flushDraftNow();
+
+    // Heartbeat keepalive during long thinking / silent tool runs
+    this.heartbeatTimer = setInterval(() => {
+      if (this.finished) return;
+      void this.deps.api
+        .sendChatAction(this.deps.chatId, "typing", {
+          ...(this.deps.threadId > 0 ? { message_thread_id: this.deps.threadId } : {}),
+        })
+        .catch(() => undefined);
+      this.flushDraftNow();
+    }, this.deps.config.telegram.draftHeartbeatMs);
+  }
+
+  markCancelledByUser(): void {
+    this.cancelledByUser = true;
+  }
+
+  onAutoApproved(info: { id?: string; title?: string; kind?: string; optionId: string }): void {
+    if (this.finished) return;
+    const id = info.id || `auto-${this.tools.length + 1}`;
+    const existingIdx = this.toolIndex.get(id);
+    if (existingIdx !== undefined) {
+      this.tools[existingIdx].approvalNote = "⚡ 自动放行";
+    } else {
+      this.toolIndex.set(id, this.tools.length);
+      this.tools.push({
+        id,
+        title: info.title ?? "Tool",
+        kind: info.kind,
+        status: "in_progress",
+        approvalNote: "⚡ 自动放行",
+      });
+    }
+    this.phase = "tooling";
+    this.scheduleDraftFlush();
+  }
+
+  onEvent(event: NormalizedAgentEvent): void {
+    if (this.finished) return;
+
+    switch (event.type) {
+      case "thought_delta":
+        this.thoughtText += event.text;
+        if (!this.answerMarkdown) this.phase = "thinking";
+        this.scheduleDraftFlush();
+        break;
+
+      case "message_delta":
+        this.answerMarkdown += event.text;
+        this.phase = "answering";
+        this.scheduleDraftFlush();
+        break;
+
+      case "image_output":
+        this.imageOutputs.push({ mimeType: event.mimeType, data: event.data });
+        break;
+
+      case "tool_call": {
+        const idx = this.toolIndex.get(event.toolCallId);
+        if (idx === undefined) {
+          this.toolIndex.set(event.toolCallId, this.tools.length);
+          this.tools.push({
+            id: event.toolCallId,
+            title: event.title,
+            kind: event.kind,
+            status: event.status,
+          });
+        } else {
+          this.tools[idx].title = event.title || this.tools[idx].title;
+          this.tools[idx].kind = event.kind ?? this.tools[idx].kind;
+          this.tools[idx].status = event.status;
+        }
+        if (!this.answerMarkdown) this.phase = "tooling";
+        this.scheduleDraftFlush();
+        break;
+      }
+
+      case "tool_call_update": {
+        const idx = this.toolIndex.get(event.toolCallId);
+        if (idx === undefined) {
+          this.toolIndex.set(event.toolCallId, this.tools.length);
+          this.tools.push({
+            id: event.toolCallId,
+            title: event.title ?? "Tool",
+            kind: event.kind,
+            status: event.status ?? "in_progress",
+            detail: event.detail,
+          });
+        } else {
+          if (event.title) this.tools[idx].title = event.title;
+          if (event.kind) this.tools[idx].kind = event.kind;
+          if (event.status) this.tools[idx].status = event.status;
+          if (event.detail) this.tools[idx].detail = event.detail;
+        }
+        this.scheduleDraftFlush();
+        break;
+      }
+
+      case "plan_update":
+        this.plan = event.entries;
+        this.scheduleDraftFlush();
+        break;
+
+      case "notice":
+        this.thoughtText += `\n[Notice] ${event.text}\n`;
+        this.scheduleDraftFlush();
+        break;
+    }
+  }
+
+  private scheduleDraftFlush(): void {
+    this.dirty = true;
+    if (this.throttleTimer || this.finished || this.draftUnsupported) return;
+    this.throttleTimer = setTimeout(() => {
+      this.throttleTimer = null;
+      if (this.dirty && !this.finished) {
+        this.flushDraftNow();
+      }
+    }, this.deps.config.telegram.streamThrottleMs);
+  }
+
+  private flushDraftNow(): void {
+    if (this.finished || this.draftUnsupported) return;
+    this.dirty = false;
+    const snapshot = this.buildSnapshot(this.phase);
+    const { richMessage, plainFallback } = buildDraftRichMessage(snapshot);
+
+    this.pushingDraft = this.pushingDraft
+      .then(async () => {
+        if (this.finished || this.draftUnsupported) return;
+        const res = await sendRichDraftSafe(this.deps.api, {
+          chatId: this.deps.chatId,
+          threadId: this.deps.threadId,
+          draftId: this.draftId,
+          richMessage,
+          fallbackText: plainFallback,
+          canStop: true,
+          keepOnStop: true,
+          preferRich: this.deps.config.telegram.preferRichMessages,
+        });
+        if (!res.ok && res.mode === "unsupported") {
+          this.draftUnsupported = true;
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  private buildSnapshot(
+    phase: RichTurnSnapshot["phase"],
+    errorMessage?: string,
+  ): RichTurnSnapshot {
+    const sessionName = this.deps.view.record.customTitle || this.deps.view.record.agentTitle || undefined;
+    return {
+      runtimeId: this.deps.view.record.runtimeId,
+      runtimeName: this.deps.view.runtimeName,
+      sessionName,
+      modelLabel: this.deps.view.meta.modelLabel,
+      thinkingLabel: this.deps.view.meta.thinkingLabel,
+      modeLabel: this.deps.view.meta.modeLabel,
+      approvalMode: this.deps.view.record.approvalMode,
+      contextUsage: this.deps.view.contextUsage,
+      phase,
+      elapsedSec: Math.max(0, Math.round((Date.now() - this.startedAt) / 1000)),
+      thoughtText: this.thoughtText,
+      answerMarkdown: this.answerMarkdown,
+      tools: this.tools,
+      plan: this.plan,
+      showThinking: this.deps.view.record.showThinking,
+      showTools: this.deps.view.record.showTools,
+      errorMessage,
+    };
+  }
+
+  async finish(outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean }): Promise<void> {
+    if (this.finished) return;
+    this.finished = true;
+
+    if (this.throttleTimer) {
+      clearTimeout(this.throttleTimer);
+      this.throttleTimer = null;
+    }
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    this.deps.registry.unregister(this.registryEntry);
+
+    await this.pushingDraft;
+
+    const finalPhase: RichTurnSnapshot["phase"] = outcome.ok
+      ? this.cancelledByUser
+        ? "stopped"
+        : "done"
+      : outcome.isCancelled || this.cancelledByUser
+        ? "stopped"
+        : "error";
+
+    const snapshot = this.buildSnapshot(finalPhase, outcome.ok ? undefined : outcome.error);
+    const built = buildFinalRichMessages(snapshot);
+
+    const isLongTask = snapshot.elapsedSec >= this.deps.config.telegram.longTaskNotifyAfterSec;
+    const disableNotification = this.deps.config.telegram.quietShortReplies && !isLongTask;
+
+    for (let i = 0; i < built.messages.length; i++) {
+      await sendRichMessageSafe(this.deps.api, {
+        chatId: this.deps.chatId,
+        threadId: this.deps.threadId,
+        richMessage: built.messages[i],
+        fallbackHtml: built.fallbackHtmls[i],
+        fallbackPlain: built.fallbackPlains[i],
+        preferRich: this.deps.config.telegram.preferRichMessages,
+        disableNotification,
+        replyParameters:
+          i === 0 && this.deps.replyToMessageId
+            ? { message_id: this.deps.replyToMessageId }
+            : undefined,
+      });
+    }
+
+    for (const att of built.attachments) {
+      await sendDocumentBufferSafe(this.deps.api, {
+        chatId: this.deps.chatId,
+        threadId: this.deps.threadId,
+        filename: att.filename,
+        content: att.content,
+        caption: att.caption,
+      });
+    }
+
+    for (let i = 0; i < this.imageOutputs.length; i++) {
+      const img = this.imageOutputs[i];
+      const ext = img.mimeType.split("/")[1] || "png";
+      await sendPhotoBufferSafe(this.deps.api, {
+        chatId: this.deps.chatId,
+        threadId: this.deps.threadId,
+        filename: `agent-image-${i + 1}.${ext}`,
+        content: Buffer.from(img.data, "base64"),
+      });
+    }
+  }
+}

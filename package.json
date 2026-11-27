@@ -1,0 +1,25 @@
+{
+  "name": "tele-bot",
+  "version": "0.1.0",
+  "description": "Multi-runtime ACP Agent Telegram Bot using @yitom/acp-client and Telegram Bot API 10.5",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "smoke:runtimes": "bun src/scripts/smoke-runtimes.ts"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.9.1",
+    "@yitom/acp-client": "^0.1.15",
+    "grammy": "^1.48.0",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.8.2"
+  }
+}

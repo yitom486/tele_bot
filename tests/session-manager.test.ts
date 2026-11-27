@@ -1,0 +1,256 @@
+import { describe, expect, test } from "bun:test";
+import type { AcpClientOptions, AcpSessionHandle } from "@yitom/acp-client";
+import { SessionManager, type AcpClientLike } from "../src/acp/session-manager";
+import { AppConfigSchema } from "../src/config/schema";
+import { openBotDatabase } from "../src/storage/db";
+import { BotRepository } from "../src/storage/repository";
+
+describe("SessionManager isolation & approval routing", () => {
+  test("creates separate AcpClient instances per session and routes auto_all / auto_readonly / ask", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+    });
+
+    const spawnedOptions: AcpClientOptions[] = [];
+    const disconnectedReasons: string[] = [];
+    let promptAskCalls = 0;
+
+    const manager = new SessionManager(
+      config,
+      repo,
+      {
+        onPermissionPrompt: async (req) => {
+          promptAskCalls += 1;
+          return { outcome: "selected", optionId: "allow_once" };
+        },
+      },
+      (opts) => {
+        spawnedOptions.push(opts);
+        let connected = false;
+        const fakeHandle = {
+          sessionId: `acp-${spawnedOptions.length}`,
+          restoreMethod: "new",
+          configOptions: [
+            {
+              configId: "model",
+              name: "Model",
+              category: "model",
+              type: "select",
+              currentValue: "m1",
+              options: [{ value: "m1", name: "Model 1" }],
+            },
+          ],
+          async prompt() {
+            // Simulate tool permission request inside prompt
+            const res = await opts.callbacks?.onPermissionRequest?.({
+              sessionId: "acp-1",
+              toolCall: { id: "tc-1", title: "Run shell", kind: "execute" },
+              params: {
+                options: [
+                  { optionId: "allow_once", kind: "allow_once", name: "Allow" },
+                  { optionId: "reject_once", kind: "reject_once", name: "Deny" },
+                ],
+              },
+              signal: new AbortController().signal,
+            });
+            return { ok: true, value: res };
+          },
+          async cancel() {
+            return { ok: true, value: undefined };
+          },
+          async setConfigOption() {
+            return { ok: true, value: {} };
+          },
+          async getQuota() {
+            return null;
+          },
+          availableCommands: [],
+        } as unknown as AcpSessionHandle;
+
+        const fakeClient: AcpClientLike = {
+          get isConnected() {
+            return connected;
+          },
+          get currentStatus() {
+            return connected ? "connected" : "disconnected";
+          },
+          initializeResponse: { protocolVersion: 1, agentCapabilities: {} } as any,
+          resourceReport: null,
+          async connect() {
+            connected = true;
+            return {
+              ok: true,
+              value: {
+                status: "connected",
+                init: { protocolVersion: 1, agentCapabilities: {} } as any,
+              },
+            };
+          },
+          async createSession() {
+            return { ok: true, value: fakeHandle };
+          },
+          async getQuota() {
+            return null;
+          },
+          getAvailableCommands() {
+            return [];
+          },
+          async disconnect(reason) {
+            connected = false;
+            disconnectedReasons.push(reason ?? "none");
+          },
+        };
+        return fakeClient;
+      },
+    );
+
+    const s1 = repo.createSessionRecord({
+      chatId: 1,
+      threadId: 10,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: "/tmp/ws1",
+      title: "S1",
+      approvalMode: "auto_all",
+    });
+    const s2 = repo.createSessionRecord({
+      chatId: 1,
+      threadId: 20,
+      runtimeId: "opencode",
+      workspaceRoot: "/tmp/ws2",
+      title: "S2",
+      approvalMode: "ask",
+    });
+
+    let autoApprovedCount = 0;
+    const r1 = await manager.sendPrompt(s1.id, "hi", undefined, {
+      onEvent: () => undefined,
+      onAutoApproved: () => {
+        autoApprovedCount += 1;
+      },
+    });
+    expect(r1.ok).toBe(true);
+    expect(autoApprovedCount).toBe(1);
+    expect(promptAskCalls).toBe(0);
+
+    const r2 = await manager.sendPrompt(s2.id, "hi", undefined, {
+      onEvent: () => undefined,
+    });
+    expect(r2.ok).toBe(true);
+    expect(promptAskCalls).toBe(1);
+
+    // Strictly isolated clients & workspaces
+    expect(spawnedOptions.length).toBe(2);
+    expect(spawnedOptions[0].workspaceRoot).toBe("/tmp/ws1");
+    expect(spawnedOptions[1].workspaceRoot).toBe("/tmp/ws2");
+
+    await manager.disposeAll();
+    expect(disconnectedReasons).toEqual(["shutdown", "shutdown"]);
+    db.close();
+  });
+
+  test("handles session_info_updated, manual title lock, auto-title, and usage_updated", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+    });
+
+    const changedSessions: string[] = [];
+    const manager = new SessionManager(
+      config,
+      repo,
+      {
+        onConfigOrMetaChanged: (sid) => {
+          changedSessions.push(sid);
+        },
+      },
+      (opts) => {
+        let connected = false;
+        const fakeHandle = {
+          sessionId: "acp-title-1",
+          restoreMethod: "new",
+          configOptions: [],
+          async prompt() {
+            opts.callbacks?.onSessionUpdate?.({
+              sessionId: "acp-title-1",
+              update: { sessionUpdate: "usage_update", used: 12400, size: 1000000 },
+            });
+            opts.callbacks?.onSessionUpdate?.({
+              sessionId: "acp-title-1",
+              update: { sessionUpdate: "session_info_update", title: "Agent 命名标题" },
+            });
+            return { ok: true, value: {} };
+          },
+          async cancel() {
+            return { ok: true, value: undefined };
+          },
+          async setConfigOption() {
+            return { ok: true, value: {} };
+          },
+          async getQuota() {
+            return null;
+          },
+          availableCommands: [],
+        } as unknown as AcpSessionHandle;
+
+        return {
+          get isConnected() {
+            return connected;
+          },
+          get currentStatus() {
+            return connected ? "connected" : "disconnected";
+          },
+          initializeResponse: { protocolVersion: 1, agentCapabilities: {} } as any,
+          resourceReport: null,
+          async connect() {
+            connected = true;
+            return {
+              ok: true,
+              value: { status: "connected", init: { protocolVersion: 1, agentCapabilities: {} } as any },
+            };
+          },
+          async createSession() {
+            return { ok: true, value: fakeHandle };
+          },
+          async getQuota() {
+            return null;
+          },
+          getAvailableCommands() {
+            return [];
+          },
+          async disconnect() {
+            connected = false;
+          },
+        };
+      },
+    );
+
+    const s = repo.createSessionRecord({
+      chatId: 1,
+      threadId: 30,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: "/tmp/ws",
+      title: "[Antigravity · ws]",
+    });
+
+    manager.ensureInitialAutoTitle(s.id, "帮我重构一下\n路由模块");
+    expect(repo.getSessionById(s.id)?.agentTitle).toBe("帮我重构一下 路由模块");
+
+    await manager.sendPrompt(s.id, "test", undefined, { onEvent: () => undefined });
+    let view = manager.getRuntimeView(s.id)!;
+    expect(view.record.agentTitle).toBe("Agent 命名标题");
+    expect(view.contextUsage).toEqual({ used: 12400, size: 1000000 });
+    expect(changedSessions).toContain(s.id);
+
+    // Manual title locks against overwriting visible name
+    manager.setManualTitle(s.id, "手动固定名称");
+    view = manager.getRuntimeView(s.id)!;
+    expect(view.record.customTitle).toBe("手动固定名称");
+    expect(view.record.titleLocked).toBe(true);
+
+    await manager.disposeAll();
+    db.close();
+  });
+});

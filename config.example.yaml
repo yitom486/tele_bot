@@ -1,0 +1,75 @@
+# tele_bot configuration template
+# Copy to config.yaml and customize, or supply secrets via .env
+
+telegram:
+  botToken: "${TELEGRAM_BOT_TOKEN}"
+  # Your Telegram numeric user ID(s) (required for strict access control)
+  allowedUserIds:
+    - 123456789
+  # Enable Bot API 10.5 private chat topics & sidebar
+  enableTopicSidebar: true
+  # Draft streaming throttle in ms
+  streamThrottleMs: 400
+  # Heartbeat keepalive during long thinking/tool execution (keeps 30s draft alive)
+  draftHeartbeatMs: 15000
+  # Use Bot API 10.1+ Rich Messages (auto-falls back to HTML/plain text if unsupported)
+  preferRichMessages: true
+  # Use Bot API 10.4 interactive HTML Widget control panel (auto-falls back to Inline Keyboard)
+  preferWidgetPanel: true
+  # Notify with sound when a turn takes >= N seconds
+  longTaskNotifyAfterSec: 45
+  quietShortReplies: false
+
+workspaces:
+  defaultWorkspace: "/home/tty123/projects/javascript/tele_bot"
+  presets:
+    tele_bot: "/home/tty123/projects/javascript/tele_bot"
+    acp_client: "/home/tty123/projects/javascript/acp-client"
+    agy_acp_map: "/home/tty123/projects/javascript/agy-acp-map"
+  allowCustomPaths: true
+  allowedRoots:
+    - "/home/tty123/projects"
+
+runtimes:
+  # Primary default runtime
+  defaultRuntime: "antigravity-cli"
+  # Built-in runtimes exposed in primary /new selector
+  enabled:
+    - "antigravity-cli"
+    - "opencode"
+    - "codex-acp"
+  # Optional per-runtime overrides (env, args, resources, default model/effort, MCP servers)
+  overrides:
+    antigravity-cli:
+      name: "Antigravity"
+      # Example: pass --process-per-session or custom flags if needed
+      # args: ["acp", "--process-per-session"]
+      defaultConfigOptions: {}
+    opencode:
+      name: "OpenCode"
+      defaultConfigOptions: {}
+    codex-acp:
+      name: "ChatGPT (Codex)"
+      defaultConfigOptions: {}
+
+session:
+  # Default per-session tool approval mode: auto_all | auto_readonly | ask
+  defaultApprovalMode: "auto_all"
+  # Disconnect idle ACP child processes after 30 minutes (session ID stays saved for resume)
+  idleTimeoutMs: 1800000
+  # Health check interval for active ACP connections (ms)
+  healthCheckIntervalMs: 60000
+  dataDir: "./data"
+  perTopicIsolation: true
+  showThinkingDefault: true
+  showToolsDefault: true
+
+notifications:
+  notifyOnDisconnect: true
+  notifyOnError: true
+  notifyOnQuotaWarning: true
+  webhook:
+    enabled: false
+    host: "127.0.0.1"
+    port: 8787
+    secret: "${TELE_BOT_WEBHOOK_SECRET}"

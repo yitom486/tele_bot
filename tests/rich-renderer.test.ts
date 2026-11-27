@@ -1,0 +1,193 @@
+import { describe, expect, test } from "bun:test";
+import type { SessionRuntimeView } from "../src/acp/session-manager";
+import {
+  buildDraftRichMessage,
+  buildFinalRichMessages,
+  buildStatusRichMessage,
+  sanitizeRichMarkdown,
+  type RichTurnSnapshot,
+} from "../src/telegram/rich-renderer";
+import { TELEGRAM_RICH_MAX_CHARS } from "../src/telegram/bot-api-10";
+import { formatTopicTitle } from "../src/telegram/status-card";
+import { buildUnifiedModelAndConfigPanel, ShortTokenRegistry } from "../src/telegram/commands/pickers";
+
+function makeSnapshot(overrides: Partial<RichTurnSnapshot> = {}): RichTurnSnapshot {
+  return {
+    runtimeId: "antigravity-cli",
+    runtimeName: "Antigravity",
+    modelLabel: "Gemini Pro",
+    thinkingLabel: "High",
+    modeLabel: "Code",
+    approvalMode: "auto_all",
+    phase: "done",
+    elapsedSec: 12,
+    thoughtText: "Checking project layout...",
+    answerMarkdown: "# Result\n\n| Key | Val |\n|---|---|\n| Ok | Yes |",
+    tools: [{ id: "t1", title: "read_file", kind: "read", status: "completed", approvalNote: "⚡ 自动放行" }],
+    plan: [{ content: "Inspect codebase", status: "completed" }],
+    showThinking: true,
+    showTools: true,
+    ...overrides,
+  };
+}
+
+describe("Telegram Rich Renderer", () => {
+  test("sanitizes unknown HTML tags outside code fences while keeping code intact", () => {
+    const input = "Use <MyWidget /> here.\n```tsx\nreturn <MyWidget />;\n```\nAnd <details open><summary>S</summary>ok</details>";
+    const out = sanitizeRichMarkdown(input, true);
+    expect(out).toContain("&lt;MyWidget /&gt;");
+    expect(out).toContain("return <MyWidget />;");
+    expect(out).toContain("<details open>");
+  });
+
+  test("builds streaming draft with <tg-thinking> and footer", () => {
+    const draft = buildDraftRichMessage(
+      makeSnapshot({ phase: "thinking", answerMarkdown: "", elapsedSec: 15 }),
+    );
+    expect(draft.richMessage.markdown).toContain("<tg-thinking>");
+    expect(draft.richMessage.markdown).toContain("15s");
+    expect(draft.richMessage.markdown).toContain("<footer>");
+    expect(draft.richMessage.markdown).toContain("thinking: High");
+  });
+
+  test("splits huge outputs cleanly under 32,768 chars and extracts attachments for >60k chars", () => {
+    const huge = "line\n".repeat(15_000); // ~75,000 chars
+    const built = buildFinalRichMessages(makeSnapshot({ answerMarkdown: huge }));
+    expect(built.attachments.length).toBe(1);
+    expect(built.attachments[0].filename).toBe("full-response.md");
+    for (const msg of built.messages) {
+      expect(Buffer.byteLength(msg.markdown ?? "", "utf8")).toBeLessThanOrEqual(TELEGRAM_RICH_MAX_CHARS);
+    }
+  });
+
+  test("splits medium long markdown across multiple messages under limit", () => {
+    const medium = Array.from({ length: 900 }, (_, i) => `Paragraph ${i}: ` + "x".repeat(35)).join("\n\n");
+    const built = buildFinalRichMessages(makeSnapshot({ answerMarkdown: medium }));
+    expect(built.messages.length).toBeGreaterThan(1);
+    for (const msg of built.messages) {
+      expect(Buffer.byteLength(msg.markdown ?? "", "utf8")).toBeLessThanOrEqual(TELEGRAM_RICH_MAX_CHARS);
+    }
+  });
+
+  test("formats Topic titles with session name first and renders unified model/thinking panel", () => {
+    const tokens = new ShortTokenRegistry();
+    const baseView: SessionRuntimeView = {
+      record: {
+        id: "sess-ui-1",
+        chatId: 1,
+        threadId: 100,
+        runtimeId: "antigravity-cli",
+        workspaceRoot: "/home/tty123/projects/go/simhub-MDD",
+        acpSessionId: "acp-1",
+        title: "init",
+        approvalMode: "auto_all",
+        codeMode: "off",
+        showThinking: true,
+        showTools: true,
+        configSnapshotJson: null,
+        capabilitiesJson: null,
+        statusMessageId: 1,
+        widgetMessageId: null,
+        archived: false,
+        customTitle: "调试数据库",
+        agentTitle: "Agent Name",
+        titleLocked: true,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      runtimeName: "Antigravity",
+      connectionStatus: "connected",
+      isTurnRunning: false,
+      capabilities: {
+        runtimeId: "antigravity-cli",
+        protocolVersion: 1,
+        supportsResume: true,
+        supportsLoad: true,
+        supportsImages: true,
+        supportsAudio: false,
+        supportsEmbeddedContext: true,
+        supportsCodeMode: false,
+        supportsConfigOptions: true,
+        supportsModelSwitch: true,
+        supportsThinkingSwitch: true,
+        supportsModeSwitch: true,
+        supportsSlashCommands: true,
+        supportsQuota: true,
+        authMethods: [],
+      },
+      configOptions: [],
+      meta: {
+        modelOption: {
+          configId: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "gemini-4-neon",
+          options: [
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+          ],
+        },
+        thinkingOption: {
+          configId: "thought_level",
+          name: "Thinking Level",
+          category: "thought_level",
+          type: "select",
+          currentValue: "high",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "Extra" },
+          ],
+        },
+        modeOption: {
+          configId: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "default",
+          options: [{ value: "default", name: "Default" }],
+        },
+        otherOptions: [],
+        modelLabel: "Gemini 4 Neon",
+        thinkingLabel: "High",
+        modeLabel: "Default",
+      },
+      availableCommands: [],
+      quota: null,
+      contextUsage: { used: 25000, size: 1000000 },
+      resourceReport: null,
+      lastActivityAt: 0,
+    };
+
+    expect(formatTopicTitle(baseView)).toBe("调试数据库 · Antigravity (simhub-MDD)");
+    const status = buildStatusRichMessage(baseView);
+    expect(status.fallbackPlain).toContain("调试数据库");
+    expect(status.fallbackPlain).toContain("25.0k / 1.0M (3%)");
+
+    const panel = buildUnifiedModelAndConfigPanel(baseView, tokens);
+    expect(panel.markdown).toContain("Gemini 4 Neon");
+    const buttonTexts = panel.keyboard.inline_keyboard.flat().map((b) => b.text);
+    expect(buttonTexts).toContain("💭 Low");
+    expect(buttonTexts).toContain("✅ High");
+    expect(buttonTexts).toContain("💭 Extra");
+
+    // Orchestrator mode without thinkingOption shows clear server-fixed explanation
+    const orchView: SessionRuntimeView = {
+      ...baseView,
+      meta: {
+        ...baseView.meta,
+        modelOption: {
+          ...baseView.meta.modelOption!,
+          currentValue: "gemini-pro-orchestrator-neon",
+        },
+        thinkingOption: undefined,
+        modelLabel: "Orchestrator (Neon)",
+        thinkingLabel: "—",
+      },
+    };
+    const orchPanel = buildUnifiedModelAndConfigPanel(orchView, tokens);
+    expect(orchPanel.markdown).toContain("Orchestrator");
+    expect(orchPanel.markdown).toContain("服务端固定");
+  });
+});

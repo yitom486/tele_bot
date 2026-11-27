@@ -1,0 +1,198 @@
+import { existsSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import {
+  BUILTIN_ACP_RUNTIMES,
+  findBuiltinAcpRuntime,
+  getAcpRuntimeAdapter,
+  type AcpRuntimeInfo,
+  type CodexAuthPreflight,
+} from "@yitom/acp-client";
+import type { AppConfig, RuntimeOverrideConfig } from "../config/schema";
+
+export interface ResolvedRuntimeEntry {
+  info: AcpRuntimeInfo;
+  override?: RuntimeOverrideConfig;
+  enabled: boolean;
+  isDefault: boolean;
+  isBuiltin: boolean;
+}
+
+export interface RuntimeAvailability {
+  runtimeId: string;
+  name: string;
+  command: string;
+  commandFound: boolean;
+  resolvedPath?: string;
+  auth: CodexAuthPreflight;
+  authReady: boolean;
+  authHint?: string;
+}
+
+export function createAntigravityCliRuntimeInfo(): AcpRuntimeInfo {
+  return {
+    id: "antigravity-cli",
+    name: "Antigravity",
+    description: "启动 Google Antigravity CLI 自带的 agy acp 服务",
+    authHint: "复用 Antigravity CLI 登录（agy / agy acp --login）",
+    command: process.platform === "win32" ? "agy.exe" : "agy",
+    args: ["acp"],
+    requiredEnvKeys: [],
+  };
+}
+
+export function resolveRuntimeInfo(runtimeId: string, override?: RuntimeOverrideConfig): AcpRuntimeInfo | null {
+  const builtin =
+    findBuiltinAcpRuntime(runtimeId) ??
+    (runtimeId === "antigravity-cli" ? createAntigravityCliRuntimeInfo() : undefined);
+
+  if (!builtin) {
+    if (!override?.command) return null;
+    return {
+      id: runtimeId,
+      name: override.name ?? runtimeId,
+      description: override.description ?? `Custom ACP runtime (${override.command})`,
+      command: override.command,
+      args: override.args ?? [],
+      requiredEnvKeys: override.requiredEnvKeys ?? [],
+      authHint: override.authHint,
+    };
+  }
+
+  if (!override) return builtin;
+
+  return {
+    ...builtin,
+    name: override.name ?? builtin.name,
+    description: override.description ?? builtin.description,
+    command: override.command ?? builtin.command,
+    args: override.args ?? builtin.args,
+    requiredEnvKeys: override.requiredEnvKeys ?? builtin.requiredEnvKeys,
+    authHint: override.authHint ?? builtin.authHint,
+  };
+}
+
+export function listAllRuntimeEntries(config: AppConfig): ResolvedRuntimeEntry[] {
+  const seen = new Set<string>();
+  const entries: ResolvedRuntimeEntry[] = [];
+
+  const pushEntry = (id: string) => {
+    if (seen.has(id)) return;
+    const override = config.runtimes.overrides[id];
+    const info = resolveRuntimeInfo(id, override);
+    if (!info) return;
+    seen.add(id);
+    const isBuiltin = Boolean(findBuiltinAcpRuntime(id) || id === "antigravity-cli");
+    entries.push({
+      info,
+      override,
+      enabled: config.runtimes.enabled.includes(id),
+      isDefault: config.runtimes.defaultRuntime === id,
+      isBuiltin,
+    });
+  };
+
+  // Enabled runtimes first in configured order
+  for (const id of config.runtimes.enabled) {
+    pushEntry(id);
+  }
+  // Ensure antigravity-cli is always discoverable
+  pushEntry("antigravity-cli");
+  // Remaining built-in runtimes
+  for (const rt of BUILTIN_ACP_RUNTIMES) {
+    pushEntry(rt.id);
+  }
+  // Any custom overridden runtimes
+  for (const id of Object.keys(config.runtimes.overrides)) {
+    pushEntry(id);
+  }
+
+  return entries;
+}
+
+export function findExecutableInPath(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!command) return null;
+  if (command.includes("/") || command.includes("\\")) {
+    return existsSync(command) ? command : null;
+  }
+  const pathStr = env.PATH ?? env.Path ?? "";
+  const dirs = pathStr.split(delimiter).filter(Boolean);
+  const exts =
+    process.platform === "win32"
+      ? (env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter(Boolean)
+      : [""];
+
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = join(dir, command.endsWith(ext) ? command : `${command}${ext}`);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+export function checkRuntimeAvailability(
+  runtimeId: string,
+  config: AppConfig,
+): RuntimeAvailability | null {
+  const override = config.runtimes.overrides[runtimeId];
+  const info = resolveRuntimeInfo(runtimeId, override);
+  if (!info) return null;
+
+  const adapter = getAcpRuntimeAdapter(runtimeId);
+  const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(override?.env ?? {}) };
+
+  let commandFound = false;
+  let resolvedPath: string | undefined;
+
+  if (adapter.resolveSpawnCommand) {
+    try {
+      const resolved = adapter.resolveSpawnCommand();
+      if (resolved) {
+        commandFound = true;
+        resolvedPath = resolved.command;
+      }
+    } catch {
+      // fall back to PATH lookup
+    }
+  }
+
+  if (!commandFound) {
+    const pathFound = findExecutableInPath(info.command, mergedEnv);
+    if (pathFound) {
+      commandFound = true;
+      resolvedPath = pathFound;
+    }
+  }
+
+  let auth: CodexAuthPreflight = {
+    codexHome: "",
+    hasCodexHome: false,
+    hasAuthFile: false,
+    hasApiKeyEnv: false,
+    looksLoggedIn: false,
+  };
+  try {
+    auth = adapter.probeAuth();
+  } catch {
+    // non-fatal
+  }
+
+  const hasRequiredEnv =
+    info.requiredEnvKeys.length === 0 ||
+    info.requiredEnvKeys.some((k) => Boolean(mergedEnv[k]?.trim()));
+  const authReady =
+    auth.looksLoggedIn ||
+    Boolean(adapter.tryDirectSessionFirst) ||
+    (info.requiredEnvKeys.length > 0 && hasRequiredEnv);
+
+  return {
+    runtimeId,
+    name: info.name,
+    command: info.command,
+    commandFound,
+    resolvedPath,
+    auth,
+    authReady,
+    authHint: info.authHint,
+  };
+}

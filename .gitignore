@@ -1,0 +1,9 @@
+node_modules/
+data/
+.env
+config.yaml
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.tele_bot_uploads/
+dist/

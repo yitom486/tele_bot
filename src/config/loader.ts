@@ -1,0 +1,226 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, resolve, sep } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { AppConfigSchema, type AppConfig } from "./schema";
+
+/** Expand `${VAR}` or `${VAR:-default}` references from env. */
+export function interpolateEnvPlaceholders(
+  input: unknown,
+  env: Record<string, string | undefined> = process.env,
+): unknown {
+  if (typeof input === "string") {
+    return input.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_match, key: string, fallback?: string) => {
+      const val = env[key];
+      if (val !== undefined && val !== "") return val;
+      return fallback ?? "";
+    });
+  }
+  if (Array.isArray(input)) {
+    return input.map((item) => interpolateEnvPlaceholders(item, env));
+  }
+  if (input && typeof input === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      out[k] = interpolateEnvPlaceholders(v, env);
+    }
+    return out;
+  }
+  return input;
+}
+
+export function expandHomePath(p: string): string {
+  const trimmed = p.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return resolve(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+export function resolveConfiguredPath(p: string, baseDir: string): string {
+  const expanded = expandHomePath(p);
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(baseDir, expanded);
+}
+
+function parseUserIdList(raw: string | undefined): number[] | undefined {
+  if (!raw?.trim()) return undefined;
+  const ids = raw
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  return ids.length > 0 ? ids : undefined;
+}
+
+export interface LoadConfigOptions {
+  configPath?: string;
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+}
+
+/**
+ * Load and validate configuration from YAML + environment variables.
+ * Throws descriptive errors if config is missing required fields or invalid.
+ */
+export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
+  const baseDir = options.cwd ?? process.cwd();
+  const env = options.env ?? process.env;
+  const explicitPath = options.configPath ?? env.TELE_BOT_CONFIG;
+  const candidatePath = explicitPath
+    ? resolveConfiguredPath(explicitPath, baseDir)
+    : resolve(baseDir, "config.yaml");
+
+  let rawObj: Record<string, unknown> = {};
+  if (existsSync(candidatePath)) {
+    const text = readFileSync(candidatePath, "utf8");
+    const parsed = parseYaml(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      rawObj = interpolateEnvPlaceholders(parsed, env) as Record<string, unknown>;
+    }
+  } else if (explicitPath) {
+    throw new Error(`Config file not found: ${candidatePath}`);
+  }
+
+  const tgRaw = ((rawObj.telegram as Record<string, unknown> | undefined) ?? {});
+  const envToken = env.TELEGRAM_BOT_TOKEN?.trim();
+  const envAllowed = parseUserIdList(env.ALLOWED_USER_IDS);
+
+  const mergedRaw: Record<string, unknown> = {
+    ...rawObj,
+    telegram: {
+      ...tgRaw,
+      botToken: envToken || tgRaw.botToken,
+      allowedUserIds: envAllowed ?? tgRaw.allowedUserIds,
+    },
+  };
+
+  if (env.TELE_BOT_DEFAULT_WORKSPACE?.trim()) {
+    const wsRaw = (rawObj.workspaces as Record<string, unknown> | undefined) ?? {};
+    mergedRaw.workspaces = {
+      ...wsRaw,
+      defaultWorkspace: env.TELE_BOT_DEFAULT_WORKSPACE.trim(),
+    };
+  }
+
+  const config = AppConfigSchema.parse(mergedRaw);
+
+  // Normalize all filesystem paths to absolute paths
+  const normalizedPresets: Record<string, string> = {};
+  for (const [alias, dirPath] of Object.entries(config.workspaces.presets)) {
+    normalizedPresets[alias] = resolveConfiguredPath(dirPath, baseDir);
+  }
+
+  const normalizedOverrides = { ...config.runtimes.overrides };
+  for (const [id, ov] of Object.entries(normalizedOverrides)) {
+    if (ov.resources?.directory) {
+      normalizedOverrides[id] = {
+        ...ov,
+        resources: {
+          ...ov.resources,
+          directory: resolveConfiguredPath(ov.resources.directory, baseDir),
+        },
+      };
+    }
+  }
+
+  return {
+    ...config,
+    workspaces: {
+      ...config.workspaces,
+      defaultWorkspace: resolveConfiguredPath(config.workspaces.defaultWorkspace, baseDir),
+      presets: normalizedPresets,
+      allowedRoots: config.workspaces.allowedRoots.map((r) => resolveConfiguredPath(r, baseDir)),
+    },
+    runtimes: {
+      ...config.runtimes,
+      overrides: normalizedOverrides,
+    },
+    session: {
+      ...config.session,
+      dataDir: resolveConfiguredPath(config.session.dataDir, baseDir),
+    },
+  };
+}
+
+/** Validate a user-supplied or preset workspace path against config policy. */
+export function validateWorkspacePath(
+  inputPath: string,
+  config: AppConfig,
+): { ok: true; path: string } | { ok: false; reason: string } {
+  const presetMatch = config.workspaces.presets[inputPath.trim()];
+  const rawPath = presetMatch ?? inputPath.trim();
+  if (!rawPath) {
+    return { ok: false, reason: "工作区路径不能为空" };
+  }
+
+  const resolved = resolveConfiguredPath(rawPath, config.workspaces.defaultWorkspace);
+
+  if (!presetMatch && !config.workspaces.allowCustomPaths) {
+    return { ok: false, reason: "当前配置禁止自定义工作区路径，请从预设工作区选择" };
+  }
+
+  if (!presetMatch && config.workspaces.allowedRoots.length > 0) {
+    const insideAllowedRoot = config.workspaces.allowedRoots.some((root) => {
+      const normRoot = resolve(root);
+      return resolved === normRoot || resolved.startsWith(normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`);
+    });
+    if (!insideAllowedRoot) {
+      return {
+        ok: false,
+        reason: `路径不在 allowedRoots 白名单内: ${resolved}`,
+      };
+    }
+  }
+
+  if (!existsSync(resolved)) {
+    return { ok: false, reason: `目录不存在: ${resolved}` };
+  }
+  try {
+    if (!statSync(resolved).isDirectory()) {
+      return { ok: false, reason: `目标路径不是目录: ${resolved}` };
+    }
+  } catch (err) {
+    return { ok: false, reason: `无法访问目录: ${err instanceof Error ? err.message : String(err)}` };
+  }
+
+  return { ok: true, path: resolved };
+}
+
+/** Redacted config summary safe to display in Telegram status messages. */
+export function formatRedactedConfigSummary(config: AppConfig): Record<string, unknown> {
+  return {
+    telegram: {
+      botTokenConfigured: Boolean(config.telegram.botToken),
+      allowedUserCount: config.telegram.allowedUserIds.length,
+      enableTopicSidebar: config.telegram.enableTopicSidebar,
+      preferRichMessages: config.telegram.preferRichMessages,
+      preferWidgetPanel: config.telegram.preferWidgetPanel,
+      streamThrottleMs: config.telegram.streamThrottleMs,
+      draftHeartbeatMs: config.telegram.draftHeartbeatMs,
+      longTaskNotifyAfterSec: config.telegram.longTaskNotifyAfterSec,
+    },
+    workspaces: {
+      defaultWorkspace: config.workspaces.defaultWorkspace,
+      presetNames: Object.keys(config.workspaces.presets),
+      allowCustomPaths: config.workspaces.allowCustomPaths,
+      allowedRoots: config.workspaces.allowedRoots,
+    },
+    runtimes: {
+      defaultRuntime: config.runtimes.defaultRuntime,
+      enabled: config.runtimes.enabled,
+      overrideKeys: Object.keys(config.runtimes.overrides),
+    },
+    session: {
+      defaultApprovalMode: config.session.defaultApprovalMode,
+      idleTimeoutMs: config.session.idleTimeoutMs,
+      healthCheckIntervalMs: config.session.healthCheckIntervalMs,
+      perTopicIsolation: config.session.perTopicIsolation,
+    },
+    notifications: {
+      notifyOnDisconnect: config.notifications.notifyOnDisconnect,
+      notifyOnError: config.notifications.notifyOnError,
+      notifyOnQuotaWarning: config.notifications.notifyOnQuotaWarning,
+      webhookEnabled: config.notifications.webhook.enabled,
+    },
+  };
+}

@@ -1,0 +1,104 @@
+import { z } from "zod";
+
+export const ApprovalModeSchema = z.enum(["auto_all", "auto_readonly", "ask"]);
+export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
+
+export const CodeModeSchema = z.enum(["on", "off"]);
+export type CodeModeSetting = z.infer<typeof CodeModeSchema>;
+
+export const ConfigurationScopeSchema = z.enum(["overlay", "session"]);
+export type ConfigurationScopeSetting = z.infer<typeof ConfigurationScopeSchema>;
+
+export const ProxySettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  host: z.string().default("127.0.0.1"),
+  port: z.number().int().positive().default(7890),
+});
+
+export const ResourcesConfigSchema = z.object({
+  directory: z.string().min(1),
+  configurationScope: ConfigurationScopeSchema.default("overlay"),
+  attachSkillsMcp: z.boolean().default(true),
+});
+
+export const McpServerConfigSchema = z.record(z.unknown());
+
+export const RuntimeOverrideSchema = z.object({
+  name: z.string().min(1).optional(),
+  description: z.string().optional(),
+  command: z.string().min(1).optional(),
+  args: z.array(z.string()).optional(),
+  requiredEnvKeys: z.array(z.string()).optional(),
+  authHint: z.string().optional(),
+  env: z.record(z.string()).default({}),
+  proxy: ProxySettingsSchema.partial().optional(),
+  resources: ResourcesConfigSchema.optional(),
+  mcpServers: z.array(McpServerConfigSchema).default([]),
+  codeMode: CodeModeSchema.optional(),
+  defaultConfigOptions: z.record(z.union([z.string(), z.boolean()])).default({}),
+});
+export type RuntimeOverrideConfig = z.infer<typeof RuntimeOverrideSchema>;
+
+export const TelegramConfigSchema = z.object({
+  botToken: z.string().min(1, "telegram.botToken or TELEGRAM_BOT_TOKEN is required"),
+  allowedUserIds: z
+    .array(z.number().int().positive())
+    .min(1, "telegram.allowedUserIds must contain at least one Telegram user ID"),
+  enableTopicSidebar: z.boolean().default(true),
+  streamThrottleMs: z.number().int().min(150).max(5000).default(400),
+  draftHeartbeatMs: z.number().int().min(3000).max(25000).default(15000),
+  preferRichMessages: z.boolean().default(true),
+  preferWidgetPanel: z.boolean().default(true),
+  longTaskNotifyAfterSec: z.number().int().min(0).default(45),
+  quietShortReplies: z.boolean().default(false),
+});
+
+export const WorkspacesConfigSchema = z.object({
+  defaultWorkspace: z.string().min(1).default(process.cwd()),
+  presets: z.record(z.string().min(1)).default({}),
+  allowCustomPaths: z.boolean().default(true),
+  allowedRoots: z.array(z.string().min(1)).default([]),
+});
+
+export const RuntimesConfigSchema = z.object({
+  defaultRuntime: z.string().min(1).default("antigravity-cli"),
+  enabled: z
+    .array(z.string().min(1))
+    .min(1)
+    .default(["antigravity-cli", "opencode", "codex-acp"]),
+  overrides: z.record(RuntimeOverrideSchema).default({}),
+});
+
+export const SessionConfigSchema = z.object({
+  defaultApprovalMode: ApprovalModeSchema.default("auto_all"),
+  idleTimeoutMs: z.number().int().min(60000).default(1_800_000),
+  healthCheckIntervalMs: z.number().int().min(5000).default(60_000),
+  dataDir: z.string().min(1).default("./data"),
+  perTopicIsolation: z.boolean().default(true),
+  showThinkingDefault: z.boolean().default(true),
+  showToolsDefault: z.boolean().default(true),
+});
+
+export const WebhookConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  host: z.string().default("127.0.0.1"),
+  port: z.number().int().min(1).max(65535).default(8787),
+  secret: z.string().optional(),
+});
+
+export const NotificationsConfigSchema = z.object({
+  notifyOnDisconnect: z.boolean().default(true),
+  notifyOnError: z.boolean().default(true),
+  notifyOnQuotaWarning: z.boolean().default(true),
+  webhook: WebhookConfigSchema.default({}),
+});
+
+export const AppConfigSchema = z.object({
+  telegram: TelegramConfigSchema,
+  workspaces: WorkspacesConfigSchema.default({}),
+  runtimes: RuntimesConfigSchema.default({}),
+  session: SessionConfigSchema.default({}),
+  notifications: NotificationsConfigSchema.default({}),
+});
+
+export type AppConfig = z.infer<typeof AppConfigSchema>;

@@ -1,0 +1,109 @@
+import { join } from "node:path";
+import { Bot } from "grammy";
+import { SessionManager } from "./acp/session-manager";
+import { loadConfig } from "./config/loader";
+import { NotificationBus } from "./notifications/event-bus";
+import { openBotDatabase } from "./storage/db";
+import { BotRepository } from "./storage/repository";
+import { applyBotSettings } from "./telegram/bot-api-10";
+import { registerBotHandlers } from "./telegram/commands/router";
+import { PermissionUiManager } from "./telegram/permissions-ui";
+import { PanelManager } from "./telegram/status-card";
+import { ActiveTurnRegistry } from "./telegram/stream-session";
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+  const dbPath = join(config.session.dataDir, "tele_bot.sqlite");
+  const db = openBotDatabase(dbPath);
+  const repo = new BotRepository(db);
+
+  const bot = new Bot(config.telegram.botToken);
+  const notificationBus = new NotificationBus(bot.api, config, repo);
+  const permissionUi = new PermissionUiManager(bot.api, config, repo);
+  const turnRegistry = new ActiveTurnRegistry();
+
+  let panelManagerRef: PanelManager | null = null;
+  const sessionManager = new SessionManager(config, repo, {
+    onPermissionPrompt: (req) => permissionUi.promptUser(req),
+    onAsyncAlert: (alert) => notificationBus.emitAlert(alert),
+    onConfigOrMetaChanged: (sessionId) => panelManagerRef?.refreshControlPanel(sessionId),
+  });
+
+  const panelManager = new PanelManager(bot.api, config, repo, sessionManager);
+  panelManagerRef = panelManager;
+
+  registerBotHandlers({
+    bot,
+    config,
+    repo,
+    sessionManager,
+    panelManager,
+    permissionUi,
+    turnRegistry,
+  });
+
+  bot.catch((err) => {
+    console.error("[tele_bot] Telegram update error:", err.error);
+  });
+
+  const settingsRes = await applyBotSettings(bot.api, {
+    enableTopicSidebar: config.telegram.enableTopicSidebar,
+  });
+  if (!settingsRes.ok) {
+    console.warn("[tele_bot] setMySettings warning (continuing):", settingsRes.error);
+  }
+
+  await bot.api
+    .setMyCommands([
+      { command: "new", description: "新建隔离 Agent 会话话题" },
+      { command: "panel", description: "弹出或刷新交互式控制面板" },
+      { command: "status", description: "查看当前模型/思考/工作区/配额详情" },
+      { command: "model", description: "一屏切换模型、思考等级与模式" },
+      { command: "config", description: "修改动态配置与显示开关" },
+      { command: "rename", description: "重命名当前会话与侧边栏话题" },
+      { command: "approval", description: "切换工具权限审批策略" },
+      { command: "quota", description: "查询当前运行时配额" },
+      { command: "cmds", description: "查看当前 Agent 原生斜杠命令" },
+      { command: "sessions", description: "查看与切换活跃会话列表" },
+      { command: "stop", description: "中断当前正在生成的回复" },
+      { command: "auth", description: "查看或触发运行时登录认证" },
+      { command: "archive", description: "关闭并归档当前会话话题" },
+    ])
+    .catch((err) => console.warn("[tele_bot] setMyCommands warning:", err));
+
+  sessionManager.startHealthLoop();
+  notificationBus.startWebhook();
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.info(`[tele_bot] Received ${signal}, shutting down cleanly...`);
+    await bot.stop().catch(() => undefined);
+    notificationBus.stopWebhook();
+    await sessionManager.disposeAll();
+    db.close();
+    process.exit(0);
+  };
+
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
+  console.info(
+    `[tele_bot] Starting bot (defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,
+  );
+
+  await bot.start({
+    allowed_updates: [
+      "message",
+      "callback_query",
+      "widget_query",
+      "stopped_message_generation",
+    ],
+  });
+}
+
+main().catch((err) => {
+  console.error("[tele_bot] Fatal error:", err);
+  process.exit(1);
+});
