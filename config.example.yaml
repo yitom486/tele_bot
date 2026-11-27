@@ -77,6 +77,8 @@ session:
   # Default OFF: stream concise status only (<tg-thinking>) and keep final replies clean; toggle anytime via /config
   showThinkingDefault: false
   showToolsDefault: false
+  # Maximum recent turns retained per session in SQLite (10..1000)
+  maxSavedTurnsPerSession: 100
 
 notifications:
   notifyOnDisconnect: true
@@ -89,7 +91,7 @@ notifications:
     secret: "${TELE_BOT_WEBHOOK_SECRET}"
 
 webapp:
-  # Built-in Mini App workbench server (React + shadcn/ui + Zustand + TanStack Query)
+  # Built-in Hono + Bun WS workbench (React 19 + Base UI shadcn + assistant-ui + Streamdown + Zustand + TanStack Query)
   enabled: true
   host: "127.0.0.1"
   port: 8788

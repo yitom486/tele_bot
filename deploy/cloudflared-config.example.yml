@@ -1,4 +1,6 @@
-# Cloudflare Tunnel configuration template (Zero-VPS HTTPS ingress for Mini App)
+# Cloudflare Tunnel local-config template (Zero-VPS HTTPS ingress for Mini App)
+# Note: For systemd --user deployments, remotely-managed Tunnel Token mode (see docs/OPERATIONS.md)
+# is recommended. Use this template only if managing ingress locally via ~/.cloudflared/config.yml:
 # Usage:
 #   1. cloudflared tunnel login
 #   2. cloudflared tunnel create tele-bot-miniapp

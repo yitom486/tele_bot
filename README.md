@@ -1,32 +1,51 @@
 # tele_bot — 多运行时 ACP Telegram 智能体控制台
 
-基于 **Bun + TypeScript**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.1.16`) 与 **grammY**（Telegram Bot API 10.1–10.5）构建的全功能、全可配置多运行时 ACP Agent Telegram 客户端。
+基于 **Bun + TypeScript + 六边形架构（Ports & Adapters）**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.1.16`)、**grammY**（Telegram Bot API 10.1–10.5）与 **Hono** 构建的全功能、严格隔离的多运行时 ACP Agent 控制台与全屏 Mini App 工作台。
+
+---
+
+## 📚 文档导航
+
+| 文档 | 内容摘要 |
+| :--- | :--- |
+| [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 六边形架构与依赖边界、多层 UI 设计、双通道流式时序图、会话隔离、SQLite ER 模型、前端技术栈与黑盒集成测试体系 |
+| [docs/OPERATIONS.md](./docs/OPERATIONS.md) | 统一 Hono HTTP/WS 协议参考、配置加载优先级、Cloudflare Tunnel 零 VPS 部署、`systemd --user` 常驻与排障速查 |
+| [AGENTS.md](./AGENTS.md) | 开发者与 Coding Agent 协作成规、架构边界约束、扩展工作流与前端 Base UI 社区优先规范 |
 
 ---
 
 ## ✨ 核心特性
 
+- **六边形清晰分层与自动化边界守护**
+  - 核心领域层（`src/domain/*`）与纯端口编排用例层（`src/application/*`）完全脱离 `grammy`、`hono`、`bun:sqlite` 与 ACP SDK，通过入站/出站端口对接适配器，并由 `tests/architecture-boundaries.test.ts` 与 Mock 黑盒集成测试（`tests/integration/hexagonal-blackbox.test.ts`）持续验证。
 - **多运行时统一调度与严格会话隔离**
-  - 首期默认启用：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT），同时支持 `@yitom/acp-client` 其余内置运行时（`claude`、`gemini`、`copilot`、`cursor-cli`、`deepseek`、`opencode-v2`、`agy`）及自定义 ACP 运行时。
-  - 基于 **Telegram Bot API 10.5 私聊话题侧边栏**（`setMySettings` 开启 `has_topics_enabled` / `has_topic_sidebar`）：**一个 Topic 对应一个严格隔离的会话**，绑定唯一的 `(runtimeId, workspaceRoot, acpSessionId)` 与独立 `AcpClient` 子进程实例，不同运行时与工作区绝不串线。
-  - Topic 标题实时同步为 `[Runtime · Model · Workspace]`。
-- **Telegram 最新富文本流式渲染 + Mermaid 原位成图 + 思考心跳保活**
-  - 使用 `sendRichMessageDraft` 实时推流（支持 `can_stop: true` 原生停止按钮，点击后经 `stopped_message_generation` 立即取消对应 ACP 回合）。
-  - 实时渲染 `<tg-thinking>` 思考状态，默认不打扰正文阅读；内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@0.1.16` 原生按事件重置静默超时，长任务不再被 120s 误杀。
-  - 完成时通过 `sendRichMessage` 持久化最终回复：保留 GFM 标题、原生表格、语法高亮代码块、LaTeX 公式、长文锚点目录、以及**本机无头 Chrome 自动将 ` ```mermaid ` 架构图渲染为 2x 高清 PNG 原位嵌入正文**；同时支持 `<= 32,768` 字符智能分片、超长输出拆分 `.md` 附件与低版本降级。
-- **Telegram Mini App 全屏工作台（React + shadcn/ui + Zustand + TanStack Query）**
-  - 由 `tele_bot` 同一 Bun 进程同端口托管静态产物 + REST API + WebSocket 实时推流（严格校验证书级 Telegram `initData` HMAC-SHA256 与 `allowedUserIds` 白名单）。
-  - 突破聊天气泡宽度限制：提供**宽屏报告/可缩放 Mermaid 阅读器**、**多会话工作台**、**模型/思考/模式/配额可视化控制**、以及**只读工作区文件浏览器与 Git Diff 查看器**，并可通过零 VPS 的免费 Cloudflare Tunnel 暴露空闲域名直达使用。
-- **Bot API 10.4 交互式 HTML Widget 控制面板**
-  - 在会话话题内发送并置顶交互式 HTML Widget，实时展示连接状态、当前模型、思考等级、工作区、审批策略与 5h/周配额进度条。
-  - 支持气泡内直接点击：**⚡ 审批**（一键循环切换）、**🧠 模型**、**⚙️ 配置**、**📊 配额**、**⏹ 停止**、**🔄 重连**。
-  - 若客户端或环境不支持 Widget，自动降级为 Rich Message + Inline Keyboard 状态卡。
-- **按会话一键切换工具审批策略（默认全自动）**
-  - 新建会话默认 `auto_all`（⚡ 全自动放行并在工具轨迹留痕），可随时一键切换为 `auto_readonly`（🔍 只读自动放行，写入/执行弹窗审批）或 `ask`（🛡️ 全部人工确认）。
-- **跨 Agent 能力探测与兼容层**
-  - 自动探测各运行时的 `AgentCapabilities`、实时 `configOptions`（模型、思考/reasoning/effort 等级、模式、boolean 开关）、斜杠命令与配额探针；对未暴露某项能力的运行时优雅隐藏或提示，不报错阻塞。
-- **事件推送与本地 HTTP Webhook**
-  - 支持断连/异常/配额预警异步推送到对应会话 Topic，并内置可选本地 `Bun.serve` HTTP Webhook（`GET /health`、`POST /notify`）供定时脚本或 CI 主动推送通知。
+  - 首期默认启用：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT），同时支持 `@yitom/acp-client` 其余内置运行时及自定义 ACP 运行时。
+  - 基于 **Telegram Bot API 10.5 私聊话题侧边栏**（`setMySettings`）：**一个 Topic 对应一个严格隔离的会话**，绑定唯一的 `(runtimeId, workspaceRoot, acpSessionId)` 与独立 `AcpClient` 子进程实例，Topic 标题实时同步为 `[Runtime · Model · Workspace]`（支持 `/rename` 自定义）。
+- **Telegram 富文本流式渲染 + Mermaid 原位成图 + 心跳保活**
+  - 使用 `sendRichMessageDraft` 实时推流（支持 `can_stop: true` 原生停止按钮与 `stopped_message_generation` 立即取消）。
+  - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@0.1.16` 原生按事件重置静默超时，长任务不误杀。
+  - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**本机无头 Chrome 自动将 ` ```mermaid ` 架构图渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
+- **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown）**
+  - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook 与 `/ws` 实时推流（Telegram `initData` HMAC-SHA256 鉴权 + `allowedUserIds` 白名单，代理场景强禁 `devBypass`）。
+  - 前端基于官方 CLI 生成的 **Base UI（`base-nova`）shadcn**、`@assistant-ui/react`、`Streamdown`（含原生平移/缩放/全屏 Mermaid、代码高亮、KaTeX 公式、CJK 支持与流式容错渲染）、Zustand 与 TanStack Query，提供宽屏报告阅读、多会话控制、配额看板以及只读工作区文件与 Git Diff 浏览。
+- **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
+  - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（`auto_all` 默认全自动 / `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
+
+---
+
+## 🏗️ 架构速览
+
+```mermaid
+flowchart LR
+    TG["Telegram Bot API 10.5 · grammY"] --> CORE["Application & Domain Core · 纯端口编排"]
+    WEB["Mini App + Webhook · Hono HTTP/WS"] --> CORE
+    CORE --> SQL["SQLite WAL · sessions / turns / prefs"]
+    CORE --> ACP["隔离 ACP 子进程 · @yitom/acp-client"]
+    CORE --> RENDER["Telegram 输出 · Draft / Rich / Chrome Mermaid / Widget"]
+    CORE --> FS["只读工作区与 Git Diff 沙箱"]
+```
+
+> 完整的双通道流式时序图、会话隔离流图、SQLite ER 图、Mini App 前端结构及零 VPS 安全拓扑见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
 
 ---
 
@@ -57,14 +76,16 @@ cp config.example.yaml config.yaml
 cp .env.example .env
 ```
 
-编辑 `.env` 填入机器人密钥：
+编辑 `.env` 填入机器人密钥与可选参数：
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=123456789:your-bot-token
 # 可选：覆盖 config.yaml 中的 telegram.allowedUserIds
 # ALLOWED_USER_IDS=123456789
-# 可选：开启本地 webhook 时的校验密钥
+# 可选：Webhook 校验密钥
 # TELE_BOT_WEBHOOK_SECRET=change-me
+# 可选：Mini App 公网 HTTPS 地址（Cloudflare Tunnel）
+# TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com
 ```
 
 编辑 `config.yaml`，务必将 `telegram.allowedUserIds` 改成你自己的 Telegram 数字 User ID，并按需修改 `workspaces.defaultWorkspace` 与 `workspaces.presets`。
@@ -99,7 +120,7 @@ bun run dev
 | :--- | :---: | :--- |
 | `TELEGRAM_BOT_TOKEN` | 是 | Telegram Bot Token（覆盖 `config.yaml` 中的 `telegram.botToken`） |
 | `ALLOWED_USER_IDS` | 否 | 逗号分隔的允许访问用户 ID 列表，设置后覆盖 `config.yaml` |
-| `TELE_BOT_WEBHOOK_SECRET` | 否 | 本地 Webhook 请求头 `X-Webhook-Secret` 密钥 |
+| `TELE_BOT_WEBHOOK_SECRET` | 否 | Webhook 请求头 `X-Webhook-Secret` 密钥 |
 | `TELE_BOT_CONFIG` | 否 | 自定义 YAML 配置文件路径（默认为当前目录 `config.yaml`） |
 | `TELE_BOT_DEFAULT_WORKSPACE` | 否 | 覆盖 `workspaces.defaultWorkspace` |
 | `TELE_BOT_WEBAPP_URL` | 否 | 覆盖 `webapp.publicUrl`（HTTPS 入口地址） |
@@ -108,12 +129,12 @@ bun run dev
 
 配置模板见 [config.example.yaml](./config.example.yaml)，支持 `${ENV_VAR}` 与 `${ENV_VAR:-default}` 插值，完整校验规则见 [src/config/schema.ts](./src/config/schema.ts)：
 
-1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `400`）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`，复用本机 Chrome 原位渲染 Mermaid PNG）、`mermaidTheme`（`"dark" | "light"`）、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
+1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `400`）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
 2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录）。
 3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
 4. **`session`**：`defaultApprovalMode`（默认 `auto_all`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
-5. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及本地 `webhook`（`enabled`、`host`、`port`、`secret`）。
-6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Mini App 后端与静态页）、`host`（默认 `127.0.0.1`）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）。
+5. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及可选独立 `webhook`（`enabled`、`host`、`port`、`secret`）。
+6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）。
 
 ---
 
@@ -126,6 +147,7 @@ bun run dev
 | `/panel`, `/status` | 弹出/刷新交互式控制面板与完整能力状态表（`/status raw` 查看脱敏配置） |
 | `/model` | 动态切换当前会话模型 |
 | `/config` | 打开配置中心（思考/effort 等级、运行模式、开关、显示偏好与 Code Mode） |
+| `/rename [新名字]` | 重命名当前会话标题并同步更新侧边栏 Topic（留空恢复默认命名） |
 | `/approval`, `/mode` | 一键切换审批模式（`auto_all` / `auto_readonly` / `ask`） |
 | `/quota` | 刷新并展示当前运行时配额与速率限制 |
 | `/cmds`, `/run <cmd> [args]` | 查看或调用当前 Agent 通告的原生斜杠命令 |
@@ -137,12 +159,13 @@ bun run dev
 
 ---
 
-## 🔔 本地 HTTP Webhook 推送（可选）
+## 🔔 HTTP API、WebSocket 与 Webhook 推送
 
-在 `config.yaml` 中开启 `notifications.webhook.enabled: true` 后：
+主进程开启 `webapp.enabled: true`（默认监听 `127.0.0.1:8788`）后，自动开放统一 **Hono** 网关：
 
-- 健康检查：`GET http://127.0.0.1:8787/health`
-- 推送通知：`POST http://127.0.0.1:8787/notify`（若配置了 `secret`，需携带请求头 `X-Webhook-Secret`）
+- 健康检查：`GET http://127.0.0.1:8788/health`
+- 统一通知 Webhook：`POST http://127.0.0.1:8788/webhook/notify`（若配置了 `notifications.webhook.secret`，需携带请求头 `X-Webhook-Secret`）
+- Mini App REST & WS：`/api/bootstrap`、`/api/sessions/*`、`/api/turns/*`、`/ws`
 
 ```json
 {
@@ -152,25 +175,18 @@ bun run dev
 }
 ```
 
+> 如需旧版独立 Webhook 端口（`127.0.0.1:8787/notify`），可在 `config.yaml` 开启 `notifications.webhook.enabled: true`。完整接口列表与实时事件协议见 [docs/OPERATIONS.md](./docs/OPERATIONS.md)。
+
 ---
 
 ## 🌐 零 VPS 接入 Mini App（Cloudflare Tunnel）与后台守护
 
-由于运行 Agent 的本地代码库和 CLI 均在你本机，**不需要额外购买公网 VPS**，只需使用 Cloudflare 免费提供的 `cloudflared` 隧道把你的空闲域名指向本机 `127.0.0.1:8788`：
+由于运行 Agent 的本地代码库和 CLI 均在你本机，**不需要额外购买公网 VPS**，只需通过 Cloudflare 免费提供的 `cloudflared` 隧道将空闲域名指向本机 `127.0.0.1:8788`：
 
-```bash
-# 1. 登录并绑定你 Cloudflare 账号下的空闲域名
-cloudflared tunnel login
-cloudflared tunnel create tele-bot-miniapp
-cloudflared tunnel route dns tele-bot-miniapp agent.你的域名.com
+- **推荐：远程托管 Token + `systemd --user`**（在 Cloudflare 配置 `agent.yourdomain.com -> http://127.0.0.1:8788` 与 DNS CNAME，本机通过 `EnvironmentFile` 载入 `TUNNEL_TOKEN` 常驻运行）
+- **本地配置模式**：使用 `cloudflared tunnel login` / `create` / `route dns` 配合模板 [deploy/cloudflared-config.example.yml](./deploy/cloudflared-config.example.yml)
 
-# 2. 按模板配置 ~/.cloudflared/config.yml（见 deploy/cloudflared-config.example.yml）并启动隧道
-cloudflared tunnel run tele-bot-miniapp
-```
-
-接着在 `config.yaml`（或 `.env` `TELE_BOT_WEBAPP_URL`）填入 `webapp.publicUrl: "https://agent.你的域名.com"` 并重启 `tele_bot`，机器人聊天左下角就会自动出现 **🖥️ 工作台** 入口，长回复末尾也会出现 **📖 全屏阅读与代码视图** 按钮。
-
-如需后台常驻自启，可参考 [deploy/tele-bot.service.example](./deploy/tele-bot.service.example) 配置 `systemd --user` 服务。
+接着在 `.env` 填入 `TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com`（或写入 `config.yaml` 的 `webapp.publicUrl`）并重启 `tele_bot`，机器人聊天左下角就会自动出现 **🖥️ 工作台** 入口，长回复末尾也会附带 **📖 全屏阅读与代码视图** 按钮。`tele_bot` 自身后台守护参考 [deploy/tele-bot.service.example](./deploy/tele-bot.service.example)，详细步骤见 [docs/OPERATIONS.md](./docs/OPERATIONS.md)。
 
 ---
 
@@ -178,10 +194,13 @@ cloudflared tunnel run tele-bot-miniapp
 
 ```text
 tele_bot/
+├── docs/                        # 规范化架构设计文档（含 Mermaid 图）与运维手册
+│   ├── ARCHITECTURE.md          # 六边形架构、时序图、隔离策略、ER 图与测试说明
+│   └── OPERATIONS.md            # HTTP/WS 协议、零 VPS Cloudflare Tunnel 与部署排障
 ├── config.example.yaml          # 全量配置模板
 ├── .env.example                 # 环境变量模板
 ├── deploy/                      # systemd 与 Cloudflare Tunnel 模板
-├── webapp/                      # React + shadcn/ui + Zustand + TanStack Query Mini App 前端
+├── webapp/                      # React 19 + Base UI shadcn + assistant-ui + Streamdown Mini App 前端
 ├── src/
 │   ├── index.ts                 # 精简启动入口
 │   ├── bootstrap/               # 六边形组合根（依赖装配与黑盒测试注入点）
@@ -192,11 +211,11 @@ tele_bot/
 │   ├── adapters/                # 出站 Driven 适配器（SQLite / ACP / Workspace FS / Telegram）
 │   ├── server/                  # Hono HTTP API + Bun WebSocket 实时网关（Driving 适配器）
 │   ├── config/                  # Zod 配置契约与 YAML/Env 加载器
-│   ├── storage/                 # bun:sqlite 数据库迁移与仓库实现（sessions / turns / event_log）
+│   ├── storage/                 # bun:sqlite WAL 数据库迁移与仓库实现（sessions / turns / event_log）
 │   ├── acp/                     # 运行时目录、跨 Agent 兼容层、事件归一化、隔离会话管理器
-│   ├── telegram/                # Bot API 10.5、Mermaid、心跳推流、Widget、handlers/*（Driving 适配器）
+│   ├── telegram/                # Bot API 10.5、Chrome Mermaid、心跳推流、Widget、handlers/*
 │   ├── webapp/                  # Telegram initData HMAC 鉴权与只读工作区沙箱探测
-│   ├── notifications/           # 独立可选 Webhook 告警封装
+│   ├── notifications/           # 可选独立 Webhook 告警封装
 │   └── scripts/smoke-runtimes.ts# 只读运行时与 Widget 体积检查脚本
 └── tests/                       # 单元测试、六边形架构边界守护与 Mock 黑盒集成测试
 ```
@@ -207,7 +226,7 @@ tele_bot/
 
 ```bash
 bun run typecheck       # 后端 TypeScript 严格类型检查
-bun test                # 后端全部单元与集成测试（含 Chrome Mermaid 渲染与 WebApp 鉴权）
+bun test                # 全部单元、架构边界守护（architecture-boundaries）与黑盒集成测试
 bun run web:typecheck   # Mini App 前端 TypeScript 检查
 bun run web:build       # Mini App 前端生产构建（输出到 webapp/dist/）
 bun run smoke:runtimes  # 本地运行时可用性、配额探针与 Widget 压缩体积检查

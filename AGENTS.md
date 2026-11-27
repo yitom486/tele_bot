@@ -1,24 +1,31 @@
 # AGENTS.md — Coding Agent & Contributor Guide (`tele_bot`)
 
-This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, strictly isolated client for multiple **ACP (Agent Client Protocol)** runtimes via npm `@yitom/acp-client` and **grammY** (Telegram Bot API 10.1–10.5).
+This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, strictly isolated client for multiple **ACP (Agent Client Protocol)** runtimes via npm `@yitom/acp-client` and **grammY** (Telegram Bot API 10.1–10.5), paired with a unified **Hono + Bun WebSocket** Mini App workbench (`webapp/`).
+
+> **Documentation Index**:
+> - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md): Hexagonal Architecture (Ports & Adapters), dependency rules, streaming sequences, session isolation, SQLite ER schema, and frontend topology (with Mermaid diagrams).
+> - [docs/OPERATIONS.md](./docs/OPERATIONS.md): Unified HTTP/WS API reference, env override order, zero-VPS Cloudflare Tunnel deployment, and troubleshooting.
+> - [README.md](./README.md): Quickstart, command summary, and project overview.
 
 ---
 
 ## 1. Tech Stack & Commands
 
 - **Runtime / Package Manager**: Bun (`package.json` uses `"type": "module"` and `"bun:sqlite"`).
-- **Primary Dependencies**:
+- **Backend Core Dependencies**:
   - `@yitom/acp-client` (`^0.1.16` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
   - `@agentclientprotocol/sdk`
   - `grammy` (`^1.48.0`, shipping Bot API 10.5 types in `@grammyjs/types`)
-  - `hono` (`^4.13.x`, Mini App REST/Webhook HTTP framework)
-  - `zod`, `yaml`
+  - `hono` (`^4.13.x`, Mini App REST, Webhook & static SPA server)
+  - `puppeteer-core` + `mermaid`, `zod`, `yaml`
+- **Mini App Frontend (`webapp/`)**:
+  - React 19 + Vite + Tailwind v4 + **official `shadcn` CLI Base UI (`@base-ui/react`, `"style": "base-nova"`)** + **`@assistant-ui/react`** + **`streamdown`** (`@streamdown/{mermaid,code,math,cjk}`) + Zustand + TanStack Query.
 
 Run after any code changes:
 
 ```bash
 bun run typecheck       # tsc --noEmit (must pass with 0 errors)
-bun test                # bun test across tests/*.test.ts
+bun test                # bun test across tests/**/*.test.ts (includes boundary & black-box tests)
 bun run smoke:runtimes  # non-destructive runtime & Widget zlib-9 size check
 bun run web:typecheck   # Mini App frontend tsc --noEmit
 bun run web:build       # Mini App production bundle into webapp/dist/
@@ -33,14 +40,29 @@ bun run start           # bun src/index.ts
 
 ---
 
-## 2. Module Map
+## 2. Hexagonal Architecture, Dependency Matrix & Module Map
 
+### Dependency Boundaries (Enforced by `tests/architecture-boundaries.test.ts`)
+
+| Layer | Allowed Imports | Forbidden Imports (Test-Enforced) |
+| :--- | :--- | :--- |
+| `src/shared/*` | Pure TypeScript only | Zero Node/Bun/framework/domain/adapter imports |
+| `src/domain/*` | `src/shared/*` | `grammy`, `hono`, `bun:sqlite`, `@yitom/acp-client`, `puppeteer-core`, `ports`, `application`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
+| `src/ports/*` | `src/domain/*`, `src/shared/*`, `src/config/*` (types) | `grammy`, `hono`, `bun:sqlite`, `puppeteer-core`, `application`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
+| `src/application/*` | `src/domain/*`, `src/ports/*`, `src/shared/*`, `src/config/*` | `grammy`, `hono`, `bun:sqlite`, `puppeteer-core`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
+| `src/server/*` | `src/ports/*`, `src/domain/models.ts`, `src/shared/*`, `src/webapp/auth.ts`, `hono`, `zod` | `grammy`, `bun:sqlite`, `puppeteer-core`, `telegram`, `storage`, `acp`, `notifications`, `adapters`, `bootstrap` |
+| `src/adapters/*` | `src/ports/outbound.ts`, `src/domain/*`, `src/shared/*`, concrete infra (`storage` / `acp` / `telegram` / `webapp`) | `hono`, `src/server`, `src/bootstrap` |
+| `src/bootstrap/*` | Composition root (`createAppContainer`) — wires all layers together | Do not duplicate wiring singletons outside `container.ts` |
+
+### Module Map
+
+- `docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`: Authoritative architecture handbook (Mermaid diagrams) and API/deployment runbook.
 - `src/shared/contracts.ts`: Pure TypeScript DTOs and WebSocket wire events shared between backend (`src/`) and frontend (`webapp/`).
 - `src/domain/models.ts`, `src/domain/rules.ts`: Pure framework-free domain entities, events, errors, and business rules.
-- `src/ports/inbound.ts`, `src/ports/outbound.ts`: Hexagonal inbound use-case interfaces (`SessionUseCases`, `TurnUseCases`, `WorkspaceUseCases`, `NotificationUseCases`) and outbound port interfaces (`SessionRepositoryPort`, `AgentRuntimePort`, `ChannelPresenterPort`, `WorkspaceFsPort`, `EventBusPort`).
+- `src/ports/inbound.ts`, `src/ports/outbound.ts`: Hexagonal inbound use-case interfaces (`SessionUseCases`, `TurnUseCases`, `WorkspaceUseCases`, `NotificationUseCases`) and outbound port interfaces (`SessionRepositoryPort`, `AgentRuntimePort`, `ChannelPresenterPort`, `TurnStreamHandlePort`, `WorkspaceFsPort`, `EventBusPort`).
 - `src/application/*.ts`: Use-case services (`AppEventBus`, `SessionService`, `TurnService`, `WorkspaceService`, `NotificationService`) depending strictly on domain & port interfaces.
 - `src/adapters/*.ts`: Driven adapters (`sqlite-repository.adapter.ts`, `acp-runtime.adapter.ts`, `local-workspace.adapter.ts`, `telegram-channel.adapter.ts`).
-- `src/bootstrap/container.ts`, `src/index.ts`: Hexagonal composition root and slim entrypoint supporting clean dependency injection for black-box integration testing.
+- `src/bootstrap/container.ts`, `src/index.ts`: Hexagonal composition root (`createAppContainer`) and slim entrypoint supporting clean dependency injection for black-box integration testing.
 - `src/config/schema.ts`, `src/config/loader.ts`: Zod config schema, `${VAR}` / `${VAR:-default}` env interpolation, path normalization, `validateWorkspacePath`, and `formatRedactedConfigSummary`.
 - `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions`, `turns`, `user_prefs`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`).
 - `src/telegram/mermaid-renderer.ts`: Headless Chrome + offline `mermaid` renderer turning ` ```mermaid ` blocks into 2x PNGs cached by SHA-256 LRU and embedded via `InputRichMessage.media`.
@@ -62,7 +84,22 @@ bun run start           # bun src/index.ts
 
 ---
 
-## 3. Architectural Invariants & Pitfalls (Do Not Break)
+## 3. Extension & Testing Workflows
+
+- **Adding a backend feature / use case**:
+  1. Add pure DTOs/domain types in `src/shared/contracts.ts` and `src/domain/models.ts`.
+  2. Add new port signatures in `src/ports/outbound.ts` (and implement in `src/adapters/*`) only if new infrastructure I/O is needed.
+  3. Add use-case methods to `src/ports/inbound.ts` and implement pure orchestration in `src/application/*-service.ts`.
+  4. Wire into `src/server/routes/*` and/or `src/telegram/handlers/*` and `src/bootstrap/container.ts`.
+- **Adding black-box integration tests**:
+  - Reuse `createIntegrationHarness()` in `tests/integration/harness.ts`, which boots `createAppContainer()` with an in-memory SQLite DB, an offline `grammy` API transformer, a programmable `FakeAcpController`, and a real `AppHttpServer` on an ephemeral port.
+  - Keep `tests/architecture-boundaries.test.ts` green after every refactor.
+- **Adding Mini App UI components (`webapp/`)**:
+  - Run `cd webapp && bunx shadcn@latest add <component>` so primitives are generated from the configured Base UI preset (`"style": "base-nova"`, `@assistant-ui` registry in `webapp/components.json`).
+
+---
+
+## 4. Architectural Invariants & Pitfalls (Do Not Break)
 
 1. **`@yitom/acp-client` Compatibility Shims (`0.1.14` / `0.1.15+`)**:
    - Keep `createAntigravityCliRuntimeInfo()`, `authenticateCompat()`, `probeQuotaCompat()`, and `SessionManager`'s explicit `pendingPermissions` abort tracking in `src/acp/runtime-catalog.ts` and `src/acp/compatibility.ts` so both `0.1.14` and `0.1.15+` work seamlessly.
@@ -75,14 +112,24 @@ bun run start           # bun src/index.ts
    - Always gate UI controls and prompt behavior on `RuntimeCapabilities` and live `configOptions`; never hardcode model IDs or assume every runtime supports quota/thinking/resume.
 4. **Telegram Bot API 10.x Hard Limits**:
    - **Rich Messages**: `<= 32,768` UTF-8 chars, `<= 500` blocks, `<= 16` nesting levels, `<= 20` table columns. Always preserve `sanitizeRichMarkdown()` (escapes unknown `<Tag>` outside code fences) and the `RichMessage → HTML → Plain` fallback chain.
-   - **Draft Streaming**: `sendRichMessageDraft` previews expire in ~30s and disallow new file uploads; keep `draftHeartbeatMs` `< 30,000` (default `15,000`) and finalize turns via `sendRichMessageSafe()`. `draft_id` must be a non-zero positive integer.
+   - **Draft Streaming**: `sendRichMessageDraft` previews expire in ~30s and disallow new file uploads; keep `draftHeartbeatMs` `< 30,000` (default `15,000`) and finalize turns via `sendRichMessageSafe()`. `draft_id` must be a non-zero positive integer, and `draftUnsupported` must NEVER block `onLiveDelta` WS updates to the Mini App.
    - **Interactive Widgets (`sendWidget`)**: Uncompressed HTML `<= 32,768` bytes (no NUL), `zlib.deflateSync(html, { level: 9 })` **must stay `<= 4,096` bytes** (keep target `<= 3,800` bytes and verify in `tests/widget-panel.test.ts`), `chat_data` `<= 1,024` bytes (`encodeWidgetState`), `TelegramWidget.request()` payload `<= 64` bytes, and `answerWidgetQuery` must be called within 15 seconds. Widget JS runs in QuickJS with no network access.
    - **Callback Data**: Telegram `callback_data` is capped at 64 bytes; route arbitrary runtime IDs, config IDs/values, and workspace paths through `ShortTokenRegistry`.
 5. **Security & Repo Hygiene**:
    - All Telegram updates (`message`, `callback_query`, `widget_query`, `stopped_message_generation`) must pass through the `telegram.allowedUserIds` allowlist middleware in `src/telegram/commands/router.ts`.
+   - Keep the Cloudflare/proxy-header check (`cf-connecting-ip`, `cf-ray`, `x-forwarded-for`) blocking `devBypass` in `src/webapp/auth.ts`.
    - Validate all user-entered paths via `validateWorkspacePath()`.
-   - Never commit `.env`, `config.yaml`, `data/`, or `*.sqlite*` files.
+   - Never commit `.env`, `config.yaml`, `data/`, `*.sqlite*`, real domains/tokens, or personal emails.
 6. **Frontend UI & Community-First Policy (`webapp/`)**:
    - **Strictly forbidden** to hand-write shadcn / Base UI components or build custom UI wrappers on top of `@radix-ui/*`. Do **NOT** install `@radix-ui/*` in `webapp/`.
-   - **All base UI primitives and components MUST be installed via the official `shadcn` CLI** (`bunx shadcn@latest add ...`) using the **Base UI** variant (`@base-ui/react`, `base-*` style in `webapp/components.json`).
+   - **All base UI primitives and components MUST be installed via the official `shadcn` CLI** (`bunx shadcn@latest add ...`) using the **Base UI** variant (`@base-ui/react`, `"style": "base-nova"` in `webapp/components.json`).
    - **Do not reinvent the wheel**: chat threads/bubbles/reasoning/tool-calls, streaming Markdown, code highlighting, LaTeX math, and Mermaid pan/zoom/fullscreen MUST use established community libraries (`@assistant-ui/react` + `@assistant-ui` Base UI registry, `streamdown` + `@streamdown/{mermaid,code,math,cjk}`, official `shadcn` Base UI).
+
+---
+
+## 5. Documentation Sync Rules
+
+When changing layers, ports, HTTP/WS endpoints, Telegram commands, config schema keys, or env vars, update the corresponding docs in the same task:
+- Layering, ports, DB schema, or data flows -> `docs/ARCHITECTURE.md` & `AGENTS.md`
+- HTTP routes, WS events, env vars, or deployment steps -> `docs/OPERATIONS.md`
+- User-facing features, commands, or config templates -> `README.md`, `config.example.yaml`, and `.env.example`
