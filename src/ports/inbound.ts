@@ -138,6 +138,8 @@ export interface ExportMermaidInput {
   format: MermaidExportFormat;
   source: string;
   svg?: string;
+  theme?: "dark" | "light";
+  backgroundColor?: string;
   fileName?: string;
   sessionId?: string;
   deliverToChat?: boolean;

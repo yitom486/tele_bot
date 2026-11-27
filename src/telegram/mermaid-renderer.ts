@@ -11,6 +11,55 @@ const DEFAULT_CHROME_PATHS = [
 ];
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
+const MAX_SVG_CAPTURE_BYTES = 4 * 1024 * 1024;
+const SAFE_CSS_COLOR_REGEX =
+  /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|oklch|oklab)\([0-9a-zA-Z.,%\s/+-]+\))$/i;
+
+export function sanitizeCssBackground(raw?: string, theme: "dark" | "light" = "dark"): string {
+  const fallback = theme === "light" ? "#ffffff" : "#17212b";
+  const candidate = raw?.trim();
+  if (!candidate || candidate.length > 64) return fallback;
+  return SAFE_CSS_COLOR_REGEX.test(candidate) ? candidate : fallback;
+}
+
+export function sanitizeSvgForHeadlessCapture(svg: string): string {
+  let clean = svg
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<script\b[^>]*\/>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+
+  clean = clean.replace(/<svg\b([^>]*)>/i, (_match, rawAttrs: string) => {
+    let attrs = rawAttrs;
+    if (!/\bxmlns\s*=/i.test(attrs)) {
+      attrs += ' xmlns="http://www.w3.org/2000/svg"';
+    }
+    const vbMatch = attrs.match(
+      /\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i,
+    );
+    if (vbMatch) {
+      const vbW = Math.ceil(Number(vbMatch[1]));
+      const vbH = Math.ceil(Number(vbMatch[2]));
+      if (Number.isFinite(vbW) && Number.isFinite(vbH) && vbW > 0 && vbH > 0) {
+        const hasPercentWidth = /\bwidth\s*=\s*["'][^"']*%[^"']*["']/i.test(attrs);
+        const hasWidth = /\bwidth\s*=/i.test(attrs);
+        const hasHeight = /\bheight\s*=/i.test(attrs);
+        if (hasPercentWidth) {
+          attrs = attrs.replace(/\bwidth\s*=\s*["'][^"']*["']/i, `width="${vbW}"`);
+        } else if (!hasWidth) {
+          attrs += ` width="${vbW}"`;
+        }
+        if (hasPercentWidth && /\bheight\s*=\s*["'][^"']*%[^"']*["']/i.test(attrs)) {
+          attrs = attrs.replace(/\bheight\s*=\s*["'][^"']*["']/i, `height="${vbH}"`);
+        } else if (!hasHeight) {
+          attrs += ` height="${vbH}"`;
+        }
+      }
+    }
+    return `<svg${attrs}>`;
+  });
+
+  return clean;
+}
 
 export interface MermaidBlock {
   startOffset: number;
@@ -311,6 +360,111 @@ html,body{margin:0;padding:0;background:${bg};font-family:"Noto Sans CJK SC","No
 
       const wrapEl = await page.$("#wrap");
       if (!wrapEl) throw new Error("Missing #wrap element");
+      const raw = await wrapEl.screenshot({ type: "png" });
+      return Buffer.from(raw);
+    } finally {
+      await page.close().catch(() => undefined);
+    }
+  }
+
+  async renderSvgToPng(
+    svg: string,
+    options?: { theme?: "dark" | "light"; backgroundColor?: string },
+  ): Promise<MermaidRenderResult> {
+    const rawSvg = svg.trim();
+    if (!rawSvg || !/<svg\b/i.test(rawSvg)) {
+      return { ok: false, error: "Invalid SVG payload" };
+    }
+    if (Buffer.byteLength(rawSvg, "utf8") > MAX_SVG_CAPTURE_BYTES) {
+      return { ok: false, error: "SVG payload exceeds 4 MB limit" };
+    }
+
+    const sanitizedSvg = sanitizeSvgForHeadlessCapture(rawSvg);
+    const resolvedTheme = options?.theme ?? this.theme;
+    const bg = sanitizeCssBackground(options?.backgroundColor, resolvedTheme);
+    const key = createHash("sha256").update(`svg:${resolvedTheme}:${bg}:${sanitizedSvg}`).digest("hex");
+
+    const hit = this.cache.get(key);
+    if (hit) {
+      this.putCache(key, hit);
+      return { ok: true, png: hit, cached: true };
+    }
+
+    if (this.disposed) {
+      return { ok: false, error: "MermaidRenderer disposed" };
+    }
+
+    const executablePath = detectChromeExecutable(this.explicitExecutablePath);
+    if (!executablePath) {
+      return { ok: false, error: "Chrome/Chromium executable not found" };
+    }
+
+    await this.acquireSlot();
+    try {
+      const renderTask = this.renderSvgInternal(executablePath, sanitizedSvg, resolvedTheme, bg);
+      const timeoutTask = new Promise<never>((_, reject) => {
+        const t = setTimeout(() => reject(new Error("Mermaid SVG render timed out")), this.timeoutMs);
+        t.unref?.();
+      });
+      const png = await Promise.race([renderTask, timeoutTask]);
+      if (
+        png.length < 8 ||
+        png[0] !== PNG_MAGIC[0] ||
+        png[1] !== PNG_MAGIC[1] ||
+        png[2] !== PNG_MAGIC[2] ||
+        png[3] !== PNG_MAGIC[3]
+      ) {
+        return { ok: false, error: "Invalid PNG output from Chrome" };
+      }
+      this.putCache(key, png);
+      return { ok: true, png, cached: false };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      this.releaseSlot();
+      this.resetIdleTimer();
+    }
+  }
+
+  private async renderSvgInternal(
+    executablePath: string,
+    sanitizedSvg: string,
+    theme: "dark" | "light",
+    bg: string,
+  ): Promise<Buffer> {
+    const browser = await this.getBrowser(executablePath);
+    const page = await browser.newPage();
+    try {
+      await page.setJavaScriptEnabled(false);
+      await page.setRequestInterception(true);
+      page.on("request", (req) => {
+        const u = req.url();
+        if (u.startsWith("about:") || u.startsWith("data:")) {
+          void req.continue();
+        } else {
+          void req.abort();
+        }
+      });
+
+      await page.setViewport({ width: 1400, height: 900, deviceScaleFactor: 2 });
+      const fg = theme === "light" ? "#0f172a" : "#f1f5f9";
+      const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;background:${bg};color:${fg};font-family:"Geist Variable","Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;}
+#wrap{display:inline-block;padding:24px;background:${bg};min-width:120px;}
+#wrap svg{display:block;max-width:none !important;}
+</style></head><body><div id="wrap">${sanitizedSvg}</div></body></html>`;
+      await page.setContent(html, { waitUntil: "domcontentloaded" });
+
+      const wrapEl = await page.$("#wrap");
+      if (!wrapEl) throw new Error("Missing #wrap element");
+      const box = await wrapEl.boundingBox();
+      const width = Math.max(320, Math.min(2400, Math.ceil((box?.width ?? 600) + 16)));
+      const height = Math.max(200, Math.min(3200, Math.ceil((box?.height ?? 400) + 16)));
+      await page.setViewport({ width, height, deviceScaleFactor: 2 });
+
       const raw = await wrapEl.screenshot({ type: "png" });
       return Buffer.from(raw);
     } finally {

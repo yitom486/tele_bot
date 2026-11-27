@@ -133,19 +133,48 @@ interface MermaidMountTarget {
 function serializeRenderedSvg(blockEl: HTMLElement): string | undefined {
   const svg = blockEl.querySelector("svg");
   if (!svg) return undefined;
-  try {
-    return new XMLSerializer().serializeToString(svg);
-  } catch {
-    return svg.outerHTML;
+  const clone = svg.cloneNode(true) as SVGSVGElement;
+  if (!clone.getAttribute("xmlns")) {
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   }
+  const rect = svg.getBoundingClientRect();
+  const vb = svg.viewBox?.baseVal;
+  const rawWidth = clone.getAttribute("width");
+  if (!rawWidth || rawWidth.endsWith("%")) {
+    const pxW = rect.width > 10 ? Math.ceil(rect.width) : Math.ceil(vb?.width || 0);
+    const pxH = rect.height > 10 ? Math.ceil(rect.height) : Math.ceil(vb?.height || 0);
+    if (pxW > 0) clone.setAttribute("width", String(pxW));
+    if (pxH > 0) clone.setAttribute("height", String(pxH));
+  }
+  clone.style.maxWidth = "";
+  try {
+    return new XMLSerializer().serializeToString(clone);
+  } catch {
+    return clone.outerHTML;
+  }
+}
+
+function resolveMermaidExportBg(blockEl: HTMLElement, isDark: boolean): string {
+  if (typeof window !== "undefined") {
+    const candidates: Array<Element | null> = [blockEl, blockEl.parentElement, document.body];
+    for (const el of candidates) {
+      if (!el) continue;
+      const bg = window.getComputedStyle(el).backgroundColor?.trim();
+      if (bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)") {
+        return bg;
+      }
+    }
+  }
+  return isDark ? "#17212b" : "#ffffff";
 }
 
 const MermaidExportControl: FC<{
   blockEl: HTMLElement;
   source: string;
   index: number;
+  isDark: boolean;
   disabled: boolean;
-}> = ({ blockEl, source, index, disabled }) => {
+}> = ({ blockEl, source, index, isDark, disabled }) => {
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -175,12 +204,18 @@ const MermaidExportControl: FC<{
       haptic("light");
 
       try {
-        const svg = format === "svg" ? serializeRenderedSvg(blockEl) : undefined;
+        const svg =
+          format === "svg" || format === "png" ? serializeRenderedSvg(blockEl) : undefined;
+        const theme = format === "png" ? (isDark ? "dark" : "light") : undefined;
+        const backgroundColor =
+          format === "png" ? resolveMermaidExportBg(blockEl, isDark) : undefined;
         const baseName = `diagram-${index + 1}`;
         const res = await api.exportMermaid({
           format,
           source,
           svg,
+          theme,
+          backgroundColor,
           fileName: baseName,
           sessionId: selectedSessionId ?? undefined,
           deliverToChat,
@@ -198,6 +233,8 @@ const MermaidExportControl: FC<{
             format,
             source,
             svg,
+            theme,
+            backgroundColor,
             fileName: baseName,
             sessionId: selectedSessionId,
             deliverToChat: true,
@@ -216,7 +253,7 @@ const MermaidExportControl: FC<{
         setBusy(false);
       }
     },
-    [busy, source, blockEl, index, selectedSessionId, showTempFeedback],
+    [busy, source, blockEl, index, isDark, selectedSessionId, showTempFeedback],
   );
 
   return (
@@ -466,6 +503,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
             blockEl={m.blockEl}
             source={src}
             index={m.index}
+            isDark={isDark}
             disabled={isStreaming}
           />,
           m.el,

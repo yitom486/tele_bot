@@ -95,11 +95,25 @@ export class MediaExportService implements MediaExportUseCases {
       if (!this.deps.mermaid) {
         return { ok: false, status: 503, error: "服务端 Mermaid PNG 渲染器未启用" };
       }
-      const res = await this.deps.mermaid.renderToPng(source);
-      if (!res.ok) {
-        return { ok: false, status: 503, error: res.error };
+      const renderedSvg = input.svg?.trim();
+      let pngBuffer: Buffer | null = null;
+      if (renderedSvg && renderedSvg.includes("<svg") && this.deps.mermaid.renderSvgToPng) {
+        const svgRes = await this.deps.mermaid.renderSvgToPng(renderedSvg, {
+          theme: input.theme,
+          backgroundColor: input.backgroundColor,
+        });
+        if (svgRes.ok) {
+          pngBuffer = svgRes.png;
+        }
       }
-      data = res.png;
+      if (!pngBuffer) {
+        const res = await this.deps.mermaid.renderToPng(source);
+        if (!res.ok) {
+          return { ok: false, status: 503, error: res.error };
+        }
+        pngBuffer = res.png;
+      }
+      data = pngBuffer;
       mimeType = "image/png";
     }
 

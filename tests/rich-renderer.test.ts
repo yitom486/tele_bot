@@ -34,21 +34,21 @@ function makeSnapshot(overrides: Partial<RichTurnSnapshot> = {}): RichTurnSnapsh
 describe("Telegram Rich Renderer", () => {
   test("sanitizes unknown HTML tags and local file links outside code fences while keeping code and web links intact", () => {
     const input = [
-      "Use <MyWidget /> here and see [README](/home/tty123/README.md) or [local](./a.ts) or [doc](file:///tmp/a.md).",
+      "Use <MyWidget /> here and see [README](/home/user/README.md) or [local](./a.ts) or [doc](file:///tmp/a.md).",
       "Keep [Web](https://example.com) and ![Img](https://example.com/a.png).",
       "```tsx",
-      "return <MyWidget />; // [Keep](/home/tty123/raw.ts)",
+      "return <MyWidget />; // [Keep](/home/user/raw.ts)",
       "```",
       "And <details open><summary>S</summary>ok</details>",
     ].join("\n");
     const out = sanitizeRichMarkdown(input, true);
     expect(out).toContain("&lt;MyWidget /&gt;");
-    expect(out).toContain("README (`/home/tty123/README.md`)");
+    expect(out).toContain("README (`/home/user/README.md`)");
     expect(out).toContain("local (`./a.ts`)");
     expect(out).toContain("doc (`file:///tmp/a.md`)");
     expect(out).toContain("[Web](https://example.com)");
     expect(out).toContain("![Img](https://example.com/a.png)");
-    expect(out).toContain("return <MyWidget />; // [Keep](/home/tty123/raw.ts)");
+    expect(out).toContain("return <MyWidget />; // [Keep](/home/user/raw.ts)");
     expect(out).toContain("<details open>");
   });
 
@@ -165,7 +165,7 @@ describe("Telegram Rich Renderer", () => {
         ownerUserId: 1,
         threadId: 100,
         runtimeId: "antigravity-cli",
-        workspaceRoot: "/home/tty123/projects/go/simhub-MDD",
+        workspaceRoot: "/home/user/projects/demo-project",
         acpSessionId: "acp-1",
         title: "init",
         approvalMode: "auto_all",
@@ -248,7 +248,7 @@ describe("Telegram Rich Renderer", () => {
       lastActivityAt: 0,
     };
 
-    expect(formatTopicTitle(baseView)).toBe("调试数据库 · Antigravity (simhub-MDD)");
+    expect(formatTopicTitle(baseView)).toBe("调试数据库 · Antigravity (demo-project)");
     const status = buildStatusRichMessage(baseView);
     expect(status.fallbackPlain).toContain("调试数据库");
     expect(status.fallbackPlain).toContain("25.0k / 1.0M (3%)");

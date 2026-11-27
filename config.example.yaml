@@ -28,14 +28,13 @@ telegram:
   replyKeyboardQuickBar: false
 
 workspaces:
-  defaultWorkspace: "/home/tty123/projects/javascript/tele_bot"
+  defaultWorkspace: "/path/to/projects/tele_bot"
   presets:
-    tele_bot: "/home/tty123/projects/javascript/tele_bot"
-    acp_client: "/home/tty123/projects/javascript/acp-client"
-    agy_acp_map: "/home/tty123/projects/javascript/agy-acp-map"
+    tele_bot: "/path/to/projects/tele_bot"
+    my_app: "/path/to/projects/my_app"
   allowCustomPaths: true
   allowedRoots:
-    - "/home/tty123/projects"
+    - "/path/to/projects"
 
 runtimes:
   # Primary default runtime

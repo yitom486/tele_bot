@@ -103,7 +103,7 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
             chatId,
             threadId,
             richMessage: {
-              markdown: `✍️ 请直接发送一个本机目录绝对路径（例如 \`/home/tty123/projects/...\`），5 分钟内有效。`,
+              markdown: `✍️ 请直接发送一个本机目录绝对路径（例如 \`/path/to/your/project\`），5 分钟内有效。`,
             },
             fallbackPlain: "请直接发送一个本机目录绝对路径。",
             preferRich: config.telegram.preferRichMessages,

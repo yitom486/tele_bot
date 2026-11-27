@@ -32,7 +32,7 @@ describe("Bot API 10.4 Interactive Control Panel Widget", () => {
         ownerUserId: 1,
         threadId: 2,
         runtimeId: "antigravity-cli",
-        workspaceRoot: "/home/tty123/projects/very-long-workspace-folder-name-that-might-overflow",
+        workspaceRoot: "/home/user/projects/very-long-workspace-folder-name-that-might-overflow",
         acpSessionId: "acp-1",
         title: "Title",
         approvalMode: "auto_all",

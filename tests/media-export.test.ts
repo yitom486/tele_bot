@@ -135,6 +135,32 @@ describe("Mermaid signed HTTPS export & Telegram document delivery", () => {
       // PNG magic header
       expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
+      // 3b. WYSIWYG PNG export using rendered Mini App <svg> + theme/backgroundColor (safely strips <script>)
+      const wysiwygSvg =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 240 120"><script>alert(1)</script><rect x="8" y="8" width="224" height="104" rx="8" fill="#dbeafe" stroke="#2563eb"/><text x="120" y="66" text-anchor="middle" fill="#1e3a8a" font-size="16">MiniApp View</text></svg>';
+      const wysiwygRes = await fetch(`${base}/api/export/mermaid`, {
+        method: "POST",
+        headers: ownerHeaders,
+        body: JSON.stringify({
+          format: "png",
+          source: mmdSource,
+          svg: wysiwygSvg,
+          theme: "light",
+          backgroundColor: "#ffffff",
+          fileName: "arch-wysiwyg",
+        }),
+      });
+      expect(wysiwygRes.status).toBe(200);
+      const wysiwygJson = (await wysiwygRes.json()) as MermaidExportResponseDto;
+      expect(wysiwygJson.fileName).toBe("arch-wysiwyg.png");
+      const wysiwygDl = await fetch(`${base}${wysiwygJson.downloadUrl}`);
+      expect(wysiwygDl.status).toBe(200);
+      const wysiwygBytes = new Uint8Array(await wysiwygDl.arrayBuffer());
+      expect([wysiwygBytes[0], wysiwygBytes[1], wysiwygBytes[2], wysiwygBytes[3]]).toEqual([
+        0x89, 0x50, 0x4e, 0x47,
+      ]);
+      expect(Buffer.compare(Buffer.from(bytes), Buffer.from(wysiwygBytes))).not.toBe(0);
+
       // 4. Cross-user deliverToChat is rejected with 403
       const forbiddenDeliver = await fetch(`${base}/api/export/mermaid`, {
         method: "POST",

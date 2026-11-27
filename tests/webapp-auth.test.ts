@@ -29,14 +29,14 @@ describe("WebApp initData auth & workspace path sandbox", () => {
   test("verifies valid Telegram HMAC-SHA256 initData and enforces allowedUserIds", () => {
     const token = "123456:ABC-DEF-test-token";
     const cfg = AppConfigSchema.parse({
-      telegram: { botToken: token, allowedUserIds: [5700217151] },
+      telegram: { botToken: token, allowedUserIds: [123456789] },
     });
 
-    const validInit = buildSignedInitData(token, { id: 5700217151, first_name: "Tom" });
+    const validInit = buildSignedInitData(token, { id: 123456789, first_name: "Alice" });
     const parsed = verifyTelegramInitData(validInit, token);
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.data.user.id).toBe(5700217151);
+      expect(parsed.data.user.id).toBe(123456789);
     }
 
     const reqAllowed = new Request("http://127.0.0.1:8788/api/bootstrap", {
@@ -58,13 +58,13 @@ describe("WebApp initData auth & workspace path sandbox", () => {
     expect(verifyTelegramInitData(tampered, token).ok).toBe(false);
 
     // Expired auth_date -> invalid
-    const expired = buildSignedInitData(token, { id: 5700217151 }, 1_000_000);
+    const expired = buildSignedInitData(token, { id: 123456789 }, 1_000_000);
     expect(verifyTelegramInitData(expired, token).ok).toBe(false);
 
     // devBypass is allowed only for pure direct localhost, NEVER behind Cloudflare Tunnel / proxy headers
     const cfgWithBypass = AppConfigSchema.parse({
-      telegram: { botToken: token, allowedUserIds: [5700217151] },
-      webapp: { devBypassUserId: 5700217151 },
+      telegram: { botToken: token, allowedUserIds: [123456789] },
+      webapp: { devBypassUserId: 123456789 },
     });
     const directBypass = new Request("http://127.0.0.1:8788/api/bootstrap", {
       headers: { "x-dev-bypass": "1" },

@@ -322,7 +322,7 @@ export async function createIntegrationHarness(opts?: {
   approvalMode?: "auto_all" | "auto_readonly" | "ask";
   webhookSecret?: string;
 }): Promise<IntegrationHarness> {
-  const ownerId = opts?.ownerId ?? 5700217151;
+  const ownerId = opts?.ownerId ?? 123456789;
   const botToken = "888888:AAFakeTelegramBotTokenForBlackBoxTests";
   const rootDir = mkdtempSync(join(tmpdir(), "tele-bot-hex-e2e-"));
   const wsA = join(rootDir, "ws-alpha");

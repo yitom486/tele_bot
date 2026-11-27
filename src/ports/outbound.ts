@@ -165,6 +165,10 @@ export interface ChannelPresenterPort {
 
 export interface MermaidRenderPort {
   renderToPng(source: string): Promise<{ ok: true; png: Buffer } | { ok: false; error: string }>;
+  renderSvgToPng?(
+    svg: string,
+    options?: { theme?: "dark" | "light"; backgroundColor?: string },
+  ): Promise<{ ok: true; png: Buffer } | { ok: false; error: string }>;
 }
 
 export interface TerminalClientSink {
