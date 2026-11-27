@@ -10,11 +10,11 @@ import {
   type AcpConnectionStatus,
   type AcpPermissionOutcome,
   type AcpSessionRestoreMethod,
+  type AgentInitializeResponse,
   type AppError,
   type AppResourceReport,
   type Result,
 } from "@yitom/acp-client";
-import type { InitializeResponse } from "@agentclientprotocol/sdk";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
 import type { BotRepository, SessionRecord } from "../storage/repository";
 import {
@@ -34,9 +34,9 @@ import { resolveRuntimeInfo } from "./runtime-catalog";
 export interface AcpClientLike {
   readonly isConnected: boolean;
   readonly currentStatus: AcpConnectionStatus;
-  readonly initializeResponse: InitializeResponse | null;
+  readonly initializeResponse: AgentInitializeResponse | null;
   readonly resourceReport: AppResourceReport | null;
-  connect(): Promise<Result<{ status: AcpConnectionStatus; init: InitializeResponse }, AppError>>;
+  connect(): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>>;
   createSession(options?: {
     resumeSessionId?: string | null;
     mcpServers?: unknown[];

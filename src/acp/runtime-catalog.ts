@@ -2,10 +2,11 @@ import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
   BUILTIN_ACP_RUNTIMES,
+  emptyAcpAuthPreflight,
   findBuiltinAcpRuntime,
-  getAcpRuntimeAdapter,
+  getRuntimePlugin,
+  type AcpAuthPreflight,
   type AcpRuntimeInfo,
-  type CodexAuthPreflight,
 } from "@yitom/acp-client";
 import type { AppConfig, RuntimeOverrideConfig } from "../config/schema";
 
@@ -23,7 +24,7 @@ export interface RuntimeAvailability {
   command: string;
   commandFound: boolean;
   resolvedPath?: string;
-  auth: CodexAuthPreflight;
+  auth: AcpAuthPreflight;
   authReady: boolean;
   authHint?: string;
 }
@@ -138,15 +139,15 @@ export function checkRuntimeAvailability(
   const info = resolveRuntimeInfo(runtimeId, override);
   if (!info) return null;
 
-  const adapter = getAcpRuntimeAdapter(runtimeId);
+  const plugin = getRuntimePlugin(runtimeId);
   const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(override?.env ?? {}) };
 
   let commandFound = false;
   let resolvedPath: string | undefined;
 
-  if (adapter.resolveSpawnCommand) {
+  if (plugin.spawn?.resolveCommand) {
     try {
-      const resolved = adapter.resolveSpawnCommand();
+      const resolved = plugin.spawn.resolveCommand();
       if (resolved) {
         commandFound = true;
         resolvedPath = resolved.command;
@@ -164,15 +165,9 @@ export function checkRuntimeAvailability(
     }
   }
 
-  let auth: CodexAuthPreflight = {
-    codexHome: "",
-    hasCodexHome: false,
-    hasAuthFile: false,
-    hasApiKeyEnv: false,
-    looksLoggedIn: false,
-  };
+  let auth: AcpAuthPreflight = emptyAcpAuthPreflight();
   try {
-    auth = adapter.probeAuth();
+    auth = plugin.auth?.probeAuth?.() ?? emptyAcpAuthPreflight();
   } catch {
     // non-fatal
   }
@@ -182,7 +177,7 @@ export function checkRuntimeAvailability(
     info.requiredEnvKeys.some((k) => Boolean(mergedEnv[k]?.trim()));
   const authReady =
     auth.looksLoggedIn ||
-    Boolean(adapter.tryDirectSessionFirst) ||
+    Boolean(plugin.auth?.tryDirectSessionFirst) ||
     (info.requiredEnvKeys.length > 0 && hasRequiredEnv);
 
   return {

@@ -1,10 +1,9 @@
 import { methods } from "@agentclientprotocol/sdk";
-import type { InitializeResponse } from "@agentclientprotocol/sdk";
 import {
   AcpClient,
   AcpSessionHandle,
   findModelConfigOption,
-  getAcpRuntimeAdapter,
+  getRuntimePlugin,
   parseAcpConfigOptions,
   parseLoadSessionSupported,
   parsePromptCapabilities,
@@ -17,6 +16,7 @@ import {
   type AcpAvailableCommand,
   type AcpConfigOption,
   type AcpPermissionOutcome,
+  type AgentInitializeResponse,
   type AppError,
   type Result,
 } from "@yitom/acp-client";
@@ -104,7 +104,7 @@ export function extractSessionMeta(rawConfigOptions: unknown): NormalizedSession
 
 export function probeRuntimeCapabilities(params: {
   runtimeId: string;
-  initResponse: InitializeResponse | null;
+  initResponse: AgentInitializeResponse | null;
   configOptions: unknown;
   availableCommands?: AcpAvailableCommand[];
   quotaSupportedHint?: boolean;
@@ -136,7 +136,12 @@ export function probeRuntimeCapabilities(params: {
     supportsThinkingSwitch: Boolean(meta.thinkingOption),
     supportsModeSwitch: Boolean(meta.modeOption),
     supportsSlashCommands: Boolean(availableCommands && availableCommands.length > 0),
-    supportsQuota: params.quotaSupportedHint ?? (runtimeId === "antigravity-cli" || runtimeId === "agy" || runtimeId === "codex-acp" || runtimeId === "opencode" || runtimeId === "claude" || runtimeId === "cursor-cli" || runtimeId === "deepseek"),
+    supportsQuota:
+      params.quotaSupportedHint ??
+      (runtimeId === "codex-acp" ||
+        runtimeId === "opencode" ||
+        runtimeId === "claude" ||
+        runtimeId === "deepseek"),
     authMethods,
   };
 }
@@ -160,7 +165,7 @@ export async function authenticateCompat(
     return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "尚未连接到 Agent 服务端" } };
   }
   try {
-    await sdkRequest(client.agent, methods.agent.authenticate, { methodId });
+    await sdkRequest(client.agent as Parameters<typeof sdkRequest>[0], methods.agent.authenticate, { methodId });
     return { ok: true, value: undefined };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -169,8 +174,7 @@ export async function authenticateCompat(
 }
 
 /**
- * Compatibility wrapper for quota probing across runtimes:
- * Falls back to `probeAgyQuota` when `antigravity-cli` lacks a built-in probe on 0.1.14.
+ * Quota probing across runtimes via `AcpClient.getQuota()` (and plugin fallback).
  */
 export async function probeQuotaCompat(
   client: AcpClient,
@@ -184,15 +188,12 @@ export async function probeQuotaCompat(
     // ignore runtime probe failure
   }
 
-  if (runtimeId === "antigravity-cli") {
-    try {
-      const agyQuota = await getAcpRuntimeAdapter("agy").probeQuota?.({ sessionId });
-      if (agyQuota) {
-        return { ...agyQuota, runtimeId: "antigravity-cli" };
-      }
-    } catch {
-      // ignore if local Antigravity IDE language server isn't running
-    }
+  try {
+    const plugin = getRuntimePlugin(runtimeId);
+    const probed = await plugin.quota?.probeQuota({ sessionId });
+    if (probed) return probed;
+  } catch {
+    // ignore runtime probe failure
   }
   return null;
 }

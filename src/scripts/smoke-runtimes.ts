@@ -1,4 +1,4 @@
-import { ACP_CLIENT_VERSION, getAcpRuntimeAdapter } from "@yitom/acp-client";
+import { ACP_CLIENT_VERSION, getRuntimePlugin } from "@yitom/acp-client";
 import { checkRuntimeAvailability } from "../acp/runtime-catalog";
 import { AppConfigSchema } from "../config/schema";
 import { measureControlPanelWidget } from "../telegram/widget-panel";
@@ -25,9 +25,9 @@ async function main(): Promise<void> {
 
   console.log("\n=== Quota Probe Check (read-only) ===");
   const [agyQ, opQ, codexQ] = await Promise.allSettled([
-    getAcpRuntimeAdapter("agy").probeQuota?.() ?? Promise.resolve(null),
-    getAcpRuntimeAdapter("opencode").probeQuota?.() ?? Promise.resolve(null),
-    getAcpRuntimeAdapter("codex-acp").probeQuota?.() ?? Promise.resolve(null),
+    getRuntimePlugin("antigravity-cli").quota?.probeQuota() ?? Promise.resolve(null),
+    getRuntimePlugin("opencode").quota?.probeQuota() ?? Promise.resolve(null),
+    getRuntimePlugin("codex-acp").quota?.probeQuota() ?? Promise.resolve(null),
   ]);
   console.log("  antigravity-cli :", agyQ.status === "fulfilled" ? (agyQ.value ? "ok" : "null") : `err: ${agyQ.reason}`);
   console.log("  opencode        :", opQ.status === "fulfilled" ? (opQ.value ? "ok" : "null") : `err: ${opQ.reason}`);
