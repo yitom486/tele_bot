@@ -20,8 +20,50 @@ import type {
   ConnectionStatusDto,
   QuotaInfoDto,
   RuntimeEntryDto,
+  SessionRuntimeViewDto,
   SessionSummaryDto,
 } from "../shared/contracts";
+
+function toSessionRuntimeViewDto(view: SessionRuntimeSnapshot): SessionRuntimeViewDto {
+  return {
+    record: {
+      id: view.record.id,
+      chatId: view.record.chatId,
+      threadId: view.record.threadId,
+      runtimeId: view.record.runtimeId,
+      workspaceRoot: view.record.workspaceRoot,
+      acpSessionId: view.record.acpSessionId,
+      title: view.record.title,
+      customTitle: view.record.customTitle,
+      agentTitle: view.record.agentTitle,
+      titleLocked: view.record.titleLocked,
+      approvalMode: view.record.approvalMode,
+      codeMode: view.record.codeMode,
+      showThinking: view.record.showThinking,
+      showTools: view.record.showTools,
+    },
+    runtimeName: view.runtimeName,
+    connectionStatus: view.connectionStatus,
+    isTurnRunning: view.isTurnRunning,
+    capabilities: {
+      agentName: view.capabilities.agentName,
+      agentVersion: view.capabilities.agentVersion,
+      supportsResume: view.capabilities.supportsResume,
+      supportsLoad: view.capabilities.supportsLoad,
+      supportsImages: view.capabilities.supportsImages,
+      supportsCodeMode: view.capabilities.supportsCodeMode,
+      supportsModelSwitch: view.capabilities.supportsModelSwitch,
+      supportsThinkingSwitch: view.capabilities.supportsThinkingSwitch,
+      supportsModeSwitch: view.capabilities.supportsModeSwitch,
+      supportsQuota: view.capabilities.supportsQuota,
+    },
+    configOptions: view.configOptions,
+    meta: view.meta,
+    quota: view.quota,
+    contextUsage: view.contextUsage,
+    lastError: view.lastError,
+  };
+}
 
 export type { CreateIsolatedSessionParams, CreateIsolatedSessionResult };
 
@@ -79,11 +121,29 @@ export class SessionService implements SessionUseCases {
     });
   }
 
-  getBootstrapData(user: {
-    id: number;
-    first_name?: string;
-    username?: string;
-  }): BootstrapResponseDto {
+  getBootstrapData(
+    user: {
+      id: number;
+      first_name?: string;
+      username?: string;
+    },
+    options?: { sessionId?: string },
+  ): BootstrapResponseDto {
+    const sessions = this.listEnrichedSessions(user.id);
+    const requested = options?.sessionId
+      ? sessions.find((s) => s.id === options.sessionId)?.id
+      : undefined;
+    const initialSessionId =
+      requested ?? sessions.find((s) => s.isActiveDefault)?.id ?? sessions[0]?.id ?? null;
+
+    let initialSessionState: SessionRuntimeViewDto | null = null;
+    let initialTurns: BootstrapResponseDto["initialTurns"];
+    if (initialSessionId) {
+      initialTurns = this.deps.repo.listTurnsBySession(initialSessionId, 30, 0);
+      const view = this.deps.runtime.getRuntimeView(initialSessionId);
+      initialSessionState = view ? toSessionRuntimeViewDto(view) : null;
+    }
+
     return {
       user,
       workspaces: {
@@ -92,7 +152,10 @@ export class SessionService implements SessionUseCases {
         allowCustomPaths: this.deps.config.workspaces.allowCustomPaths,
       },
       runtimes: this.listRuntimeCatalog(),
-      sessions: this.listEnrichedSessions(user.id),
+      sessions,
+      initialSessionId,
+      initialSessionState,
+      initialTurns,
     };
   }
 

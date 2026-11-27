@@ -219,42 +219,45 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   };
 
   const start = async (): Promise<void> => {
-    const settingsRes = await applyBotSettings(bot.api, {
-      enableTopicSidebar: config.telegram.enableTopicSidebar,
-    });
-    if (!settingsRes.ok) {
-      console.warn("[tele_bot] setMySettings warning (continuing):", settingsRes.error);
-    }
-
-    await bot.api
-      .setMyCommands([
-        { command: "new", description: "新建隔离 Agent 会话话题" },
-        { command: "panel", description: "弹出或刷新交互式控制面板" },
-        { command: "status", description: "查看当前模型/思考/工作区/配额详情" },
-        { command: "model", description: "一屏切换模型、思考等级与模式" },
-        { command: "config", description: "修改动态配置与显示开关" },
-        { command: "rename", description: "重命名当前会话与侧边栏话题" },
-        { command: "approval", description: "切换工具权限审批策略" },
-        { command: "quota", description: "查询当前运行时配额" },
-        { command: "cmds", description: "查看当前 Agent 原生斜杠命令" },
-        { command: "sessions", description: "查看与切换活跃会话列表" },
-        { command: "stop", description: "中断当前正在生成的回复" },
-        { command: "auth", description: "查看或触发运行时登录认证" },
-        { command: "archive", description: "关闭并归档当前会话话题" },
-      ])
-      .catch((err) => console.warn("[tele_bot] setMyCommands warning:", err));
-
     sessionManager.startHealthLoop();
     notificationBus.startWebhook();
     httpServer.start();
 
     const publicWebUrl = config.webapp.enabled ? config.webapp.publicUrl.trim() : "";
-    if (config.webapp.setMenuButton && publicWebUrl.startsWith("https://")) {
-      await applyChatMenuButtonSafe(bot.api, {
-        text: "🖥️ 工作台",
-        url: publicWebUrl,
-      });
-    }
+    void Promise.allSettled([
+      applyBotSettings(bot.api, {
+        enableTopicSidebar: config.telegram.enableTopicSidebar,
+      }).then((settingsRes) => {
+        if (!settingsRes.ok) {
+          console.warn("[tele_bot] setMySettings warning (continuing):", settingsRes.error);
+        }
+      }),
+      bot.api
+        .setMyCommands([
+          { command: "new", description: "新建隔离 Agent 会话话题" },
+          { command: "panel", description: "弹出或刷新交互式控制面板" },
+          { command: "status", description: "查看当前模型/思考/工作区/配额详情" },
+          { command: "model", description: "一屏切换模型、思考等级与模式" },
+          { command: "config", description: "修改动态配置与显示开关" },
+          { command: "rename", description: "重命名当前会话与侧边栏话题" },
+          { command: "approval", description: "切换工具权限审批策略" },
+          { command: "quota", description: "查询当前运行时配额" },
+          { command: "cmds", description: "查看当前 Agent 原生斜杠命令" },
+          { command: "sessions", description: "查看与切换活跃会话列表" },
+          { command: "stop", description: "中断当前正在生成的回复" },
+          { command: "auth", description: "查看或触发运行时登录认证" },
+          { command: "archive", description: "关闭并归档当前会话话题" },
+        ])
+        .catch((err) => console.warn("[tele_bot] setMyCommands warning:", err)),
+      ...(config.webapp.setMenuButton && publicWebUrl.startsWith("https://")
+        ? [
+            applyChatMenuButtonSafe(bot.api, {
+              text: "🖥️ 工作台",
+              url: publicWebUrl,
+            }),
+          ]
+        : []),
+    ]);
 
     console.info(
       `[tele_bot] Starting bot (defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,

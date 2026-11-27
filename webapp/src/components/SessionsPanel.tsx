@@ -23,7 +23,7 @@ import { useWorkbenchStore } from "@/stores/workbench-store";
 
 export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => void }) {
   const bootstrap = useBootstrap();
-  const sessionsQuery = useSessions();
+  const sessionsQuery = useSessions({ enabled: bootstrap.isFetchedAfterMount });
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const sessionSearch = useWorkbenchStore((s) => s.sessionSearch);

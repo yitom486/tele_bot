@@ -7,7 +7,8 @@ export function createBootstrapRoutes(sessionUseCases: SessionUseCases): Hono<Ap
 
   route.get("/bootstrap", (c) => {
     const user = c.get("user");
-    return c.json(sessionUseCases.getBootstrapData(user));
+    const sessionId = c.req.query("sessionId")?.trim() || undefined;
+    return c.json(sessionUseCases.getBootstrapData(user, { sessionId }));
   });
 
   return route;

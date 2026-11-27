@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { Hono } from "hono";
+import { compress } from "hono/compress";
 import type { AppConfig } from "../config/schema";
 import { SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
 import type {
@@ -75,6 +76,8 @@ function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
 export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
   const distDir = deps.distDir ?? resolve(process.cwd(), "webapp", "dist");
   const app = new Hono<AppHonoEnv>();
+
+  app.use("*", compress());
 
   app.use("*", async (c, next) => {
     await next();

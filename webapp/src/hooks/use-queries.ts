@@ -1,19 +1,95 @@
+import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api } from "@/lib/api";
+import { getTelegramCacheUserKey } from "@/lib/telegram";
 
-export function useBootstrap() {
+const BOOT_CACHE_PREFIX = "tele_bot:boot:v1:";
+
+function getBootCacheKey(): string {
+  return `${BOOT_CACHE_PREFIX}${getTelegramCacheUserKey()}`;
+}
+
+function readBootCache(): BootstrapResponse | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const raw = window.localStorage.getItem(getBootCacheKey());
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as BootstrapResponse;
+    if (!parsed || !Array.isArray(parsed.sessions)) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeBootCache(data: BootstrapResponse): void {
+  if (typeof window === "undefined") return;
+  try {
+    const compact: BootstrapResponse = {
+      ...data,
+      initialTurns: data.initialTurns?.slice(0, 15),
+    };
+    window.localStorage.setItem(getBootCacheKey(), JSON.stringify(compact));
+  } catch {
+    // ignore storage quota / private mode errors
+  }
+}
+
+export function useBootstrap(preferredSessionId?: string | null) {
+  const qc = useQueryClient();
+  const initialSessionRef = useRef(preferredSessionId ?? undefined);
+  const seededCacheRef = useRef(false);
+
   return useQuery({
     queryKey: ["bootstrap"],
-    queryFn: () => api.bootstrap(),
+    queryFn: async () => {
+      const res = await api.bootstrap(initialSessionRef.current);
+      qc.setQueryData<SessionSummary[]>(["sessions"], res.sessions);
+      if (res.initialSessionId && res.initialTurns) {
+        qc.setQueryData(["session-turns", res.initialSessionId], res.initialTurns);
+      }
+      if (res.initialSessionId && res.initialSessionState) {
+        qc.setQueryData(["session-state", res.initialSessionId], res.initialSessionState);
+      }
+      writeBootCache(res);
+      return res;
+    },
+    initialData: () => {
+      const cached = readBootCache();
+      if (cached && !seededCacheRef.current) {
+        seededCacheRef.current = true;
+        if (qc.getQueryData(["sessions"]) === undefined) {
+          qc.setQueryData<SessionSummary[]>(["sessions"], cached.sessions);
+        }
+        if (
+          cached.initialSessionId &&
+          cached.initialTurns &&
+          qc.getQueryData(["session-turns", cached.initialSessionId]) === undefined
+        ) {
+          qc.setQueryData(["session-turns", cached.initialSessionId], cached.initialTurns);
+        }
+        if (
+          cached.initialSessionId &&
+          cached.initialSessionState &&
+          qc.getQueryData(["session-state", cached.initialSessionId]) === undefined
+        ) {
+          qc.setQueryData(["session-state", cached.initialSessionId], cached.initialSessionState);
+        }
+      }
+      return cached;
+    },
+    initialDataUpdatedAt: 0,
     staleTime: 10_000,
   });
 }
 
-export function useSessions() {
+export function useSessions(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ["sessions"],
     queryFn: () => api.listSessions().then((r) => r.sessions),
-    staleTime: 5_000,
+    enabled: options?.enabled ?? true,
+    staleTime: 10_000,
   });
 }
 
@@ -22,7 +98,7 @@ export function useSessionState(sessionId: string | null, connect = false) {
     queryKey: ["session-state", sessionId],
     queryFn: () => api.getSessionState(sessionId!, connect).then((r) => r.view),
     enabled: Boolean(sessionId),
-    staleTime: 3_000,
+    staleTime: 10_000,
   });
 }
 
@@ -31,7 +107,7 @@ export function useSessionTurns(sessionId: string | null) {
     queryKey: ["session-turns", sessionId],
     queryFn: () => api.listTurns(sessionId!).then((r) => r.turns),
     enabled: Boolean(sessionId),
-    staleTime: 3_000,
+    staleTime: 10_000,
   });
 }
 

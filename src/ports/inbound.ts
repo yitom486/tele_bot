@@ -68,11 +68,14 @@ export interface ExternalNotificationInput {
 export interface SessionUseCases {
   listRuntimeCatalog(): RuntimeEntryDto[];
   listEnrichedSessions(userId: number, limit?: number): SessionSummaryDto[];
-  getBootstrapData(user: {
-    id: number;
-    first_name?: string;
-    username?: string;
-  }): BootstrapResponseDto;
+  getBootstrapData(
+    user: {
+      id: number;
+      first_name?: string;
+      username?: string;
+    },
+    options?: { sessionId?: string },
+  ): BootstrapResponseDto;
   getActiveSessionRecord(sessionId: string): SessionRecord | null;
   getSessionOwnerId(sessionId: string): number | null;
   getLatestChatId(userId?: number): number | null;

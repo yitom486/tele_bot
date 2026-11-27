@@ -51,7 +51,10 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  bootstrap: () => apiFetch<BootstrapResponse>("/api/bootstrap"),
+  bootstrap: (sessionId?: string) =>
+    apiFetch<BootstrapResponse>(
+      sessionId ? `/api/bootstrap?sessionId=${encodeURIComponent(sessionId)}` : "/api/bootstrap",
+    ),
   listSessions: () => apiFetch<{ sessions: SessionSummary[] }>("/api/sessions"),
   createSession: (payload: { runtimeId: string; workspacePath: string }) =>
     apiFetch<{ ok: boolean; session: SessionSummary }>("/api/sessions", {

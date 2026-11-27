@@ -169,6 +169,9 @@ export interface BootstrapResponseDto {
   };
   runtimes: RuntimeEntryDto[];
   sessions: SessionSummaryDto[];
+  initialSessionId?: string | null;
+  initialSessionState?: SessionRuntimeViewDto | null;
+  initialTurns?: TurnRecordDto[];
 }
 
 export interface WorkspaceDirEntryDto {

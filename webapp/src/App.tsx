@@ -25,14 +25,15 @@ const TabLoadingFallback = () => (
 export function App() {
   useRealtimeSocket();
 
-  const bootstrap = useBootstrap();
-  const sessionsQuery = useSessions();
   const activeTab = useWorkbenchStore((s) => s.activeTab);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
   const [terminalMounted, setTerminalMounted] = useState(false);
+
+  const bootstrap = useBootstrap(selectedSessionId);
+  const sessionsQuery = useSessions({ enabled: bootstrap.isFetchedAfterMount });
 
   const sessions = sessionsQuery.data ?? bootstrap.data?.sessions ?? [];
 
@@ -44,10 +45,15 @@ export function App() {
 
   useEffect(() => {
     if (!selectedSessionId && sessions.length > 0) {
-      const def = sessions.find((s) => s.isActiveDefault) ?? sessions[0];
+      const def =
+        (bootstrap.data?.initialSessionId
+          ? sessions.find((s) => s.id === bootstrap.data?.initialSessionId)
+          : undefined) ??
+        sessions.find((s) => s.isActiveDefault) ??
+        sessions[0];
       selectSession(def.id);
     }
-  }, [selectedSessionId, sessions, selectSession]);
+  }, [selectedSessionId, sessions, bootstrap.data?.initialSessionId, selectSession]);
 
   const currentSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
 

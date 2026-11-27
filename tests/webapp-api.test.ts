@@ -88,10 +88,20 @@ describe("Hono AppHttpServer endpoints", () => {
       const authHeaders = { "x-telegram-init-data": signInitData(botToken, 42) };
       const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
 
-      const boot = await fetch(`${base}/api/bootstrap`, { headers: authHeaders });
+      const boot = await fetch(`${base}/api/bootstrap?sessionId=${session.id}`, {
+        headers: { ...authHeaders, "accept-encoding": "gzip" },
+      });
       expect(boot.status).toBe(200);
-      const bootJson = (await boot.json()) as { sessions: Array<{ id: string }> };
+      const bootJson = (await boot.json()) as {
+        sessions: Array<{ id: string }>;
+        initialSessionId?: string | null;
+        initialSessionState?: { record: { id: string } } | null;
+        initialTurns?: Array<{ id: string }>;
+      };
       expect(bootJson.sessions[0].id).toBe(session.id);
+      expect(bootJson.initialSessionId).toBe(session.id);
+      expect(bootJson.initialSessionState?.record.id).toBe(session.id);
+      expect(bootJson.initialTurns?.[0]?.id).toBe(turn.id);
 
       const turnsRes = await fetch(`${base}/api/sessions/${session.id}/turns`, {
         headers: authHeaders,

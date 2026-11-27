@@ -102,6 +102,16 @@ export function getDeepLinkParams(): { sessionId?: string; turnId?: string } {
   };
 }
 
+export function getTelegramCacheUserKey(): string {
+  const unsafeId = (
+    window as unknown as { Telegram?: { WebApp?: { initDataUnsafe?: { user?: { id?: number } } } } }
+  ).Telegram?.WebApp?.initDataUnsafe?.user?.id;
+  if (typeof unsafeId === "number" && Number.isFinite(unsafeId)) {
+    return String(unsafeId);
+  }
+  return isDevBypassEnabled() ? "dev" : "anon";
+}
+
 export function haptic(kind: "light" | "medium" | "success" | "error" = "light"): void {
   const hf = getTg()?.HapticFeedback;
   if (!hf) return;
