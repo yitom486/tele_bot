@@ -73,10 +73,13 @@ export const SessionConfigSchema = z.object({
   defaultApprovalMode: ApprovalModeSchema.default("auto_all"),
   idleTimeoutMs: z.number().int().min(60000).default(1_800_000),
   healthCheckIntervalMs: z.number().int().min(5000).default(60_000),
+  requestTimeoutMs: z.number().int().min(5000).default(120_000),
+  promptIdleTimeoutMs: z.number().int().min(0).default(300_000),
+  promptMaxDurationMs: z.number().int().min(0).default(0),
   dataDir: z.string().min(1).default("./data"),
   perTopicIsolation: z.boolean().default(true),
-  showThinkingDefault: z.boolean().default(true),
-  showToolsDefault: z.boolean().default(true),
+  showThinkingDefault: z.boolean().default(false),
+  showToolsDefault: z.boolean().default(false),
 });
 
 export const WebhookConfigSchema = z.object({

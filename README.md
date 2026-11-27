@@ -1,6 +1,6 @@
 # tele_bot — 多运行时 ACP Telegram 智能体控制台
 
-基于 **Bun + TypeScript**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.1.15`) 与 **grammY**（Telegram Bot API 10.1–10.5）构建的全功能、全可配置多运行时 ACP Agent Telegram 客户端。
+基于 **Bun + TypeScript**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.1.16`) 与 **grammY**（Telegram Bot API 10.1–10.5）构建的全功能、全可配置多运行时 ACP Agent Telegram 客户端。
 
 ---
 
@@ -106,7 +106,7 @@ bun run dev
 1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单，未授权用户无法触发任何消息/按钮/Widget）、`enableTopicSidebar`、`streamThrottleMs`（默认 `400`）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
 2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录）。
 3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
-4. **`session`**：`defaultApprovalMode`（默认 `auto_all`，可选 `auto_readonly` / `ask`）、`idleTimeoutMs`（默认 `1800000` ms = 30 分钟闲置断开子进程，SQLite 保留 `acpSessionId` 供自动恢复）、`healthCheckIntervalMs`（默认 `60000`）、`dataDir`（默认 `./data`）、`perTopicIsolation`、`showThinkingDefault`、`showToolsDefault`。
+4. **`session`**：`defaultApprovalMode`（默认 `auto_all`，可选 `auto_readonly` / `ask`）、`idleTimeoutMs`（默认 `1800000` ms = 30 分钟闲置断开子进程，SQLite 保留 `acpSessionId` 供自动恢复）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（控制面 RPC 超时，默认 `120000`）、`promptIdleTimeoutMs`（原生静默超时，收到事件/FS/终端活动自动重置，等待审批期间暂停，默认 `300000`）、`promptMaxDurationMs`（最大总时长上限，默认 `0` 不限制）、`dataDir`（默认 `./data`）、`perTopicIsolation`、`showThinkingDefault`（默认 `false` 仅状态）、`showToolsDefault`（默认 `false` 仅状态）。
 5. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及本地 `webhook`（`enabled`、`host`、`port`、`secret`）。
 
 ---

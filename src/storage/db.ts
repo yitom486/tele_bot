@@ -25,8 +25,8 @@ export function migrateDatabase(db: Database): void {
       title TEXT NOT NULL,
       approval_mode TEXT NOT NULL DEFAULT 'auto_all',
       code_mode TEXT NOT NULL DEFAULT 'off',
-      show_thinking INTEGER NOT NULL DEFAULT 1,
-      show_tools INTEGER NOT NULL DEFAULT 1,
+      show_thinking INTEGER NOT NULL DEFAULT 0,
+      show_tools INTEGER NOT NULL DEFAULT 0,
       config_snapshot_json TEXT,
       capabilities_json TEXT,
       status_message_id INTEGER,
@@ -51,8 +51,8 @@ export function migrateDatabase(db: Database): void {
       default_runtime_id TEXT,
       default_workspace TEXT,
       active_session_id TEXT,
-      show_thinking INTEGER NOT NULL DEFAULT 1,
-      show_tools INTEGER NOT NULL DEFAULT 1,
+      show_thinking INTEGER NOT NULL DEFAULT 0,
+      show_tools INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     );
 

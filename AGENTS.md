@@ -8,7 +8,7 @@ This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, st
 
 - **Runtime / Package Manager**: Bun (`package.json` uses `"type": "module"` and `"bun:sqlite"`).
 - **Primary Dependencies**:
-  - `@yitom/acp-client` (`^0.1.15` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
+  - `@yitom/acp-client` (`^0.1.16` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
   - `@agentclientprotocol/sdk`
   - `grammy` (`^1.48.0`, shipping Bot API 10.5 types in `@grammyjs/types`)
   - `zod`, `yaml`

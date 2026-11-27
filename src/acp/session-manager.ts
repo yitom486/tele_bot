@@ -276,6 +276,9 @@ export class SessionManager {
       clientInfo: { name: "tele_bot", version: "0.1.0" },
       proxy: override?.proxy,
       env: override?.env,
+      requestTimeoutMs: this.config.session.requestTimeoutMs,
+      promptIdleTimeoutMs: this.config.session.promptIdleTimeoutMs,
+      promptMaxDurationMs: this.config.session.promptMaxDurationMs,
       resources: override?.resources,
       callbacks: {
         onStatusChange: (status, detail) => {
@@ -522,7 +525,14 @@ export class SessionManager {
   async sendPrompt(
     sessionId: string,
     promptText: string,
-    options: { timeoutMs?: number; images?: Array<{ mimeType: string; data: string }> } | undefined,
+    options:
+      | {
+          timeoutMs?: number;
+          idleTimeoutMs?: number;
+          maxDurationMs?: number;
+          images?: Array<{ mimeType: string; data: string }>;
+        }
+      | undefined,
     sink: TurnEventSink,
   ): Promise<Result<unknown, AppError>> {
     const openRes = await this.openOrRestoreSession(sessionId);
@@ -539,8 +549,15 @@ export class SessionManager {
     entry.activeTurnSink = sink;
     entry.lastActivityAt = Date.now();
 
+    const promptOptions = {
+      idleTimeoutMs: options?.idleTimeoutMs ?? this.config.session.promptIdleTimeoutMs,
+      maxDurationMs: options?.maxDurationMs ?? this.config.session.promptMaxDurationMs,
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options?.images !== undefined ? { images: options.images } : {}),
+    };
+
     try {
-      const res = await entry.handle.prompt(promptText, options);
+      const res = await entry.handle.prompt(promptText, promptOptions);
       entry.lastActivityAt = Date.now();
       if (!res.ok) {
         entry.lastError = res.error.message;

@@ -1094,7 +1094,7 @@ export function registerBotHandlers(deps: RouterDeps): void {
           });
           await ctx
             .answerCallbackQuery({
-              text: `思考显示：${!cur.showThinking ? "开" : "关"}`,
+              text: `思考详情：${!cur.showThinking ? "开" : "关（仅状态）"}`,
             })
             .catch(() => undefined);
           await panelManager.refreshControlPanel(sessionId);
@@ -1119,7 +1119,7 @@ export function registerBotHandlers(deps: RouterDeps): void {
           });
           await ctx
             .answerCallbackQuery({
-              text: `工具轨迹：${!cur.showTools ? "开" : "关"}`,
+              text: `工具详情：${!cur.showTools ? "开" : "关（仅状态）"}`,
             })
             .catch(() => undefined);
           await panelManager.refreshControlPanel(sessionId);

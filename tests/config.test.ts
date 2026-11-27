@@ -14,6 +14,11 @@ describe("config schema & loader", () => {
       },
     });
     expect(cfg.session.defaultApprovalMode).toBe("auto_all");
+    expect(cfg.session.requestTimeoutMs).toBe(120_000);
+    expect(cfg.session.promptIdleTimeoutMs).toBe(300_000);
+    expect(cfg.session.promptMaxDurationMs).toBe(0);
+    expect(cfg.session.showThinkingDefault).toBe(false);
+    expect(cfg.session.showToolsDefault).toBe(false);
     expect(cfg.runtimes.defaultRuntime).toBe("antigravity-cli");
     expect(cfg.runtimes.enabled).toEqual(["antigravity-cli", "opencode", "codex-acp"]);
     expect(cfg.telegram.enableTopicSidebar).toBe(true);

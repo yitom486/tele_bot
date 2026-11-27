@@ -40,14 +40,50 @@ describe("Telegram Rich Renderer", () => {
     expect(out).toContain("<details open>");
   });
 
-  test("builds streaming draft with <tg-thinking> and footer", () => {
-    const draft = buildDraftRichMessage(
-      makeSnapshot({ phase: "thinking", answerMarkdown: "", elapsedSec: 15 }),
+  test("builds streaming draft with collapsed <details> when thinking/tools enabled, and status-only by default", () => {
+    const detailed = buildDraftRichMessage(
+      makeSnapshot({ phase: "thinking", answerMarkdown: "", elapsedSec: 15, showThinking: true, showTools: true }),
     );
-    expect(draft.richMessage.markdown).toContain("<tg-thinking>");
-    expect(draft.richMessage.markdown).toContain("15s");
-    expect(draft.richMessage.markdown).toContain("<footer>");
-    expect(draft.richMessage.markdown).toContain("thinking: High");
+    expect(detailed.richMessage.markdown).toContain("<tg-thinking>");
+    expect(detailed.richMessage.markdown).toContain("15s");
+    expect(detailed.richMessage.markdown).toContain("<footer>");
+    expect(detailed.richMessage.markdown).toContain("thinking: High");
+    expect(detailed.richMessage.markdown).toContain("<details><summary>💭 思考过程");
+    expect(detailed.richMessage.markdown).not.toContain("<details open>");
+
+    // Status-only default (showThinking=false, showTools=false): no raw thought or tool details leaked
+    const statusOnlyDraft = buildDraftRichMessage(
+      makeSnapshot({
+        phase: "tooling",
+        answerMarkdown: "",
+        elapsedSec: 20,
+        showThinking: false,
+        showTools: false,
+        thoughtText: "SECRET_THOUGHT_DETAIL",
+        tools: [{ id: "t1", title: "secret_tool_name", kind: "execute", status: "in_progress" }],
+        plan: [{ content: "secret plan step", status: "pending" }],
+      }),
+    );
+    expect(statusOnlyDraft.richMessage.markdown).toContain("<tg-thinking>🛠️ 正在调用工具… (第 1 步 · 20s)</tg-thinking>");
+    expect(statusOnlyDraft.richMessage.markdown).not.toContain("SECRET_THOUGHT_DETAIL");
+    expect(statusOnlyDraft.richMessage.markdown).not.toContain("secret_tool_name");
+    expect(statusOnlyDraft.richMessage.markdown).not.toContain("<details>");
+
+    const statusOnlyFinal = buildFinalRichMessages(
+      makeSnapshot({
+        showThinking: false,
+        showTools: false,
+        thoughtText: "SECRET_THOUGHT_DETAIL",
+        tools: [{ id: "t1", title: "secret_tool_name", kind: "read", status: "completed" }],
+        plan: [{ content: "secret plan step", status: "completed" }],
+        answerMarkdown: "Clean final body.",
+      }),
+    );
+    expect(statusOnlyFinal.messages[0].markdown).toContain("Clean final body.");
+    expect(statusOnlyFinal.messages[0].markdown).not.toContain("<details>");
+    expect(statusOnlyFinal.messages[0].markdown).not.toContain("SECRET_THOUGHT_DETAIL");
+    expect(statusOnlyFinal.messages[0].markdown).not.toContain("secret_tool_name");
+    expect(statusOnlyFinal.messages[0].markdown).toContain("🛠️ 1");
   });
 
   test("splits huge outputs cleanly under 32,768 chars and extracts attachments for >60k chars", () => {

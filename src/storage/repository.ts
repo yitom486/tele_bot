@@ -183,8 +183,8 @@ export class BotRepository {
         input.title,
         input.approvalMode ?? "auto_all",
         input.codeMode ?? "off",
-        input.showThinking === false ? 0 : 1,
-        input.showTools === false ? 0 : 1,
+        input.showThinking ? 1 : 0,
+        input.showTools ? 1 : 0,
         now,
         now,
       );
@@ -330,8 +330,8 @@ export class BotRepository {
       input.defaultWorkspace !== undefined ? input.defaultWorkspace : existing?.defaultWorkspace ?? null;
     const activeSessionId =
       input.activeSessionId !== undefined ? input.activeSessionId : existing?.activeSessionId ?? null;
-    const showThinking = input.showThinking !== undefined ? input.showThinking : existing?.showThinking ?? true;
-    const showTools = input.showTools !== undefined ? input.showTools : existing?.showTools ?? true;
+    const showThinking = input.showThinking !== undefined ? input.showThinking : existing?.showThinking ?? false;
+    const showTools = input.showTools !== undefined ? input.showTools : existing?.showTools ?? false;
 
     this.db
       .query(

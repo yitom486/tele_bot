@@ -59,10 +59,17 @@ session:
   idleTimeoutMs: 1800000
   # Health check interval for active ACP connections (ms)
   healthCheckIntervalMs: 60000
+  # Control-plane RPC timeout (ms)
+  requestTimeoutMs: 120000
+  # Activity-resettable prompt idle timeout (ms; resets on any ACP event/FS/terminal activity, pauses on approval prompts; 0 disables)
+  promptIdleTimeoutMs: 300000
+  # Optional hard total prompt duration ceiling (ms; 0 = unlimited)
+  promptMaxDurationMs: 0
   dataDir: "./data"
   perTopicIsolation: true
-  showThinkingDefault: true
-  showToolsDefault: true
+  # Default OFF: stream concise status only (<tg-thinking>) and keep final replies clean; toggle anytime via /config
+  showThinkingDefault: false
+  showToolsDefault: false
 
 notifications:
   notifyOnDisconnect: true

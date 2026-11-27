@@ -140,6 +140,8 @@ export function formatContextUsageText(usage?: ContextUsageInfo | null): string 
 
 export function formatFooterLine(snapshot: RichTurnSnapshot): string {
   const ctxText = formatContextUsageText(snapshot.contextUsage);
+  const compactToolsBadge =
+    !snapshot.showTools && snapshot.tools.length > 0 ? `🛠️ ${snapshot.tools.length}` : null;
   const parts = [
     snapshot.sessionName ? `💬 ${snapshot.sessionName}` : null,
     snapshot.runtimeName,
@@ -148,6 +150,7 @@ export function formatFooterLine(snapshot: RichTurnSnapshot): string {
     snapshot.modeLabel !== "—" ? `mode: ${snapshot.modeLabel}` : null,
     formatApprovalModeBadge(snapshot.approvalMode),
     ctxText ? `ctx: ${ctxText}` : null,
+    compactToolsBadge,
     `${snapshot.elapsedSec}s`,
   ].filter(Boolean);
   return parts.join(" · ");
@@ -191,29 +194,35 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
 
   if (snapshot.phase === "thinking" || snapshot.phase === "tooling" || !snapshot.answerMarkdown.trim()) {
     const activeTool = [...snapshot.tools].reverse().find((t) => t.status === "in_progress" || t.status === "pending");
-    const statusLabel = activeTool
-      ? `正在执行工具：${activeTool.title} (${snapshot.elapsedSec}s)`
-      : snapshot.phase === "thinking"
-        ? `思考中… (${snapshot.elapsedSec}s)`
-        : `生成中… (${snapshot.elapsedSec}s)`;
+    let statusLabel: string;
+    if (snapshot.phase === "tooling") {
+      statusLabel =
+        snapshot.showTools && activeTool
+          ? `🛠️ 正在执行工具：${activeTool.title} (${snapshot.elapsedSec}s)`
+          : `🛠️ 正在调用工具… (第 ${Math.max(1, snapshot.tools.length)} 步 · ${snapshot.elapsedSec}s)`;
+    } else if (snapshot.phase === "thinking") {
+      statusLabel = `💭 思考中… (${snapshot.elapsedSec}s)`;
+    } else {
+      statusLabel = `✍️ 生成回复中… (${snapshot.elapsedSec}s)`;
+    }
     sections.push(`<tg-thinking>${escapeBasicHtml(statusLabel)}</tg-thinking>`);
   }
 
   if (snapshot.showThinking && snapshot.thoughtText.trim()) {
-    const preview = snapshot.thoughtText.trim().slice(-2400);
+    const preview = snapshot.thoughtText.trim().slice(-1200);
     sections.push(
-      `<details open><summary>💭 思考过程 (${snapshot.thoughtText.length} 字)</summary>\n\n${escapeBasicHtml(preview)}\n\n</details>`,
+      `<details><summary>💭 思考过程 (${snapshot.thoughtText.length} 字)</summary>\n\n${escapeBasicHtml(preview)}\n\n</details>`,
     );
   }
 
   if (snapshot.showTools && snapshot.tools.length > 0) {
-    const toolList = formatToolsSummaryText(snapshot.tools.slice(-10));
+    const toolList = formatToolsSummaryText(snapshot.tools.slice(-8));
     sections.push(
-      `<details open><summary>🛠️ 工具执行 (${snapshot.tools.length} 项)</summary>\n\n${toolList}\n\n</details>`,
+      `<details><summary>🛠️ 工具执行 (${snapshot.tools.length} 项)</summary>\n\n${toolList}\n\n</details>`,
     );
   }
 
-  if (snapshot.plan.length > 0) {
+  if (snapshot.showTools && snapshot.plan.length > 0) {
     sections.push(
       `<details><summary>📋 任务计划 (${snapshot.plan.length} 步)</summary>\n\n${formatPlanSummaryText(snapshot.plan)}\n\n</details>`,
     );
@@ -320,7 +329,7 @@ export function buildFinalRichMessages(snapshot: RichTurnSnapshot): BuiltFinalRi
     );
   }
 
-  if (snapshot.plan.length > 0) {
+  if (snapshot.showTools && snapshot.plan.length > 0) {
     headerPreamble.push(
       `<details><summary>📋 任务计划 (${snapshot.plan.length} 步)</summary>\n\n${formatPlanSummaryText(snapshot.plan)}\n\n</details>`,
     );
@@ -446,7 +455,10 @@ export function buildStatusRichMessage(view: SessionRuntimeView): {
         [tableCell("思考等级"), tableCell(view.meta.thinkingLabel)],
         [tableCell("运行模式"), tableCell(view.meta.modeLabel)],
         [tableCell("审批策略"), tableCell(formatApprovalModeBadge(view.record.approvalMode))],
-        [tableCell("思考 / 工具显示"), tableCell(`${view.record.showThinking ? "显示思考" : "隐藏思考"} · ${view.record.showTools ? "显示工具" : "隐藏工具"}`)],
+        [
+          tableCell("思考 / 工具显示"),
+          tableCell(`${view.record.showThinking ? "显示思考详情" : "仅状态"} · ${view.record.showTools ? "显示工具详情" : "仅状态"}`),
+        ],
         ...(ctxText ? [[tableCell("上下文窗口"), tableCell(ctxText)]] : []),
         [tableCell("配额"), tableCell(quotaText)],
         [

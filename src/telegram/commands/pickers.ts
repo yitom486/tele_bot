@@ -251,7 +251,7 @@ export function buildConfigMenuPanel(
     `- **思考等级**: \`${view.meta.thinkingLabel}\``,
     `- **运行模式**: \`${view.meta.modeLabel}\``,
     `- **审批策略**: ${formatApprovalModeBadge(view.record.approvalMode)}`,
-    `- **显示设置**: 思考=${view.record.showThinking ? "开" : "关"} · 工具=${view.record.showTools ? "开" : "关"}`,
+    `- **显示设置**: 思考=${view.record.showThinking ? "开(详情)" : "关(仅状态)"} · 工具=${view.record.showTools ? "开(详情)" : "关(仅状态)"}`,
     view.configOptions.length === 0
       ? "\n> ℹ️ 该运行时当前未暴露额外的 ACP 动态配置项，以下提供审批与显示开关。"
       : null,
@@ -292,10 +292,10 @@ export function buildConfigMenuKeyboard(
   }
 
   kb.text(
-    `💭 思考显示: ${view.record.showThinking ? "开" : "关"}`,
+    `💭 思考详情: ${view.record.showThinking ? "开" : "关"}`,
     `sess:toggle_think:${sid}`,
   ).text(
-    `🛠️ 工具轨迹: ${view.record.showTools ? "开" : "关"}`,
+    `🛠️ 工具详情: ${view.record.showTools ? "开" : "关"}`,
     `sess:toggle_tools:${sid}`,
   ).row();
 

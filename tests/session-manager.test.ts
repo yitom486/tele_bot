@@ -140,10 +140,13 @@ describe("SessionManager isolation & approval routing", () => {
     expect(r2.ok).toBe(true);
     expect(promptAskCalls).toBe(1);
 
-    // Strictly isolated clients & workspaces
+    // Strictly isolated clients & workspaces + forwarded native timeout config
     expect(spawnedOptions.length).toBe(2);
     expect(spawnedOptions[0].workspaceRoot).toBe("/tmp/ws1");
     expect(spawnedOptions[1].workspaceRoot).toBe("/tmp/ws2");
+    expect(spawnedOptions[0].requestTimeoutMs).toBe(120_000);
+    expect(spawnedOptions[0].promptIdleTimeoutMs).toBe(300_000);
+    expect(spawnedOptions[0].promptMaxDurationMs).toBe(0);
 
     await manager.disposeAll();
     expect(disconnectedReasons).toEqual(["shutdown", "shutdown"]);
@@ -158,6 +161,7 @@ describe("SessionManager isolation & approval routing", () => {
     });
 
     const changedSessions: string[] = [];
+    let receivedPromptOptions: unknown;
     const manager = new SessionManager(
       config,
       repo,
@@ -172,7 +176,8 @@ describe("SessionManager isolation & approval routing", () => {
           sessionId: "acp-title-1",
           restoreMethod: "new",
           configOptions: [],
-          async prompt() {
+          async prompt(_text: string, promptOpts?: unknown) {
+            receivedPromptOptions = promptOpts;
             opts.callbacks?.onSessionUpdate?.({
               sessionId: "acp-title-1",
               update: { sessionUpdate: "usage_update", used: 12400, size: 1000000 },
@@ -239,6 +244,7 @@ describe("SessionManager isolation & approval routing", () => {
     expect(repo.getSessionById(s.id)?.agentTitle).toBe("帮我重构一下 路由模块");
 
     await manager.sendPrompt(s.id, "test", undefined, { onEvent: () => undefined });
+    expect(receivedPromptOptions).toEqual({ idleTimeoutMs: 300_000, maxDurationMs: 0 });
     let view = manager.getRuntimeView(s.id)!;
     expect(view.record.agentTitle).toBe("Agent 命名标题");
     expect(view.contextUsage).toEqual({ used: 12400, size: 1000000 });
