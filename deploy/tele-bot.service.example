@@ -2,14 +2,19 @@
 Description=tele_bot Multi-Runtime ACP Telegram Bot & Mini App Workbench
 After=network-online.target
 Wants=network-online.target
+# Optional: start after Cloudflare Tunnel user unit if configured:
+# After=network-online.target cloudflared-tele-bot.service
+# Wants=cloudflared-tele-bot.service
 
 [Service]
 Type=simple
-WorkingDirectory=/home/tty123/projects/javascript/tele_bot
-ExecStart=/home/tty123/.bun/bin/bun run start
+WorkingDirectory=%h/projects/javascript/tele_bot
+ExecStart=%h/.bun/bin/bun run start
 Restart=always
 RestartSec=3
-Environment=PATH=/home/tty123/.bun/bin:/home/tty123/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+TimeoutStopSec=15
+KillSignal=SIGTERM
+Environment=PATH=%h/.bun/bin:%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
 
 [Install]
 WantedBy=default.target

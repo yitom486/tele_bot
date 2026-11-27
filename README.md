@@ -186,7 +186,53 @@ bun run dev
 - **推荐：远程托管 Token + `systemd --user`**（在 Cloudflare 配置 `agent.yourdomain.com -> http://127.0.0.1:8788` 与 DNS CNAME，本机通过 `EnvironmentFile` 载入 `TUNNEL_TOKEN` 常驻运行）
 - **本地配置模式**：使用 `cloudflared tunnel login` / `create` / `route dns` 配合模板 [deploy/cloudflared-config.example.yml](./deploy/cloudflared-config.example.yml)
 
-接着在 `.env` 填入 `TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com`（或写入 `config.yaml` 的 `webapp.publicUrl`）并重启 `tele_bot`，机器人聊天左下角就会自动出现 **🖥️ 工作台** 入口，长回复末尾也会附带 **📖 全屏阅读与代码视图** 按钮。`tele_bot` 自身后台守护参考 [deploy/tele-bot.service.example](./deploy/tele-bot.service.example)，详细步骤见 [docs/OPERATIONS.md](./docs/OPERATIONS.md)。
+接着在 `.env` 填入 `TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com`（或写入 `config.yaml` 的 `webapp.publicUrl`）并重启 `tele_bot`，机器人聊天左下角就会自动出现 **🖥️ 工作台** 入口，长回复末尾也会附带 **📖 全屏阅读与代码视图** 按钮，详细隧道部署见 [docs/OPERATIONS.md](./docs/OPERATIONS.md)。
+
+### 后台常驻守护（`systemd --user`）
+
+推荐将 `tele_bot` 配置为 Linux 用户级 `systemd` 常驻进程，实现开机/后台自启、崩溃自动拉起、统一 `journalctl` 日志以及优雅停机清理子进程（模板见 [deploy/tele-bot.service.example](./deploy/tele-bot.service.example)）：
+
+1. 创建 `~/.config/systemd/user/tele-bot.service`（注意 `Environment=PATH` 须包含 `~/.bun/bin`、`~/.local/bin`（`agy`）与 `~/.opencode/bin`（`opencode`），并将 `WorkingDirectory` 改为本仓库实际路径）：
+
+```ini
+[Unit]
+Description=tele_bot Multi-Runtime ACP Telegram Bot & Mini App Workbench
+After=network-online.target cloudflared-tele-bot.service
+Wants=network-online.target cloudflared-tele-bot.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/javascript/tele_bot
+ExecStart=%h/.bun/bin/bun run start
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+Environment=PATH=%h/.bun/bin:%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target
+```
+
+2. 加载并启动常驻服务（启动前确认无手动前台 `bun run start` 残留）：
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now tele-bot.service
+# 开启用户态开机/注销后仍保活（只需执行一次，同时保障 cloudflared 常驻）
+sudo loginctl enable-linger "$USER"
+```
+
+3. 日常查看状态、查看日志与平滑更新：
+
+```bash
+systemctl --user status tele-bot.service
+journalctl --user -u tele-bot.service -f
+
+# 拉取代码 / 重建 Mini App 前端后重启：
+bun install && bun run web:install && bun run web:build
+systemctl --user restart tele-bot.service
+```
 
 ---
 
