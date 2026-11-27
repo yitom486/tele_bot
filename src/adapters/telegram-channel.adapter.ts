@@ -37,6 +37,11 @@ export class TelegramChannelAdapter implements ChannelPresenterPort {
     return createSessionTopic(this.deps.botApi, chatId, title);
   }
 
+  async reopenTopic(chatId: number, threadId: number): Promise<void> {
+    if (threadId <= 0) return;
+    await this.deps.botApi.reopenForumTopic(chatId, threadId).catch(() => undefined);
+  }
+
   async closeTopic(chatId: number, threadId: number): Promise<void> {
     await closeSessionTopic(this.deps.botApi, chatId, threadId);
   }

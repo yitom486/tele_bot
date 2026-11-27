@@ -144,11 +144,25 @@ export class SessionService implements SessionUseCases {
 
     const initialTitle = formatInitialSessionTitle(runtimeInfo.name, wsCheck.path);
 
+    const existingInCurrentThread =
+      params.currentThreadId > 0 ? repo.getSessionByThread(params.chatId, params.currentThreadId) : null;
+    // When invoked from inside an existing unbound Telegram Topic (threadId > 0 with no active session),
+    // bind directly to this Topic instead of spawning yet another Topic in the sidebar.
+    const shouldBindCurrentUnboundTopic =
+      params.currentThreadId > 0 && !existingInCurrentThread;
+
     let targetThreadId = params.currentThreadId;
     let topicCreated = false;
     let topicError: string | undefined;
 
-    if (shouldNotify && channel && config.telegram.enableTopicSidebar && params.isPrivateChat) {
+    if (shouldBindCurrentUnboundTopic && shouldNotify && channel) {
+      await channel.reopenTopic?.(params.chatId, targetThreadId).catch(() => undefined);
+    } else if (
+      shouldNotify &&
+      channel &&
+      config.telegram.enableTopicSidebar &&
+      params.isPrivateChat
+    ) {
       const topicRes = await channel.createTopic(params.chatId, initialTitle);
       if (topicRes.ok) {
         targetThreadId = topicRes.threadId;
@@ -158,7 +172,7 @@ export class SessionService implements SessionUseCases {
       }
     }
 
-    if (!topicCreated) {
+    if (!topicCreated && !shouldBindCurrentUnboundTopic) {
       const existing = repo.getSessionByThread(params.chatId, targetThreadId);
       if (existing) {
         await runtime.archiveSession(existing.id);
@@ -200,7 +214,19 @@ export class SessionService implements SessionUseCases {
       await channel.sendAndPinControlPanel(record.id).catch(() => undefined);
       await channel.syncTopicTitle(record.id).catch(() => undefined);
 
-      if (topicCreated && targetThreadId !== params.currentThreadId) {
+      if (shouldBindCurrentUnboundTopic) {
+        await channel.sendNotice({
+          chatId: params.chatId,
+          threadId: targetThreadId,
+          markdown: [
+            `✅ 已将当前话题直接绑定到隔离会话：**${initialTitle}**`,
+            `- Topic ID: \`#${targetThreadId}\``,
+            `- 工作区: \`${wsCheck.path}\``,
+            `- 现在可直接在当前话题继续对话。`,
+          ].join("\n"),
+          fallbackPlain: `✅ 已将当前话题绑定到隔离会话：${initialTitle} (Topic #${targetThreadId})`,
+        });
+      } else if (topicCreated && targetThreadId !== params.currentThreadId) {
         const botUsername = channel.getBotUsername();
         await channel.sendNotice({
           chatId: params.chatId,

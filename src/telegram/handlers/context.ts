@@ -145,14 +145,23 @@ export function createTelegramHandlerContext(deps: RouterDeps): TelegramHandlerC
     const { session } = await resolveCurrentSession(ctx);
     if (!session) {
       const chatId = getChatId(ctx);
+      const threadId = getThreadId(ctx);
       if (chatId !== undefined) {
+        const promptMd =
+          threadId > 0
+            ? "当前话题尚未绑定活跃会话（可能已归档或尚未初始化）。请选择运行时与工作区，确认后将**直接绑定到当前话题**："
+            : "尚未创建任何 Agent 会话。请先选择一个运行时新建会话：";
+        const promptPlain =
+          threadId > 0
+            ? "当前话题尚未绑定活跃会话，请选择运行时与工作区以直接绑定到当前话题（或发送 /new）。"
+            : "尚未创建任何 Agent 会话。请发送 /new 创建新会话。";
         await sendRichMessageSafe(bot.api, {
           chatId,
-          threadId: getThreadId(ctx),
+          threadId,
           richMessage: {
-            markdown: "尚未创建任何 Agent 会话。请先选择一个运行时新建会话：",
+            markdown: promptMd,
           },
-          fallbackPlain: "尚未创建任何 Agent 会话。请发送 /new 创建新会话。",
+          fallbackPlain: promptPlain,
           preferRich: config.telegram.preferRichMessages,
           replyMarkup: buildRuntimePickerKeyboard(config, tokens, false),
         });

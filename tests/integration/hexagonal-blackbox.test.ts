@@ -412,4 +412,58 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       await h.dispose();
     }
   });
+
+  test("8. Unbound existing Topic binds directly to current threadId without spawning a new Topic", async () => {
+    const h = await createIntegrationHarness();
+    try {
+      const unboundThreadId = 777;
+
+      // 1. User sends message inside an unbound Topic -> bot replies inside #777 with runtime picker
+      await h.sendTelegramMessage(h.ownerId, "Hello in unbound topic", unboundThreadId);
+      expect(h.container.repo.listSessions()).toHaveLength(0);
+      expect(
+        h.apiCalls.some(
+          (c) =>
+            (c.method === "sendRichMessage" || c.method === "sendMessage") &&
+            Number(c.payload.message_thread_id ?? 0) === unboundThreadId &&
+            JSON.stringify(c.payload).includes("直接绑定到当前话题"),
+        ),
+      ).toBe(true);
+
+      // 2. Binding from inside #777 binds directly to #777 without calling createForumTopic
+      const beforeCreateCount = h.apiCalls.filter((c) => c.method === "createForumTopic").length;
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`, unboundThreadId);
+      const afterCreateCount = h.apiCalls.filter((c) => c.method === "createForumTopic").length;
+      expect(afterCreateCount).toBe(beforeCreateCount);
+
+      const bound = h.container.repo.getSessionByThread(h.ownerId, unboundThreadId)!;
+      expect(bound).not.toBeNull();
+      expect(bound.threadId).toBe(unboundThreadId);
+      expect(bound.workspaceRoot).toBe(h.wsA);
+      expect(
+        h.apiCalls.some(
+          (c) =>
+            c.method === "editForumTopic" &&
+            Number(c.payload.message_thread_id ?? 0) === unboundThreadId,
+        ),
+      ).toBe(true);
+
+      // Subsequent prompt inside #777 runs directly in that bound session
+      h.acp.nextScript = { answerChunks: ["Direct bind works!"] };
+      await h.sendTelegramMessage(h.ownerId, "Run in bound topic", unboundThreadId);
+      await h.waitForSessionIdle(bound.id);
+      expect(h.container.repo.listTurnsBySession(bound.id)[0].answerMarkdown).toBe(
+        "Direct bind works!",
+      );
+
+      // 3. Explicitly running /new while inside an ALREADY-bound Topic still creates a new isolated Topic
+      await h.sendTelegramMessage(h.ownerId, `/new opencode ${h.wsB}`, unboundThreadId);
+      expect(h.apiCalls.filter((c) => c.method === "createForumTopic").length).toBe(
+        beforeCreateCount + 1,
+      );
+      expect(h.container.repo.listSessions({ chatId: h.ownerId })).toHaveLength(2);
+    } finally {
+      await h.dispose();
+    }
+  });
 });

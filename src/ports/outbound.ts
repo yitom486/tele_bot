@@ -126,6 +126,7 @@ export interface ChannelPresenterPort {
     chatId: number,
     title: string,
   ): Promise<{ ok: true; threadId: number } | { ok: false; error: string }>;
+  reopenTopic?(chatId: number, threadId: number): Promise<void>;
   closeTopic(chatId: number, threadId: number): Promise<void>;
   sendNotice(params: {
     chatId: number;
