@@ -357,7 +357,7 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
     }
     const [cmdName, ...rest] = raw.split(/\s+/);
     const promptText = formatCommandPrompt(cmdName.replace(/^\//, ""), rest.join(" ") || undefined);
-    await turnService.executeTurn({
+    hctx.dispatchTurn({
       chatId: ctx.chat.id,
       inboundThreadId: getThreadId(ctx),
       sessionId: session.id,

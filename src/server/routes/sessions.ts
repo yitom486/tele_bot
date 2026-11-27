@@ -130,6 +130,9 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     if (!turnUseCases) {
       return c.json({ ok: false, error: "Turn service unavailable" }, 503);
     }
+    if (turnUseCases.isSessionTurnRunning(session.id)) {
+      return c.json({ ok: false, error: "当前会话正在生成中，请先停止或等待完成" }, 409);
+    }
     sessionUseCases.setActiveSession(user.id, session.id);
     void turnUseCases.executeTurn({
       chatId: session.chatId,

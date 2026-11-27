@@ -99,6 +99,7 @@ export interface SessionUseCases {
 export interface TurnUseCases {
   executeTurn(params: ExecuteTurnParams): Promise<void>;
   cancelTurn(sessionId: string): Promise<void>;
+  isSessionTurnRunning(sessionId: string): boolean;
   listTurns(sessionId: string, limit?: number, offset?: number): TurnRecord[];
   getTurnDetail(turnId: string): {
     turn: TurnRecord;

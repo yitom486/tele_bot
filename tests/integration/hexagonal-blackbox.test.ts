@@ -29,6 +29,14 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
 
       await h.sendTelegramMessage(h.ownerId, "请总结仓库结构", s.threadId);
 
+      // Verify WS observed turn_delta and turn_finished
+      const deltaEv = await ws.waitForEvent((e) => e.type === "turn_delta");
+      expect(deltaEv.type).toBe("turn_delta");
+      const finishEv = await ws.waitForEvent((e) => e.type === "turn_finished");
+      expect(finishEv.type).toBe("turn_finished");
+      await h.waitForSessionIdle(s.id);
+      ws.close();
+
       // Verify Telegram streaming drafts & final rich message delivery
       expect(h.apiCalls.some((c) => c.method === "sendRichMessageDraft")).toBe(true);
       expect(
@@ -38,13 +46,6 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
             Number(c.payload.message_thread_id ?? 0) === s.threadId,
         ),
       ).toBe(true);
-
-      // Verify WS observed turn_delta and turn_finished
-      const deltaEv = await ws.waitForEvent((e) => e.type === "turn_delta");
-      expect(deltaEv.type).toBe("turn_delta");
-      const finishEv = await ws.waitForEvent((e) => e.type === "turn_finished");
-      expect(finishEv.type).toBe("turn_finished");
-      ws.close();
 
       // Verify Mini App REST endpoints observe the exact persisted turn
       const bootRes = await h.apiFetch("/api/bootstrap");
@@ -192,9 +193,11 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
 
       h.acp.nextScript = { answerChunks: ["Alpha only answer"] };
       await h.sendTelegramMessage(h.ownerId, "Prompt for alpha", sAlpha.threadId);
+      await h.waitForSessionIdle(sAlpha.id);
 
       h.acp.nextScript = { answerChunks: ["Beta only answer"] };
       await h.sendTelegramMessage(h.ownerId, "Prompt for beta", sBeta.threadId);
+      await h.waitForSessionIdle(sBeta.id);
 
       const turnsAlpha = h.container.repo.listTurnsBySession(sAlpha.id);
       const turnsBeta = h.container.repo.listTurnsBySession(sBeta.id);
@@ -219,7 +222,7 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
         answerChunks: ["Executed after approval."],
       };
 
-      const turnPromise = h.sendTelegramMessage(h.ownerId, "Run command", session.threadId);
+      await h.sendTelegramMessage(h.ownerId, "Run command", session.threadId);
 
       // Wait until Telegram permission inline keyboard is emitted
       let permCallbackData = "";
@@ -241,7 +244,7 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       expect(permCallbackData).toMatch(/^perm:/);
 
       await h.clickTelegramCallback(h.ownerId, permCallbackData, 999, session.threadId);
-      await turnPromise;
+      await h.waitForSessionIdle(session.id);
 
       const afterPermTurns = h.container.repo.listTurnsBySession(session.id);
       expect(afterPermTurns[0].answerMarkdown).toBe("Executed after approval.");
@@ -327,6 +330,84 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
 
       const postDeleteState = await h.apiFetch(`/api/sessions/${session.id}/state`);
       expect(postDeleteState.status).toBe(404);
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test("7. Sequential grammY polling handles ask-mode approval, per-session busy guard, and /stop without deadlock", async () => {
+    const h = await createIntegrationHarness({ approvalMode: "ask" });
+    try {
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+      const session = h.container.repo.listSessions({ chatId: h.ownerId })[0];
+
+      // Part A: Simulate sequential polling (await each update in order) during ask-mode permission
+      h.acp.nextScript = {
+        toolCall: { id: "tc-seq", title: "npm test", kind: "execute", requirePermission: true },
+        answerChunks: ["Sequential approval succeeded."],
+      };
+
+      await h.runSequentialUpdates([
+        () => h.sendTelegramMessage(h.ownerId, "Run sequential command", session.threadId),
+        async () => {
+          let permCb = "";
+          for (let i = 0; i < 40; i++) {
+            for (const call of h.apiCalls) {
+              const markup = call.payload.reply_markup as
+                | { inline_keyboard?: Array<Array<{ callback_data?: string }>> }
+                | undefined;
+              const hit = markup?.inline_keyboard
+                ?.flat()
+                .find((b) => b.callback_data?.startsWith("perm:") && !b.callback_data.endsWith(":cancel"));
+              if (hit?.callback_data) {
+                permCb = hit.callback_data;
+                break;
+              }
+            }
+            if (permCb) break;
+            await new Promise((r) => setTimeout(r, 15));
+          }
+          expect(permCb).toMatch(/^perm:/);
+          await h.clickTelegramCallback(h.ownerId, permCb, 888, session.threadId);
+        },
+      ]);
+
+      await h.waitForSessionIdle(session.id);
+      expect(h.container.repo.listTurnsBySession(session.id)[0].answerMarkdown).toBe(
+        "Sequential approval succeeded.",
+      );
+
+      // Part B: Gated long turn -> sequential duplicate message gets busy notice + /stop cancels immediately
+      h.acp.resetGate();
+      h.acp.nextScript = { answerChunks: ["Gated long answer"], waitForGate: true };
+
+      const ws = await h.connectWs();
+      await h.sendTelegramMessage(h.ownerId, "Start long task", session.threadId);
+      await h.acp.waitUntilGateEntered();
+      expect(h.container.turnService.isSessionTurnRunning(session.id)).toBe(true);
+
+      // Duplicate prompt while running must NOT spawn a 2nd prompt and must warn the user
+      await h.sendTelegramMessage(h.ownerId, "Overlapping prompt", session.threadId);
+      expect(h.acp.spawned[0].prompts).toHaveLength(2);
+      expect(
+        h.apiCalls.some((c) => JSON.stringify(c.payload).includes("正在执行上一轮任务")),
+      ).toBe(true);
+
+      // Mini App POST /prompt while running must return 409
+      const conflictRes = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Overlapping from Mini App" }),
+      });
+      expect(conflictRes.status).toBe(409);
+
+      // /stop handled immediately while ACP gate is still held
+      await h.sendTelegramMessage(h.ownerId, "/stop", session.threadId);
+      await ws.waitForEvent((e) => e.type === "turn_finished");
+      await h.waitForSessionIdle(session.id);
+      ws.close();
+
+      expect(h.acp.spawned[0].cancelledCount).toBe(1);
+      expect(h.container.repo.listTurnsBySession(session.id)[0].phase).toBe("stopped");
     } finally {
       await h.dispose();
     }

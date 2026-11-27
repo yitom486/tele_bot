@@ -311,6 +311,8 @@ export interface IntegrationHarness {
     threadId?: number,
   ) => Promise<void>;
   sendStoppedGeneration: (chatId: number, draftId: number) => Promise<void>;
+  waitForSessionIdle: (sessionId: string, timeoutMs?: number) => Promise<void>;
+  runSequentialUpdates: (updates: Array<() => Promise<void>>) => Promise<void>;
   dispose: () => Promise<void>;
 }
 
@@ -596,6 +598,24 @@ export async function createIntegrationHarness(opts?: {
     });
   };
 
+  const waitForSessionIdle = async (sessionId: string, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!container.turnService.isSessionTurnRunning(sessionId)) {
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error(`Timed out waiting for session ${sessionId} turn to finish`);
+  };
+
+  /** Simulate grammY bot.start() strictly sequential update polling queue. */
+  const runSequentialUpdates = async (updates: Array<() => Promise<void>>) => {
+    for (const fn of updates) {
+      await fn();
+    }
+  };
+
   return {
     rootDir,
     wsA,
@@ -625,6 +645,8 @@ export async function createIntegrationHarness(opts?: {
     sendTelegramMessage,
     clickTelegramCallback,
     sendStoppedGeneration,
+    waitForSessionIdle,
+    runSequentialUpdates,
     dispose: async () => {
       await container.dispose();
       rmSync(rootDir, { recursive: true, force: true });

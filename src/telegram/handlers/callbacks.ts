@@ -178,7 +178,7 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
         case "cmd_run": {
           await ctx.answerCallbackQuery({ text: `执行 /${payload.commandName}` }).catch(() => undefined);
           const promptText = formatCommandPrompt(payload.commandName);
-          await turnService.executeTurn({
+          hctx.dispatchTurn({
             chatId,
             inboundThreadId: threadId,
             sessionId: payload.sessionId,

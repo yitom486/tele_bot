@@ -159,7 +159,7 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
     const finalPrompt = [text.trim(), ...appendedRefs].filter(Boolean).join("\n\n");
     if (!finalPrompt && images.length === 0) return;
 
-    await turnService.executeTurn({
+    hctx.dispatchTurn({
       chatId,
       inboundThreadId: threadId,
       sessionId: session.id,

@@ -1,6 +1,6 @@
 import type { Bot, Context } from "grammy";
 import type { SessionManager, SessionRuntimeView } from "../../acp/session-manager";
-import type { SessionUseCases, TurnUseCases } from "../../ports/inbound";
+import type { ExecuteTurnParams, SessionUseCases, TurnUseCases } from "../../ports/inbound";
 import type { EventBusPort } from "../../ports/outbound";
 import type { AppConfig } from "../../config/schema";
 import type { BotRepository, SessionRecord } from "../../storage/repository";
@@ -56,6 +56,7 @@ export interface TelegramHandlerContext {
   sendModelPicker: (chatId: number, threadId: number, view: SessionRuntimeView) => Promise<void>;
   sendConfigCenter: (chatId: number, threadId: number, view: SessionRuntimeView) => Promise<void>;
   promptForRename: (chatId: number, threadId: number, session: SessionRecord) => Promise<void>;
+  dispatchTurn: (params: ExecuteTurnParams) => void;
 }
 
 export function createTelegramHandlerContext(deps: RouterDeps): TelegramHandlerContext {
@@ -246,5 +247,20 @@ export function createTelegramHandlerContext(deps: RouterDeps): TelegramHandlerC
     sendModelPicker,
     sendConfigCenter,
     promptForRename,
+    dispatchTurn: (params: ExecuteTurnParams) => {
+      // Never await long-running ACP turns inside grammY sequential getUpdates handlers,
+      // otherwise /stop, stopped_message_generation, and permission callbacks would queue or deadlock.
+      void deps.turnService.executeTurn(params).catch((err) => {
+        console.error("[tele_bot] Background turn dispatch error:", err);
+        const msg = err instanceof Error ? err.message : String(err);
+        void sendRichMessageSafe(bot.api, {
+          chatId: params.chatId,
+          threadId: params.inboundThreadId,
+          richMessage: { markdown: `❌ **执行异常**：\`${msg.replace(/`/g, "'")}\`` },
+          fallbackPlain: `❌ 执行异常：${msg}`,
+          preferRich: config.telegram.preferRichMessages,
+        }).catch(() => undefined);
+      });
+    },
   };
 }
