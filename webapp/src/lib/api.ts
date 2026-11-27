@@ -3,6 +3,8 @@ import type {
   BootstrapResponseDto,
   ConfigOptionValueDto,
   ContextUsageDto,
+  MermaidExportFormat,
+  MermaidExportResponseDto,
   QuotaExtraWindowDto,
   QuotaInfoDto,
   QuotaWindowDto,
@@ -123,4 +125,16 @@ export const api = {
     ),
   gitDiff: (id: string) =>
     apiFetch<WorkspaceGitDiff>(`/api/sessions/${encodeURIComponent(id)}/git-diff`),
+  exportMermaid: (payload: {
+    format: MermaidExportFormat;
+    source: string;
+    svg?: string;
+    fileName?: string;
+    sessionId?: string;
+    deliverToChat?: boolean;
+  }) =>
+    apiFetch<MermaidExportResponseDto>("/api/export/mermaid", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

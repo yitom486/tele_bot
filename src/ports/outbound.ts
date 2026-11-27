@@ -153,6 +153,18 @@ export interface ChannelPresenterPort {
     title?: string;
     message: string;
   }): Promise<void>;
+  sendDocument?(params: {
+    chatId: number;
+    threadId?: number;
+    fileName: string;
+    mimeType: string;
+    data: Buffer;
+    caption?: string;
+  }): Promise<{ ok: true } | { ok: false; error: string }>;
+}
+
+export interface MermaidRenderPort {
+  renderToPng(source: string): Promise<{ ok: true; png: Buffer } | { ok: false; error: string }>;
 }
 
 export interface WorkspaceFsPort {

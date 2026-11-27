@@ -3,10 +3,12 @@ import type { Database } from "bun:sqlite";
 import { Bot } from "grammy";
 import { SessionManager, type AcpClientFactory } from "../acp/session-manager";
 import { AcpRuntimeAdapter } from "../adapters/acp-runtime.adapter";
+import { ChromeMermaidAdapter } from "../adapters/chrome-mermaid.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
 import { TelegramChannelAdapter } from "../adapters/telegram-channel.adapter";
 import { AppEventBus } from "../application/event-bus";
+import { MediaExportService } from "../application/media-export-service";
 import { NotificationService } from "../application/notification-service";
 import { SessionService } from "../application/session-service";
 import { TurnService } from "../application/turn-service";
@@ -148,6 +150,13 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     workspace: workspaceAdapter,
   });
 
+  const mermaidAdapter = new ChromeMermaidAdapter(mermaidRenderer);
+  const mediaExportService = new MediaExportService({
+    repo,
+    mermaid: mermaidAdapter,
+    channel: telegramChannel,
+  });
+
   const notificationBus = new NotificationBus(bot.api, config, repository);
 
   registerBotHandlers({
@@ -169,6 +178,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     turnUseCases: turnService,
     workspaceUseCases: workspaceService,
     notificationUseCases: notificationService,
+    mediaExportUseCases: mediaExportService,
     eventBus,
     distDir: options.distDir,
   });

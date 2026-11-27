@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import type { AppConfig } from "../config/schema";
 import { SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
 import type {
+  MediaExportUseCases,
   NotificationUseCases,
   SessionUseCases,
   TurnUseCases,
@@ -15,6 +16,7 @@ import type { LiveStreamDeltaDto, WebAppRealtimeEvent } from "../shared/contract
 import { authorizeWebAppRequest } from "../webapp/auth";
 import { type AppHonoEnv, createTelegramAuthMiddleware } from "./middleware/auth";
 import { createBootstrapRoutes } from "./routes/bootstrap";
+import { createDownloadRoutes, createExportRoutes } from "./routes/downloads";
 import { createSessionRoutes } from "./routes/sessions";
 import { createStaticRoutes } from "./routes/static";
 import { createTurnRoutes } from "./routes/turns";
@@ -32,6 +34,7 @@ export interface AppHttpServerDeps {
   turnUseCases: TurnUseCases;
   workspaceUseCases: WorkspaceUseCases;
   notificationUseCases?: NotificationUseCases;
+  mediaExportUseCases?: MediaExportUseCases;
   eventBus: EventBusPort;
   distDir?: string;
 }
@@ -103,6 +106,10 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
   );
   app.route("/api", createTurnRoutes(deps.sessionUseCases, deps.turnUseCases));
   app.route("/api", createWorkspaceRoutes(deps.workspaceUseCases));
+  if (deps.mediaExportUseCases) {
+    app.route("/api", createExportRoutes(deps.mediaExportUseCases));
+    app.route("/dl", createDownloadRoutes(deps.mediaExportUseCases));
+  }
   app.route("/", createStaticRoutes(distDir));
 
   return app;

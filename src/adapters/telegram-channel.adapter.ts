@@ -1,4 +1,4 @@
-import { InlineKeyboard, type Api, type RawApi } from "grammy";
+import { InlineKeyboard, InputFile, type Api, type RawApi } from "grammy";
 import type { AppConfig } from "../config/schema";
 import type { ChannelAlert, SessionRecord } from "../domain/models";
 import type {
@@ -165,5 +165,30 @@ export class TelegramChannelAdapter implements ChannelPresenterPort {
       fallbackPlain: params.title ? `${params.title}\n${params.message}` : params.message,
       preferRich: this.deps.config.telegram.preferRichMessages,
     });
+  }
+
+  async sendDocument(params: {
+    chatId: number;
+    threadId?: number;
+    fileName: string;
+    mimeType: string;
+    data: Buffer;
+    caption?: string;
+  }): Promise<{ ok: true } | { ok: false; error: string }> {
+    try {
+      await this.deps.botApi.sendDocument(
+        params.chatId,
+        new InputFile(params.data, params.fileName),
+        {
+          ...(params.threadId && params.threadId > 0
+            ? { message_thread_id: params.threadId }
+            : {}),
+          ...(params.caption ? { caption: params.caption } : {}),
+        },
+      );
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   }
 }

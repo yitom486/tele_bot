@@ -1,0 +1,172 @@
+import { randomBytes } from "node:crypto";
+import { isSessionOwnedByUser } from "../domain/rules";
+import type { ExportMermaidInput, MediaExportUseCases } from "../ports/inbound";
+import type {
+  ChannelPresenterPort,
+  MermaidRenderPort,
+  SessionRepositoryPort,
+} from "../ports/outbound";
+import type { MermaidExportFormat } from "../shared/contracts";
+
+interface StoredArtifact {
+  data: Buffer;
+  fileName: string;
+  mimeType: string;
+  expiresAt: number;
+}
+
+const MAX_ARTIFACTS = 64;
+const ARTIFACT_TTL_MS = 5 * 60_000;
+const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
+
+export interface MediaExportServiceDeps {
+  repo: SessionRepositoryPort;
+  mermaid?: MermaidRenderPort;
+  channel?: ChannelPresenterPort;
+}
+
+function sanitizeExportFileName(raw: string | undefined, format: MermaidExportFormat): string {
+  const base = (raw ?? "mermaid-diagram")
+    .replace(/\.[^.]+$/, "")
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return `${base || "mermaid-diagram"}.${format}`;
+}
+
+/**
+ * Exports Mermaid diagrams as PNG/SVG/MMD and manages short-lived signed download artifacts
+ * plus optional Telegram chat delivery.
+ */
+export class MediaExportService implements MediaExportUseCases {
+  private readonly store = new Map<string, StoredArtifact>();
+
+  constructor(private readonly deps: MediaExportServiceDeps) {}
+
+  private pruneExpired(now = Date.now()): void {
+    for (const [token, item] of this.store.entries()) {
+      if (item.expiresAt <= now) {
+        this.store.delete(token);
+      }
+    }
+  }
+
+  private putArtifact(artifact: StoredArtifact): string {
+    this.pruneExpired();
+    if (this.store.size >= MAX_ARTIFACTS) {
+      const oldest = this.store.keys().next().value;
+      if (oldest) this.store.delete(oldest);
+    }
+    const token = randomBytes(24).toString("hex");
+    this.store.set(token, artifact);
+    return token;
+  }
+
+  async exportMermaid(input: ExportMermaidInput): Promise<
+    | {
+        ok: true;
+        token: string;
+        fileName: string;
+        mimeType: string;
+        size: number;
+        sentToChat: boolean;
+      }
+    | { ok: false; status: 400 | 403 | 404 | 503; error: string }
+  > {
+    const source = input.source.trim();
+    if (!source) {
+      return { ok: false, status: 400, error: "Mermaid 源码不能为空" };
+    }
+
+    let data: Buffer;
+    let mimeType: string;
+
+    if (input.format === "mmd") {
+      data = Buffer.from(source, "utf8");
+      mimeType = "text/plain; charset=utf-8";
+    } else if (input.format === "svg") {
+      const svg = input.svg?.trim() ?? "";
+      if (!svg || !svg.includes("<svg")) {
+        return { ok: false, status: 400, error: "请先等待 Mermaid 图表渲染完成再导出 SVG" };
+      }
+      data = Buffer.from(svg, "utf8");
+      mimeType = "image/svg+xml; charset=utf-8";
+    } else {
+      if (!this.deps.mermaid) {
+        return { ok: false, status: 503, error: "服务端 Mermaid PNG 渲染器未启用" };
+      }
+      const res = await this.deps.mermaid.renderToPng(source);
+      if (!res.ok) {
+        return { ok: false, status: 503, error: res.error };
+      }
+      data = res.png;
+      mimeType = "image/png";
+    }
+
+    if (data.byteLength > MAX_ARTIFACT_BYTES) {
+      return { ok: false, status: 400, error: "导出文件超过 10 MB 上限" };
+    }
+
+    const fileName = sanitizeExportFileName(input.fileName, input.format);
+    let sentToChat = false;
+
+    if (input.deliverToChat) {
+      if (!input.sessionId) {
+        return { ok: false, status: 400, error: "发送到对话需要提供 sessionId" };
+      }
+      const session = this.deps.repo.getSessionById(input.sessionId);
+      if (!session || session.archived) {
+        return { ok: false, status: 404, error: "目标会话不存在或已归档" };
+      }
+      if (!isSessionOwnedByUser(session, input.userId)) {
+        return { ok: false, status: 403, error: "Forbidden: session belongs to another user" };
+      }
+      if (!this.deps.channel?.sendDocument) {
+        return { ok: false, status: 503, error: "Telegram 文档发送通道不可用" };
+      }
+      const sent = await this.deps.channel.sendDocument({
+        chatId: session.chatId,
+        threadId: session.threadId,
+        fileName,
+        mimeType,
+        data,
+        caption: `📊 Mermaid 导出：${fileName}`,
+      });
+      if (!sent.ok) {
+        return { ok: false, status: 503, error: `发送至 Telegram 失败：${sent.error}` };
+      }
+      sentToChat = true;
+    }
+
+    const token = this.putArtifact({
+      data,
+      fileName,
+      mimeType,
+      expiresAt: Date.now() + ARTIFACT_TTL_MS,
+    });
+
+    return {
+      ok: true,
+      token,
+      fileName,
+      mimeType,
+      size: data.byteLength,
+      sentToChat,
+    };
+  }
+
+  getDownloadArtifact(token: string): { data: Buffer; fileName: string; mimeType: string } | null {
+    this.pruneExpired();
+    const hit = this.store.get(token);
+    if (!hit) return null;
+    if (hit.expiresAt <= Date.now()) {
+      this.store.delete(token);
+      return null;
+    }
+    return {
+      data: hit.data,
+      fileName: hit.fileName,
+      mimeType: hit.mimeType,
+    };
+  }
+}

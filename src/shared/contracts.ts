@@ -224,3 +224,14 @@ export type WebAppRealtimeEvent =
   | { type: "quota_updated"; sessionId: string }
   | { type: "turn_delta"; payload: LiveStreamDeltaDto }
   | { type: "turn_finished"; turnId: string; sessionId: string };
+
+export type MermaidExportFormat = "svg" | "png" | "mmd";
+
+export interface MermaidExportResponseDto {
+  ok: true;
+  downloadUrl: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  sentToChat: boolean;
+}

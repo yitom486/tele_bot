@@ -9,6 +9,7 @@ import type {
 } from "../domain/models";
 import type {
   BootstrapResponseDto,
+  MermaidExportFormat,
   QuotaInfoDto,
   RuntimeEntryDto,
   SessionSummaryDto,
@@ -130,4 +131,31 @@ export interface NotificationUseCases {
   sendExternalNotification(
     input: ExternalNotificationInput,
   ): Promise<{ ok: true } | { ok: false; status: 400 | 503; error: string }>;
+}
+
+export interface ExportMermaidInput {
+  userId: number;
+  format: MermaidExportFormat;
+  source: string;
+  svg?: string;
+  fileName?: string;
+  sessionId?: string;
+  deliverToChat?: boolean;
+}
+
+export interface MediaExportUseCases {
+  exportMermaid(
+    input: ExportMermaidInput,
+  ): Promise<
+    | {
+        ok: true;
+        token: string;
+        fileName: string;
+        mimeType: string;
+        size: number;
+        sentToChat: boolean;
+      }
+    | { ok: false; status: 400 | 403 | 404 | 503; error: string }
+  >;
+  getDownloadArtifact(token: string): { data: Buffer; fileName: string; mimeType: string } | null;
 }

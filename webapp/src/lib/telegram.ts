@@ -12,11 +12,20 @@ export interface TelegramThemeParams {
 
 interface TelegramWebAppApi {
   initData?: string;
+  version?: string;
+  platform?: string;
   colorScheme?: "light" | "dark";
   viewportStableHeight?: number;
   themeParams?: TelegramThemeParams;
   ready?: () => void;
   expand?: () => void;
+  isVersionAtLeast?: (version: string) => boolean;
+  downloadFile?: (
+    params: { url: string; file_name: string },
+    callback?: (accepted: boolean) => void,
+  ) => void;
+  openLink?: (url: string) => void;
+  showAlert?: (message: string) => void;
   onEvent?: (event: string, handler: () => void) => void;
   HapticFeedback?: {
     impactOccurred?: (style: "light" | "medium" | "heavy") => void;
@@ -101,4 +110,63 @@ export function haptic(kind: "light" | "medium" | "success" | "error" = "light")
   } else {
     hf.impactOccurred?.(kind);
   }
+}
+
+export function isInsideTelegramWebApp(): boolean {
+  const tg = getTg();
+  return Boolean(tg && (tg.initData || (tg.platform && tg.platform !== "unknown")));
+}
+
+/**
+ * Triggers a native Telegram Bot API 8.0+ WebApp.downloadFile() download when inside
+ * Telegram, or a real HTTPS <a download> click in regular browsers.
+ */
+export async function triggerPlatformDownload(
+  url: string,
+  fileName: string,
+): Promise<{ ok: boolean; method: "telegram" | "browser" | "unsupported" }> {
+  const absUrl = new URL(url, window.location.origin).toString();
+  const tg = getTg();
+
+  if (isInsideTelegramWebApp()) {
+    const canNativeDownload =
+      typeof tg?.downloadFile === "function" &&
+      (typeof tg.isVersionAtLeast !== "function" || tg.isVersionAtLeast("8.0"));
+    if (canNativeDownload && tg?.downloadFile) {
+      return await new Promise((resolve) => {
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve({ ok: true, method: "telegram" });
+          }
+        }, 4000);
+        try {
+          tg.downloadFile!({ url: absUrl, file_name: fileName }, (accepted) => {
+            if (!settled) {
+              settled = true;
+              window.clearTimeout(timer);
+              resolve({ ok: accepted, method: "telegram" });
+            }
+          });
+        } catch {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timer);
+            resolve({ ok: false, method: "unsupported" });
+          }
+        }
+      });
+    }
+    return { ok: false, method: "unsupported" };
+  }
+
+  const a = document.createElement("a");
+  a.href = absUrl;
+  a.download = fileName;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  return { ok: true, method: "browser" };
 }
