@@ -259,4 +259,107 @@ describe("SessionManager isolation & approval routing", () => {
     await manager.disposeAll();
     db.close();
   });
+
+  test("suppresses disconnect alerts on intentional idle timeout while alerting on unexpected crashes", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+      session: { idleTimeoutMs: 60_000 },
+    });
+
+    const alerts: Array<{ sessionId: string; kind: string; message: string }> = [];
+    const statusCallbacks: Array<(status: any, detail?: string) => void> = [];
+
+    const manager = new SessionManager(
+      config,
+      repo,
+      {
+        onAsyncAlert: (alert) => {
+          alerts.push(alert);
+        },
+      },
+      (opts) => {
+        if (opts.callbacks?.onStatusChange) {
+          statusCallbacks.push(opts.callbacks.onStatusChange);
+        }
+        let connected = false;
+        const fakeHandle = {
+          sessionId: `acp-idle-${statusCallbacks.length}`,
+          restoreMethod: "new",
+          configOptions: [],
+          async prompt() {
+            return { ok: true, value: {} };
+          },
+          async cancel() {
+            return { ok: true, value: undefined };
+          },
+          async setConfigOption() {
+            return { ok: true, value: {} };
+          },
+          async getQuota() {
+            return null;
+          },
+          availableCommands: [],
+        } as unknown as AcpSessionHandle;
+
+        return {
+          get isConnected() {
+            return connected;
+          },
+          get currentStatus() {
+            return connected ? "connected" : "disconnected";
+          },
+          initializeResponse: { protocolVersion: 1, agentCapabilities: {} } as any,
+          resourceReport: null,
+          async connect() {
+            connected = true;
+            return {
+              ok: true,
+              value: { status: "connected", init: { protocolVersion: 1, agentCapabilities: {} } as any },
+            };
+          },
+          async createSession() {
+            return { ok: true, value: fakeHandle };
+          },
+          async getQuota() {
+            return null;
+          },
+          getAvailableCommands() {
+            return [];
+          },
+          async disconnect(reason) {
+            connected = false;
+            opts.callbacks?.onStatusChange?.("disconnected", reason);
+          },
+        };
+      },
+    );
+
+    const s = repo.createSessionRecord({
+      chatId: 1,
+      threadId: 50,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: "/tmp/ws-idle",
+      title: "[Antigravity · ws-idle]",
+    });
+
+    await manager.openOrRestoreSession(s.id);
+    // Force lastActivityAt back past idleTimeoutMs
+    (manager as any).managed.get(s.id).lastActivityAt = Date.now() - 120_000;
+
+    await manager.runHealthCheckTick();
+
+    // Idle timeout must NOT trigger an alarming disconnect alert
+    expect(alerts.filter((a) => a.kind === "disconnected")).toHaveLength(0);
+    expect(repo.listEventLogs(s.id).some((e) => e.kind === "session_idle")).toBe(true);
+
+    // Unexpected crash after reconnect MUST still emit a disconnect alert
+    await manager.openOrRestoreSession(s.id);
+    statusCallbacks[statusCallbacks.length - 1]("disconnected", "child process crashed with code 137");
+    expect(alerts.some((a) => a.kind === "disconnected" && a.message.includes("crashed"))).toBe(true);
+
+    await manager.disposeAll();
+    db.close();
+  });
 });

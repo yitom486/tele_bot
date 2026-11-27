@@ -110,7 +110,11 @@ interface ManagedSession {
   activeTurnSink: TurnEventSink | null;
   pendingPermissions: Map<AbortController, (outcome: AcpPermissionOutcome) => void>;
   connectLock: Promise<Result<SessionRuntimeView, AppError>> | null;
+  intentionalDisconnect: boolean;
 }
+
+const INTENTIONAL_DISCONNECT_REASONS =
+  /^(idle timeout|archived|manual reconnect|reconnecting|shutdown|closed|connect failed)$/i;
 
 export class SessionManager {
   private readonly managed = new Map<string, ManagedSession>();
@@ -172,6 +176,7 @@ export class SessionManager {
         activeTurnSink: null,
         pendingPermissions: new Map(),
         connectLock: null,
+        intentionalDisconnect: false,
       };
       this.managed.set(record.id, entry);
     } else {
@@ -260,6 +265,7 @@ export class SessionManager {
     }
 
     if (entry.client) {
+      entry.intentionalDisconnect = true;
       try {
         await entry.client.disconnect("reconnecting");
       } catch {
@@ -269,6 +275,7 @@ export class SessionManager {
       entry.handle = null;
     }
 
+    entry.intentionalDisconnect = false;
     const client = this.clientFactory({
       runtime: runtimeInfo,
       workspaceRoot: record.workspaceRoot,
@@ -291,11 +298,23 @@ export class SessionManager {
             });
           }
           if (status === "disconnected" && detail && !this.disposed) {
-            void this.listener.onAsyncAlert?.({
-              sessionId: record.id,
-              kind: "disconnected",
-              message: detail,
-            });
+            const isIntentional =
+              entry.intentionalDisconnect ||
+              INTENTIONAL_DISCONNECT_REASONS.test(detail.trim());
+            if (isIntentional) {
+              this.repo.appendEventLog({
+                sessionId: record.id,
+                kind: "session_idle",
+                summary: detail,
+              });
+              void this.listener.onConfigOrMetaChanged?.(record.id);
+            } else {
+              void this.listener.onAsyncAlert?.({
+                sessionId: record.id,
+                kind: "disconnected",
+                message: detail,
+              });
+            }
           }
         },
         onStderrLine: (line) => {
@@ -695,6 +714,7 @@ export class SessionManager {
   async reconnectSession(sessionId: string): Promise<Result<SessionRuntimeView, AppError>> {
     const entry = this.managed.get(sessionId);
     if (entry?.client) {
+      entry.intentionalDisconnect = true;
       this.abortPendingPermissions(entry);
       await entry.client.disconnect("manual reconnect").catch(() => undefined);
       entry.client = null;
@@ -706,6 +726,7 @@ export class SessionManager {
   async disconnectSession(sessionId: string, reason = "closed"): Promise<void> {
     const entry = this.managed.get(sessionId);
     if (!entry) return;
+    entry.intentionalDisconnect = true;
     this.abortPendingPermissions(entry);
     if (entry.client) {
       await entry.client.disconnect(reason).catch(() => undefined);
@@ -750,6 +771,7 @@ export class SessionManager {
 
       if (!entry.activeTurnSink && now - entry.lastActivityAt > idleTimeout) {
         await this.disconnectSession(sessionId, "idle timeout");
+        void this.listener.onConfigOrMetaChanged?.(sessionId);
       }
     }
   }
