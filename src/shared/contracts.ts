@@ -227,7 +227,7 @@ export type WebAppRealtimeEvent =
   | { type: "session_updated"; sessionId?: string }
   | { type: "quota_updated"; sessionId: string }
   | { type: "turn_delta"; payload: LiveStreamDeltaDto }
-  | { type: "turn_finished"; turnId: string; sessionId: string };
+  | { type: "turn_finished"; turnId: string; sessionId: string; turn?: TurnRecordDto };
 
 export type MermaidExportFormat = "svg" | "png" | "mmd";
 

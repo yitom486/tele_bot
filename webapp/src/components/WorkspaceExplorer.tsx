@@ -1,10 +1,9 @@
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 import { ChevronRight, FileText, Folder, GitBranch, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useWorkspaceFile,
@@ -13,10 +12,9 @@ import {
 } from "@/hooks/use-queries";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
-const WorkspaceTerminal = lazy(() => import("@/components/WorkspaceTerminal"));
-
 export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
   const [subTab, setSubTab] = useState("files");
+  const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const currentDir = useWorkbenchStore((s) => s.currentDir);
   const setCurrentDir = useWorkbenchStore((s) => s.setCurrentDir);
   const openFilePath = useWorkbenchStore((s) => s.openFilePath);
@@ -38,17 +36,24 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
 
   return (
     <Tabs value={subTab} onValueChange={setSubTab} className="flex flex-col h-full">
-      <TabsList className="w-fit">
-        <TabsTrigger value="files" className="gap-1">
-          <Folder className="h-3.5 w-3.5" /> 工作区文件
-        </TabsTrigger>
-        <TabsTrigger value="git" className="gap-1">
-          <GitBranch className="h-3.5 w-3.5" /> Git 状态 / Diff
-        </TabsTrigger>
-        <TabsTrigger value="terminal" className="gap-1">
-          <Terminal className="h-3.5 w-3.5" /> 终端
-        </TabsTrigger>
-      </TabsList>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <TabsList className="w-fit">
+          <TabsTrigger value="files" className="gap-1">
+            <Folder className="h-3.5 w-3.5" /> 工作区文件
+          </TabsTrigger>
+          <TabsTrigger value="git" className="gap-1">
+            <GitBranch className="h-3.5 w-3.5" /> Git 状态 / Diff
+          </TabsTrigger>
+        </TabsList>
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-8 gap-1.5 text-xs"
+          onClick={() => setActiveTab("terminal")}
+        >
+          <Terminal className="h-3.5 w-3.5" /> 打开终端
+        </Button>
+      </div>
 
       <TabsContent value="files" className="flex-1 min-h-0 flex flex-col gap-2">
         {/* Breadcrumb */}
@@ -204,21 +209,6 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
             )}
           </CardContent>
         </Card>
-      </TabsContent>
-
-      <TabsContent value="terminal" className="flex-1 min-h-0">
-        {subTab === "terminal" && (
-          <Suspense
-            fallback={
-              <Card className="h-full p-4 space-y-2">
-                <Skeleton className="h-6 w-40" />
-                <Skeleton className="h-full w-full" />
-              </Card>
-            }
-          >
-            <WorkspaceTerminal sessionId={sessionId} />
-          </Suspense>
-        )}
       </TabsContent>
     </Tabs>
   );

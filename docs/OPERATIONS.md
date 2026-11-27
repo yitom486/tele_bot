@@ -52,7 +52,7 @@
 1. **实时状态总线（`/ws?initData=...`）**：服务端仅推送当前已鉴权用户的 `hello.activeStreams` 与增量事件（[`src/shared/contracts.ts`](../src/shared/contracts.ts)）：
    - `{"type":"hello","ok":true,"activeStreams":[...]}`
    - `{"type":"turn_delta","payload":{...}}`
-   - `{"type":"turn_finished","turnId":"...","sessionId":"..."}`
+   - `{"type":"turn_finished","turnId":"...","sessionId":"...","turn":{...}}`
    - `{"type":"session_updated","sessionId":"..."}`
    - `{"type":"quota_updated","sessionId":"..."}`
 2. **会话工作区交互式终端（`/ws/terminal?sessionId=...&initData=...&cols=80&rows=24`）**：

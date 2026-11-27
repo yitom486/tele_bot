@@ -222,4 +222,98 @@ describe("TelegramStreamTurn heartbeat & stop cancellation", () => {
     // Draft must NOT have been permanently marked unsupported by the initial 429
     expect((turn as any).draftUnsupported).toBe(false);
   });
+
+  test("coalesces in-flight draft calls (single-flight), ticks live thinking timer, and omits reply_parameters inside topics", async () => {
+    let releaseDraft!: () => void;
+    let draftCallCount = 0;
+    const draftTexts: string[] = [];
+    const finalRichOptions: unknown[] = [];
+
+    const mockApi = {
+      sendRichMessageDraft: async (_chatId: number, _draftId: number, rich: { markdown?: string }) => {
+        draftCallCount += 1;
+        draftTexts.push(rich.markdown ?? "");
+        if (draftCallCount === 1) {
+          await new Promise<void>((r) => {
+            releaseDraft = r;
+          });
+        }
+        return true;
+      },
+      sendChatAction: async () => true,
+      sendRichMessage: async (_chatId: number, _rich: unknown, opts: unknown) => {
+        finalRichOptions.push(opts);
+        return { message_id: 2001 };
+      },
+    } as unknown as Api<RawApi>;
+
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1], streamThrottleMs: 50 },
+    });
+    config.telegram.draftHeartbeatMs = 15_000;
+
+    const view = {
+      record: {
+        id: "sess-sf",
+        runtimeId: "codex-acp",
+        approvalMode: "auto_all",
+        showThinking: false,
+        showTools: false,
+      },
+      runtimeName: "ChatGPT",
+      meta: { modelLabel: "gpt-5", thinkingLabel: "high", modeLabel: "auto" },
+    } as unknown as SessionRuntimeView;
+
+    const topicTurn = new TelegramStreamTurn({
+      api: mockApi,
+      config,
+      view,
+      chatId: 100,
+      threadId: 55,
+      replyToMessageId: 88,
+      registry: new ActiveTurnRegistry(),
+      onCancelRequested: async () => undefined,
+    });
+
+    topicTurn.start();
+    // 1st call is immediately in-flight with initial thinking label (no 0s)
+    expect(draftCallCount).toBe(1);
+    expect(draftTexts[0]).toContain("💭 思考中…");
+    expect(draftTexts[0]).not.toContain("(0s)");
+
+    // While 1st draft HTTP call is still in-flight, several chunks arrive:
+    // they must NOT pile up onto a sequential queue!
+    topicTurn.onEvent({ type: "message_delta", sessionId: "sess-sf", text: "One " });
+    await new Promise((r) => setTimeout(r, 70));
+    topicTurn.onEvent({ type: "message_delta", sessionId: "sess-sf", text: "Two " });
+    topicTurn.onEvent({ type: "message_delta", sessionId: "sess-sf", text: "Three" });
+    expect(draftCallCount).toBe(1);
+
+    // Release in-flight request -> pending flush fires once with the latest coalesced text
+    releaseDraft();
+    await new Promise((r) => setTimeout(r, 90));
+    expect(draftCallCount).toBe(2);
+    expect(draftTexts[1]).toContain("One Two Three");
+
+    await topicTurn.finish({ ok: true });
+    // Topic (threadId > 0) omits reply_parameters to prevent top jump during draft replacement
+    expect((finalRichOptions[0] as { reply_parameters?: unknown }).reply_parameters).toBeUndefined();
+
+    // Flat chat (threadId === 0) keeps reply_parameters
+    const flatTurn = new TelegramStreamTurn({
+      api: mockApi,
+      config,
+      view,
+      chatId: 100,
+      threadId: 0,
+      replyToMessageId: 99,
+      registry: new ActiveTurnRegistry(),
+      onCancelRequested: async () => undefined,
+    });
+    flatTurn.start();
+    await flatTurn.finish({ ok: true });
+    expect((finalRichOptions[1] as { reply_parameters?: { message_id: number } }).reply_parameters).toEqual({
+      message_id: 99,
+    });
+  });
 });

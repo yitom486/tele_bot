@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import type { WebAppRealtimeEvent } from "@shared/contracts";
+import type { TurnRecordDto, WebAppRealtimeEvent } from "@shared/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { getTelegramInitData, isDevBypassEnabled } from "@/lib/telegram";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -58,10 +58,23 @@ export function useRealtimeSocket(): void {
           } else if (data.type === "turn_delta") {
             upsertLiveStream(data.payload);
           } else if (data.type === "turn_finished") {
-            clearLiveStream(data.sessionId);
+            if (data.turn) {
+              const finishedTurn = data.turn;
+              qc.setQueryData<TurnRecordDto[]>(["session-turns", data.sessionId], (prev) => {
+                const list = prev ?? [];
+                if (list.some((t) => t.id === finishedTurn.id)) {
+                  return list.map((t) => (t.id === finishedTurn.id ? finishedTurn : t));
+                }
+                return [finishedTurn, ...list];
+              });
+              clearLiveStream(data.sessionId);
+            } else {
+              void qc
+                .refetchQueries({ queryKey: ["session-turns", data.sessionId] })
+                .finally(() => clearLiveStream(data.sessionId));
+            }
             void qc.invalidateQueries({ queryKey: ["sessions"] });
             void qc.invalidateQueries({ queryKey: ["session-state", data.sessionId] });
-            void qc.invalidateQueries({ queryKey: ["session-turns", data.sessionId] });
             const cur = useWorkbenchStore.getState();
             if (cur.selectedSessionId === data.sessionId && cur.activeTab === "reader" && data.turnId) {
               selectTurn(data.turnId);

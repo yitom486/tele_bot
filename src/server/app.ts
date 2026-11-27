@@ -63,7 +63,12 @@ function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
     case "turn.delta":
       return { type: "turn_delta", payload: event.payload };
     case "turn.finished":
-      return { type: "turn_finished", turnId: event.turnId, sessionId: event.sessionId };
+      return {
+        type: "turn_finished",
+        turnId: event.turnId,
+        sessionId: event.sessionId,
+        ...(event.turn ? { turn: event.turn } : {}),
+      };
   }
 }
 

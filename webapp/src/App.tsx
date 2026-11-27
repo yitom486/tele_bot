@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect } from "react";
-import { BookOpen, FolderCode, Layers, SlidersHorizontal, Wifi, WifiOff } from "lucide-react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { BookOpen, FolderCode, Layers, SlidersHorizontal, Terminal, Wifi, WifiOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -12,6 +12,7 @@ import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
 
 const ControlsPanel = lazy(() => import("@/components/ControlsPanel"));
 const WorkspaceExplorer = lazy(() => import("@/components/WorkspaceExplorer"));
+const WorkspaceTerminal = lazy(() => import("@/components/WorkspaceTerminal"));
 
 const TabLoadingFallback = () => (
   <Card className="h-full p-6 space-y-3">
@@ -31,8 +32,15 @@ export function App() {
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
+  const [terminalMounted, setTerminalMounted] = useState(false);
 
   const sessions = sessionsQuery.data ?? bootstrap.data?.sessions ?? [];
+
+  useEffect(() => {
+    if (activeTab === "terminal" && selectedSessionId) {
+      setTerminalMounted(true);
+    }
+  }, [activeTab, selectedSessionId]);
 
   useEffect(() => {
     if (!selectedSessionId && sessions.length > 0) {
@@ -57,11 +65,18 @@ export function App() {
     );
   }
 
-  const navItems: Array<{ id: WorkbenchTab; label: string; icon: typeof BookOpen; mobileOnly?: boolean }> = [
-    { id: "reader", label: "阅读器", icon: BookOpen },
-    { id: "controls", label: "控制台", icon: SlidersHorizontal },
-    { id: "files", label: "工作区", icon: FolderCode },
-    { id: "sessions", label: "会话", icon: Layers, mobileOnly: true },
+  const navItems: Array<{
+    id: WorkbenchTab;
+    label: string;
+    desktopLabel: string;
+    icon: typeof BookOpen;
+    mobileOnly?: boolean;
+  }> = [
+    { id: "reader", label: "阅读", desktopLabel: "阅读器", icon: BookOpen },
+    { id: "terminal", label: "终端", desktopLabel: "终端", icon: Terminal },
+    { id: "controls", label: "控制", desktopLabel: "控制台", icon: SlidersHorizontal },
+    { id: "files", label: "工作区", desktopLabel: "工作区", icon: FolderCode },
+    { id: "sessions", label: "会话", desktopLabel: "会话", icon: Layers, mobileOnly: true },
   ];
 
   return (
@@ -95,7 +110,7 @@ export function App() {
                           : "text-muted-foreground hover:text-foreground"
                       }`}
                     >
-                      <Icon className="h-3.5 w-3.5" /> {item.label}
+                      <Icon className="h-3.5 w-3.5" /> {item.desktopLabel}
                     </button>
                   );
                 })}
@@ -129,6 +144,21 @@ export function App() {
               </div>
             )}
             {activeTab === "reader" && <TurnReaderView sessionId={selectedSessionId} />}
+            {terminalMounted && selectedSessionId && (
+              <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
+                <Suspense fallback={<TabLoadingFallback />}>
+                  <WorkspaceTerminal
+                    sessionId={selectedSessionId}
+                    isActive={activeTab === "terminal"}
+                  />
+                </Suspense>
+              </div>
+            )}
+            {activeTab === "terminal" && !selectedSessionId && (
+              <Card className="h-full flex items-center justify-center p-8 text-center text-sm text-muted-foreground">
+                请先选择一个会话以开启对应工作区的交互式终端。
+              </Card>
+            )}
             {activeTab === "controls" && (
               <Suspense fallback={<TabLoadingFallback />}>
                 <ControlsPanel sessionId={selectedSessionId} />
@@ -143,7 +173,7 @@ export function App() {
         </div>
 
         {/* Mobile Bottom Tab Bar */}
-        <nav className="md:hidden shrink-0 border-t border-border bg-card grid grid-cols-4 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <nav className="md:hidden shrink-0 border-t border-border bg-card grid grid-cols-5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

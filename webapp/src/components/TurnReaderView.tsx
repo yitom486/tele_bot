@@ -53,7 +53,7 @@ function buildAssistantContent(params: {
   } else if (params.isStreaming && params.tools.length === 0 && !params.answerMarkdown) {
     parts.push({
       type: "reasoning",
-      text: `正在思考并规划任务 (${params.elapsedSec}s)...`,
+      text: "正在思考并规划任务，请稍候…",
     });
   }
 

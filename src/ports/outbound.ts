@@ -31,7 +31,7 @@ export type AppEvent =
   | { type: "session.updated"; sessionId?: string }
   | { type: "session.quota_updated"; sessionId: string }
   | { type: "turn.delta"; payload: LiveStreamDeltaDto }
-  | { type: "turn.finished"; turnId: string; sessionId: string };
+  | { type: "turn.finished"; turnId: string; sessionId: string; turn?: TurnRecord | null };
 
 export type AppEventListener = (event: AppEvent) => void;
 

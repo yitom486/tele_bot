@@ -118,7 +118,11 @@ export function sanitizeRichMarkdown(raw: string, closeOpenFences = false): stri
         if (idx % 2 === 1) return part; // inline code
         const mathNormalized = part
           .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
-          .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`);
+          .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`)
+          .replace(/(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label: string, url: string) => {
+            if (/^(?:https?:\/\/|mailto:|tel:|tg:\/\/|#)/i.test(url)) return full;
+            return `${label} (\`${url}\`)`;
+          });
         return mathNormalized.replace(/<\/?[A-Za-z][^>\n]*>/g, (tag) => {
           if (ALLOWED_RICH_HTML_TAG_REGEX.test(tag)) return tag;
           return tag.replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -217,16 +221,17 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
 
   if (snapshot.phase === "thinking" || snapshot.phase === "tooling" || !snapshot.answerMarkdown.trim()) {
     const activeTool = [...snapshot.tools].reverse().find((t) => t.status === "in_progress" || t.status === "pending");
+    const elapsedSuffix = snapshot.elapsedSec >= 1 ? ` (${snapshot.elapsedSec}s)` : "";
     let statusLabel: string;
     if (snapshot.phase === "tooling") {
       statusLabel =
         snapshot.showTools && activeTool
-          ? `🛠️ 正在执行工具：${activeTool.title} (${snapshot.elapsedSec}s)`
-          : `🛠️ 正在调用工具… (第 ${Math.max(1, snapshot.tools.length)} 步 · ${snapshot.elapsedSec}s)`;
+          ? `🛠️ 正在执行工具：${activeTool.title}${elapsedSuffix}`
+          : `🛠️ 正在调用工具… (第 ${Math.max(1, snapshot.tools.length)} 步${snapshot.elapsedSec >= 1 ? ` · ${snapshot.elapsedSec}s` : ""})`;
     } else if (snapshot.phase === "thinking") {
-      statusLabel = `💭 思考中… (${snapshot.elapsedSec}s)`;
+      statusLabel = `💭 思考中…${elapsedSuffix}`;
     } else {
-      statusLabel = `✍️ 生成回复中… (${snapshot.elapsedSec}s)`;
+      statusLabel = `✍️ 生成回复中…${elapsedSuffix}`;
     }
     sections.push(`<tg-thinking>${escapeBasicHtml(statusLabel)}</tg-thinking>`);
   }
@@ -251,16 +256,17 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
     );
   }
 
-  if (snapshot.answerMarkdown.trim()) {
+  const hasAnswer = Boolean(snapshot.answerMarkdown.trim());
+  if (hasAnswer) {
     const maxBody = 22_000;
     const rawBody =
       snapshot.answerMarkdown.length > maxBody
         ? `…(前文已省略，完成后完整发送)\n\n${snapshot.answerMarkdown.slice(-maxBody)}`
         : snapshot.answerMarkdown;
     sections.push(sanitizeRichMarkdown(rawBody, true));
+  } else {
+    sections.push(`<footer>${escapeBasicHtml(formatFooterLine(snapshot))}</footer>`);
   }
-
-  sections.push(`<footer>${escapeBasicHtml(formatFooterLine(snapshot))}</footer>`);
 
   let markdown = sections.join("\n\n");
   if (markdown.length > TELEGRAM_RICH_MAX_CHARS - 512) {
@@ -268,13 +274,15 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
   }
 
   const plainParts: string[] = [];
-  if (snapshot.phase !== "answering" && !snapshot.answerMarkdown.trim()) {
-    plainParts.push(`⏳ ${snapshot.phase === "tooling" ? "工具执行中" : "思考中"} (${snapshot.elapsedSec}s)...`);
+  if (snapshot.phase !== "answering" && !hasAnswer) {
+    const plainElapsed = snapshot.elapsedSec >= 1 ? ` (${snapshot.elapsedSec}s)` : "";
+    plainParts.push(`⏳ ${snapshot.phase === "tooling" ? "工具执行中" : "思考中"}${plainElapsed}...`);
   }
-  if (snapshot.answerMarkdown.trim()) {
+  if (hasAnswer) {
     plainParts.push(snapshot.answerMarkdown.slice(-3800));
+  } else {
+    plainParts.push(`\n[${formatFooterLine(snapshot)}]`);
   }
-  plainParts.push(`\n[${formatFooterLine(snapshot)}]`);
 
   return {
     richMessage: { markdown },

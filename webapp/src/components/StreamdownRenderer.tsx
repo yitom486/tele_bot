@@ -419,14 +419,21 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     [isDark, ErrorFallback],
   );
 
+  const everStreamedRef = useRef(isStreaming);
+  if (isStreaming) {
+    everStreamedRef.current = true;
+  }
+
   const streamingAnimated = useMemo(
     () =>
       isStreaming
         ? ({
-            animation: "fadeIn",
-            duration: 160,
-            easing: "ease-out",
+            animation: "blurIn",
+            duration: 120,
+            easing: "cubic-bezier(0.16, 1, 0.3, 1)",
             sep: "word",
+            stagger: 14,
+            maxBacklogMs: 280,
           } as const)
         : false,
     [isStreaming],
@@ -435,11 +442,11 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
   return (
     <div ref={wrapperRef}>
       <Streamdown
-        key={isStreaming ? "streaming" : pluginSignature || "static"}
-        mode={isStreaming ? "streaming" : "static"}
+        key={pluginSignature || "default"}
+        mode={isStreaming || everStreamedRef.current ? "streaming" : "static"}
         isAnimating={isStreaming}
         animated={streamingAnimated}
-        caret={isStreaming ? "block" : undefined}
+        caret={undefined}
         parseIncompleteMarkdown={isStreaming}
         plugins={activePlugins}
         controls={streamdownControls}

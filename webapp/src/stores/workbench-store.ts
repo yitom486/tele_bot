@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { LiveStreamDeltaDto } from "@shared/contracts";
 import { getDeepLinkParams } from "@/lib/telegram";
 
-export type WorkbenchTab = "reader" | "controls" | "files" | "sessions";
+export type WorkbenchTab = "reader" | "terminal" | "controls" | "files" | "sessions";
 
 export type LiveStreamState = LiveStreamDeltaDto;
 

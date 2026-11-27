@@ -86,6 +86,7 @@ export class TurnService implements TurnUseCases {
             type: "turn.finished",
             turnId: turn?.id ?? "",
             sessionId: params.sessionId,
+            turn,
           });
         },
       });

@@ -212,7 +212,11 @@ export async function sendRichMessageSafe(
         reply_parameters: params.replyParameters,
       });
       return { message: msg, usedFallback: false };
-    } catch {
+    } catch (err) {
+      console.warn(
+        "[tele_bot] sendRichMessage fallback:",
+        err instanceof Error ? err.message : String(err),
+      );
       // Fall through to HTML / plain fallback
     }
   }
@@ -374,6 +378,10 @@ export async function sendRichDraftSafe(
           error: err instanceof Error ? err.message : String(err),
         };
       }
+      console.warn(
+        "[tele_bot] sendRichMessageDraft fallback:",
+        err instanceof Error ? err.message : String(err),
+      );
       // Fallback to text draft
     }
   }

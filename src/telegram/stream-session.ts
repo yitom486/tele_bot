@@ -107,7 +107,9 @@ export class TelegramStreamTurn {
   private dirty = false;
   private throttleTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  private pushingDraft: Promise<void> = Promise.resolve();
+  private thinkingTickTimer: ReturnType<typeof setInterval> | null = null;
+  private draftInFlight: Promise<void> | null = null;
+  private pendingDraftFlush = false;
   private draftUnsupported = false;
   private lastDraftSentAt = 0;
   private rateLimitedUntil = 0;
@@ -144,6 +146,20 @@ export class TelegramStreamTurn {
       this.emitLiveDelta();
       this.flushDraftNow();
     }, this.deps.config.telegram.draftHeartbeatMs);
+
+    // Refresh elapsed counter while silently thinking / executing tools before answer text begins
+    const thinkingTickMs = Math.max(40, Math.min(2000, this.deps.config.telegram.draftHeartbeatMs));
+    this.thinkingTickTimer = setInterval(() => {
+      if (this.finished || this.answerMarkdown.trim()) {
+        if (this.thinkingTickTimer) {
+          clearInterval(this.thinkingTickTimer);
+          this.thinkingTickTimer = null;
+        }
+        return;
+      }
+      this.emitLiveDelta();
+      this.scheduleDraftFlush();
+    }, thinkingTickMs);
   }
 
   markCancelledByUser(): void {
@@ -185,6 +201,10 @@ export class TelegramStreamTurn {
       case "message_delta":
         this.answerMarkdown += event.text;
         this.phase = "answering";
+        if (this.thinkingTickTimer) {
+          clearInterval(this.thinkingTickTimer);
+          this.thinkingTickTimer = null;
+        }
         this.emitLiveDelta({ answerDelta: event.text });
         this.scheduleDraftFlush();
         break;
@@ -302,36 +322,51 @@ export class TelegramStreamTurn {
       this.scheduleDraftFlush();
       return;
     }
+    if (this.draftInFlight) {
+      this.pendingDraftFlush = true;
+      return;
+    }
     this.dirty = false;
+    this.pendingDraftFlush = false;
     this.lastDraftSentAt = Date.now();
     const snapshot = this.buildSnapshot(this.phase);
     const { richMessage, plainFallback } = buildDraftRichMessage(snapshot);
 
-    this.pushingDraft = this.pushingDraft
-      .then(async () => {
-        if (this.finished || this.draftUnsupported) return;
-        const res = await sendRichDraftSafe(this.deps.api, {
-          chatId: this.deps.chatId,
-          threadId: this.deps.threadId,
-          draftId: this.draftId,
-          richMessage,
-          fallbackText: plainFallback,
-          canStop: true,
-          keepOnStop: true,
-          preferRich: this.deps.config.telegram.preferRichMessages,
-        });
-        if (!res.ok) {
-          if (res.mode === "rate_limited") {
-            this.rateLimitedUntil = Date.now() + (res.retryAfterMs ?? 1500);
-            if (!this.finished) {
-              this.scheduleDraftFlush();
-            }
-          } else {
-            this.draftUnsupported = true;
+    const req = (async () => {
+      if (this.finished || this.draftUnsupported) return;
+      const res = await sendRichDraftSafe(this.deps.api, {
+        chatId: this.deps.chatId,
+        threadId: this.deps.threadId,
+        draftId: this.draftId,
+        richMessage,
+        fallbackText: plainFallback,
+        canStop: true,
+        keepOnStop: true,
+        preferRich: this.deps.config.telegram.preferRichMessages,
+      });
+      if (!res.ok) {
+        if (res.mode === "rate_limited") {
+          this.rateLimitedUntil = Date.now() + (res.retryAfterMs ?? 1500);
+          if (!this.finished) {
+            this.scheduleDraftFlush();
           }
+        } else {
+          this.draftUnsupported = true;
         }
-      })
-      .catch(() => undefined);
+      }
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.draftInFlight === req) {
+          this.draftInFlight = null;
+        }
+        this.lastDraftSentAt = Date.now();
+        if (this.pendingDraftFlush && !this.finished && !this.draftUnsupported) {
+          this.pendingDraftFlush = false;
+          this.scheduleDraftFlush();
+        }
+      });
+    this.draftInFlight = req;
   }
 
   private buildSnapshot(
@@ -372,9 +407,15 @@ export class TelegramStreamTurn {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    if (this.thinkingTickTimer) {
+      clearInterval(this.thinkingTickTimer);
+      this.thinkingTickTimer = null;
+    }
     this.deps.registry.unregister(this.registryEntry);
 
-    await this.pushingDraft;
+    if (this.draftInFlight) {
+      await this.draftInFlight;
+    }
 
     const finalPhase: RichTurnSnapshot["phase"] = outcome.ok
       ? this.cancelledByUser
@@ -444,7 +485,7 @@ export class TelegramStreamTurn {
         preferRich: this.deps.config.telegram.preferRichMessages,
         disableNotification,
         replyParameters:
-          i === 0 && this.deps.replyToMessageId
+          i === 0 && this.deps.threadId === 0 && this.deps.replyToMessageId
             ? { message_id: this.deps.replyToMessageId }
             : undefined,
       });

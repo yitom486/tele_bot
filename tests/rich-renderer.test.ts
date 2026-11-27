@@ -32,24 +32,49 @@ function makeSnapshot(overrides: Partial<RichTurnSnapshot> = {}): RichTurnSnapsh
 }
 
 describe("Telegram Rich Renderer", () => {
-  test("sanitizes unknown HTML tags outside code fences while keeping code intact", () => {
-    const input = "Use <MyWidget /> here.\n```tsx\nreturn <MyWidget />;\n```\nAnd <details open><summary>S</summary>ok</details>";
+  test("sanitizes unknown HTML tags and local file links outside code fences while keeping code and web links intact", () => {
+    const input = [
+      "Use <MyWidget /> here and see [README](/home/tty123/README.md) or [local](./a.ts) or [doc](file:///tmp/a.md).",
+      "Keep [Web](https://example.com) and ![Img](https://example.com/a.png).",
+      "```tsx",
+      "return <MyWidget />; // [Keep](/home/tty123/raw.ts)",
+      "```",
+      "And <details open><summary>S</summary>ok</details>",
+    ].join("\n");
     const out = sanitizeRichMarkdown(input, true);
     expect(out).toContain("&lt;MyWidget /&gt;");
-    expect(out).toContain("return <MyWidget />;");
+    expect(out).toContain("README (`/home/tty123/README.md`)");
+    expect(out).toContain("local (`./a.ts`)");
+    expect(out).toContain("doc (`file:///tmp/a.md`)");
+    expect(out).toContain("[Web](https://example.com)");
+    expect(out).toContain("![Img](https://example.com/a.png)");
+    expect(out).toContain("return <MyWidget />; // [Keep](/home/tty123/raw.ts)");
     expect(out).toContain("<details open>");
   });
 
-  test("builds streaming draft with collapsed <details> when thinking/tools enabled, and status-only by default", () => {
+  test("builds streaming draft with collapsed <details> when enabled, omits 0s label and stops footer jitter during answer streaming", () => {
+    const initialZero = buildDraftRichMessage(
+      makeSnapshot({ phase: "thinking", answerMarkdown: "", elapsedSec: 0, showThinking: false, showTools: false }),
+    );
+    expect(initialZero.richMessage.markdown).toContain("<tg-thinking>💭 思考中…</tg-thinking>");
+    expect(initialZero.richMessage.markdown).not.toContain("(0s)");
+
     const detailed = buildDraftRichMessage(
       makeSnapshot({ phase: "thinking", answerMarkdown: "", elapsedSec: 15, showThinking: true, showTools: true }),
     );
     expect(detailed.richMessage.markdown).toContain("<tg-thinking>");
-    expect(detailed.richMessage.markdown).toContain("15s");
+    expect(detailed.richMessage.markdown).toContain("(15s)");
     expect(detailed.richMessage.markdown).toContain("<footer>");
     expect(detailed.richMessage.markdown).toContain("thinking: High");
     expect(detailed.richMessage.markdown).toContain("<details><summary>💭 思考过程");
     expect(detailed.richMessage.markdown).not.toContain("<details open>");
+
+    // During active answer streaming, omit ticking <footer> to minimize draft reflow
+    const answeringDraft = buildDraftRichMessage(
+      makeSnapshot({ phase: "answering", answerMarkdown: "Hello stream", elapsedSec: 4, showThinking: false, showTools: false }),
+    );
+    expect(answeringDraft.richMessage.markdown).toContain("Hello stream");
+    expect(answeringDraft.richMessage.markdown).not.toContain("<footer>");
 
     // Status-only default (showThinking=false, showTools=false): no raw thought or tool details leaked
     const statusOnlyDraft = buildDraftRichMessage(
