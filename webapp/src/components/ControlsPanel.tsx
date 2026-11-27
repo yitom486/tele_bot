@@ -389,3 +389,5 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
     </ScrollArea>
   );
 }
+
+export default ControlsPanel;

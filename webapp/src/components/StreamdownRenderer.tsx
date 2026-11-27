@@ -1,32 +1,48 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FC } from "react";
 import { createPortal } from "react-dom";
 import { Check, Download, Loader2, RefreshCw, Send } from "lucide-react";
-import { cjk } from "@streamdown/cjk";
-import { code } from "@streamdown/code";
-import { createMathPlugin } from "@streamdown/math";
-import { createMermaidPlugin } from "@streamdown/mermaid";
-import { Streamdown, type MermaidErrorComponentProps } from "streamdown";
+import { Streamdown, type MermaidErrorComponentProps, type PluginConfig } from "streamdown";
 import type { MermaidExportFormat } from "@shared/contracts";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { haptic, triggerPlatformDownload } from "@/lib/telegram";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
-const mathPlugin = createMathPlugin({ singleDollarTextMath: true });
-const mermaidPlugin = createMermaidPlugin({
-  config: {
-    securityLevel: "loose",
-    suppressErrorRendering: true,
-    flowchart: { htmlLabels: true, useMaxWidth: true },
-  },
-});
+type PluginKey = "cjk" | "code" | "math" | "mermaid";
 
-const streamdownPlugins = {
-  cjk,
-  code,
-  math: mathPlugin,
-  mermaid: mermaidPlugin,
-};
+const cachedPlugins: PluginConfig = {};
+const inflightLoads: Partial<Record<PluginKey, Promise<void>>> = {};
+
+async function loadStreamdownPlugin(key: PluginKey): Promise<void> {
+  if (cachedPlugins[key]) return;
+  if (!inflightLoads[key]) {
+    inflightLoads[key] = (async () => {
+      if (key === "cjk") {
+        const mod = await import("@streamdown/cjk");
+        cachedPlugins.cjk = mod.cjk;
+      } else if (key === "code") {
+        const mod = await import("@streamdown/code");
+        cachedPlugins.code = mod.code;
+      } else if (key === "math") {
+        const [mod] = await Promise.all([
+          import("@streamdown/math"),
+          import("katex/dist/katex.min.css"),
+        ]);
+        cachedPlugins.math = mod.createMathPlugin({ singleDollarTextMath: true });
+      } else if (key === "mermaid") {
+        const mod = await import("@streamdown/mermaid");
+        cachedPlugins.mermaid = mod.createMermaidPlugin({
+          config: {
+            securityLevel: "loose",
+            suppressErrorRendering: true,
+            flowchart: { htmlLabels: true, useMaxWidth: true },
+          },
+        });
+      }
+    })();
+  }
+  await inflightLoads[key];
+}
 
 const streamdownControls = {
   code: true,
@@ -176,7 +192,6 @@ const MermaidExportControl: FC<{
 
         const dl = await triggerPlatformDownload(res.downloadUrl, res.fileName);
         if (!dl.ok && dl.method === "unsupported" && selectedSessionId) {
-          // Older Telegram WebApp without downloadFile -> deliver directly as chat document
           await api.exportMermaid({
             format,
             source,
@@ -284,6 +299,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [mounts, setMounts] = useState<MermaidMountTarget[]>([]);
+  const [, setPluginEpoch] = useState(0);
   const [isDark, setIsDark] = useState(() =>
     typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : true,
   );
@@ -303,6 +319,50 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
   const normalized = useMemo(() => normalizeLatexOutsideFences(markdown), [markdown]);
   const mermaidSources = useMemo(() => extractMermaidSources(normalized), [normalized]);
   const ErrorFallback = useMemo(() => makeMermaidErrorComponent(isStreaming), [isStreaming]);
+
+  const neededPlugins = useMemo<PluginKey[]>(() => {
+    const needed: PluginKey[] = [];
+    if (/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(normalized)) needed.push("cjk");
+    if (/```|~~~/.test(normalized)) needed.push("code");
+    if (mermaidSources.length > 0 || /```mermaid\b|~~~mermaid\b/i.test(normalized)) {
+      needed.push("mermaid");
+    }
+    if (/\$\$|\$[^$\n]+\$/.test(normalized)) needed.push("math");
+    return needed;
+  }, [normalized, mermaidSources.length]);
+
+  useEffect(() => {
+    const missing = neededPlugins.filter((k) => !cachedPlugins[k]);
+    if (missing.length === 0) return;
+    let cancelled = false;
+    void Promise.all(missing.map((k) => loadStreamdownPlugin(k))).then(() => {
+      if (!cancelled) setPluginEpoch((v) => v + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [neededPlugins]);
+
+  const activePlugins = useMemo<PluginConfig>(() => {
+    const out: PluginConfig = {};
+    if (cachedPlugins.cjk) out.cjk = cachedPlugins.cjk;
+    if (cachedPlugins.code) out.code = cachedPlugins.code;
+    if (cachedPlugins.math) out.math = cachedPlugins.math;
+    if (cachedPlugins.mermaid) out.mermaid = cachedPlugins.mermaid;
+    return out;
+  }, [
+    Boolean(cachedPlugins.cjk),
+    Boolean(cachedPlugins.code),
+    Boolean(cachedPlugins.math),
+    Boolean(cachedPlugins.mermaid),
+  ]);
+
+  const pluginSignature = [
+    activePlugins.cjk ? "j" : "",
+    activePlugins.code ? "c" : "",
+    activePlugins.math ? "m" : "",
+    activePlugins.mermaid ? "d" : "",
+  ].join("");
 
   useEffect(() => {
     const root = wrapperRef.current;
@@ -342,7 +402,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     const obs = new MutationObserver(syncMounts);
     obs.observe(root, { childList: true, subtree: true });
     return () => obs.disconnect();
-  }, [normalized]);
+  }, [normalized, pluginSignature]);
 
   const mermaidOptions = useMemo(
     () => ({
@@ -360,11 +420,12 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
   return (
     <div ref={wrapperRef}>
       <Streamdown
+        key={pluginSignature || "base"}
         mode={isStreaming ? "streaming" : "static"}
         isAnimating={isStreaming}
         caret={isStreaming ? "block" : undefined}
         parseIncompleteMarkdown={isStreaming}
-        plugins={streamdownPlugins}
+        plugins={activePlugins}
         controls={streamdownControls}
         mermaid={mermaidOptions}
         shikiTheme={["github-light", "github-dark"]}

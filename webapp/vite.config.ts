@@ -24,5 +24,24 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("/node_modules/react-dom/") || id.includes("/node_modules/react/") || id.includes("/node_modules/scheduler/")) {
+            return "vendor-react";
+          }
+          if (id.includes("/node_modules/@assistant-ui/")) {
+            return "vendor-assistant-ui";
+          }
+          if (id.includes("/node_modules/@base-ui/")) {
+            return "vendor-base-ui";
+          }
+          if (id.includes("/node_modules/@tanstack/") || id.includes("/node_modules/zustand")) {
+            return "vendor-state";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

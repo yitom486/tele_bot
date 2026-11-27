@@ -20,14 +20,14 @@
   - 核心领域层（`src/domain/*`）与纯端口编排用例层（`src/application/*`）完全脱离 `grammy`、`hono`、`bun:sqlite` 与 ACP SDK，通过入站/出站端口对接适配器，并由 `tests/architecture-boundaries.test.ts` 与 Mock 黑盒集成测试（`tests/integration/hexagonal-blackbox.test.ts`）持续验证。
 - **多运行时统一调度与严格会话隔离**
   - 首期默认启用：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT），同时支持 `@yitom/acp-client` 其余内置运行时及自定义 ACP 运行时。
-  - 基于 **Telegram Bot API 10.5 私聊话题侧边栏**（`setMySettings`）：**一个 Topic 对应一个严格隔离的会话**，绑定唯一的 `(runtimeId, workspaceRoot, acpSessionId)` 与独立 `AcpClient` 子进程实例，Topic 标题实时同步为 `[Runtime · Model · Workspace]`（支持 `/rename` 自定义）。
+  - **非阻塞长任务调度 & 未绑定话题直绑**：Telegram 回合采用后台异步派发与同会话并发防重入，运行期间 `/stop`、Bot API 10.2 原生停止、Widget 按钮与 `ask` 审批弹窗可零阻塞即时响应；在未绑定的已有话题选择运行时与工作区时直接绑定当前话题，不再误建新话题。
 - **Telegram 富文本流式渲染 + Mermaid 原位成图 + 心跳保活**
   - 使用 `sendRichMessageDraft` 实时推流（支持 `can_stop: true` 原生停止按钮与 `stopped_message_generation` 立即取消）。
   - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@0.1.16` 原生按事件重置静默超时，长任务不误杀。
   - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**本机无头 Chrome 自动将 ` ```mermaid ` 架构图渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
-- **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown）**
-  - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook 与 `/ws` 实时推流（Telegram `initData` HMAC-SHA256 鉴权 + `allowedUserIds` 白名单，代理场景强禁 `devBypass`）。
-  - 前端基于官方 CLI 生成的 **Base UI（`base-nova`）shadcn**、`@assistant-ui/react`、`Streamdown`（含原生平移/缩放/全屏 Mermaid、代码高亮、KaTeX 公式、CJK 支持与流式容错渲染）、Zustand 与 TanStack Query，提供宽屏报告阅读、多会话控制、配额看板以及只读工作区文件与 Git Diff 浏览。
+- **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
+  - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**工作区交互式 PTY 终端（`/ws/terminal`）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
+  - 前端按需分包加载（首屏直出聊天线程，控制台 / 工作区 / PTY 终端 / Streamdown Mermaid-Code-KaTeX 插件全部懒加载），支持交互式可缩放 Mermaid 及 PNG/SVG/MMD Telegram 原生导出。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
   - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（`auto_all` 默认全自动 / `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
 
@@ -134,7 +134,7 @@ bun run dev
 3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
 4. **`session`**：`defaultApprovalMode`（默认 `auto_all`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
 5. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及可选独立 `webhook`（`enabled`、`host`、`port`、`secret`）。
-6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）。
+6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）、`enableTerminal`（默认 `true`，允许在工作区页签内启动绑定工作区的 POSIX PTY 终端）。
 
 ---
 

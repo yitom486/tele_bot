@@ -13,7 +13,7 @@
 | **P0** | **Inline Keyboard** | 工具审批弹窗、运行时/模型/工作区选择器、配置切换 | `src/telegram/permissions-ui.ts`, `src/telegram/commands/pickers.ts` |
 | **P0** | **Rich Messages + Mermaid PNG** | 结构化终稿输出（表格、代码块、LaTeX、长文目录、2x Mermaid 原位图与超长 `.md` 附件） | `src/telegram/rich-renderer.ts`, `src/telegram/mermaid-renderer.ts` |
 | **P1** | **Streaming Drafts + 心跳保活** | LLM 实时打字流预览（`sendRichMessageDraft`、`can_stop` 原生停止按钮与 15s 心跳续期） | `src/telegram/stream-session.ts`, `src/telegram/bot-api-10.ts` |
-| **P1** | **Mini App 工作台 + WebSocket** | 宽屏报告、交互式可缩放 Mermaid、思考/工具折叠面板、工作区只读文件与 Git Diff 浏览 | `src/server/*`, `webapp/*` |
+| **P1** | **Mini App 工作台 + WebSocket** | 宽屏报告、交互式可缩放/导出 Mermaid、思考/工具折叠、工作区只读文件、Git Diff 与 **会话级 PTY 终端** | `src/server/*`, `webapp/*` |
 | **P2** | **Bot API 10.4 HTML Widget** | 置顶动态控制面板（状态、模型、审批策略、配额进度条与快捷操作按钮，zlib-9 `<= 4KB`） | `src/telegram/widget-panel.ts`, `src/telegram/status-card.ts` |
 | **P2** | **Bot API 10.5 Private Topics** | 私聊话题侧边栏：**一个 Topic 严格绑定一个隔离 ACP 会话与子进程** | `src/telegram/handlers/*`, `src/acp/session-manager.ts` |
 
@@ -35,11 +35,13 @@ flowchart LR
         P_SESS["SessionUseCases"]
         P_TURN["TurnUseCases"]
         P_WS["WorkspaceUseCases"]
+        P_EXP["MediaExportUseCases"]
+        P_TERM["TerminalUseCases"]
         P_NOTIF["NotificationUseCases"]
     end
 
     subgraph Core["Application & Domain Core - 纯业务逻辑与规则"]
-        APP["Application Services · Session / Turn / Workspace / Notification / EventBus"]
+        APP["Application Services · Session / Turn / Workspace / Export / Terminal / Notification"]
         DOM["Domain Core · src/domain/models.ts + rules.ts"]
         DTO["Shared Wire Contracts · src/shared/contracts.ts"]
     end
@@ -48,6 +50,8 @@ flowchart LR
         O_REPO["SessionRepositoryPort"]
         O_ACP["AgentRuntimePort"]
         O_CH["ChannelPresenterPort + TurnStreamHandlePort"]
+        O_MER["MermaidRenderPort"]
+        O_TERM["TerminalPort"]
         O_FS["WorkspaceFsPort"]
         O_BUS["EventBusPort"]
     end
@@ -55,7 +59,9 @@ flowchart LR
     subgraph Driven["Driven Adapters - 出站基础设施层 src/adapters/*"]
         A_SQL["SqliteRepositoryAdapter · src/storage/db.ts + repository.ts"]
         A_ACP["AcpRuntimeAdapter · src/acp/session-manager.ts + compatibility.ts"]
-        A_TG["TelegramChannelAdapter · rich-renderer / mermaid-renderer / widget-panel"]
+        A_TG["TelegramChannelAdapter · rich-renderer / widget-panel / sendDocument"]
+        A_MER["ChromeMermaidAdapter · src/telegram/mermaid-renderer.ts"]
+        A_TERM["BunTerminalAdapter · Bun.Terminal POSIX PTY"]
         A_FS["LocalWorkspaceFsAdapter · src/config/loader.ts + src/webapp/workspace-fs.ts"]
     end
 
@@ -66,24 +72,32 @@ flowchart LR
     HTTP_IN --> P_SESS
     HTTP_IN --> P_TURN
     HTTP_IN --> P_WS
+    HTTP_IN --> P_EXP
+    HTTP_IN --> P_TERM
     HTTP_IN --> P_NOTIF
     WH_IN --> TG_OUT_API["Telegram Bot API"]
 
     P_SESS --> APP
     P_TURN --> APP
     P_WS --> APP
+    P_EXP --> APP
+    P_TERM --> APP
     P_NOTIF --> APP
     APP --> DOM
     APP --> DTO
     APP --> O_REPO
     APP --> O_ACP
     APP --> O_CH
+    APP --> O_MER
+    APP --> O_TERM
     APP --> O_FS
     APP --> O_BUS
 
     A_SQL -.implements.-> O_REPO
     A_ACP -.implements.-> O_ACP
     A_TG -.implements.-> O_CH
+    A_MER -.implements.-> O_MER
+    A_TERM -.implements.-> O_TERM
     A_FS -.implements.-> O_FS
     O_BUS -.notifies.-> HTTP_IN
 
@@ -99,8 +113,8 @@ flowchart LR
 | **共享契约层** | `src/shared/contracts.ts` | 前后端共享纯 TypeScript DTO 与 WebSocket 实时事件契约，零运行时依赖 |
 | **领域核心层** | `src/domain/models.ts`, `src/domain/rules.ts` | 领域实体、`NormalizedAgentEvent` 联合类型、领域错误（如 `SessionNotFoundError`）与纯业务规则（标题解析、路径规则） |
 | **端口定义层** | `src/ports/inbound.ts`, `src/ports/outbound.ts` | 六边形入站用例接口与出站端口接口，`AppEvent` 事件总线契约 |
-| **应用用例层** | `src/application/*.ts` | `SessionService`、`TurnService`、`WorkspaceService`、`NotificationService`、`AppEventBus` |
-| **出站适配器** | `src/adapters/*.ts` | 将 `src/storage`、`src/acp`、`src/telegram`、`src/webapp/workspace-fs` 适配为端口实现 |
+| **应用用例层** | `src/application/*.ts` | `SessionService`、`TurnService`、`WorkspaceService`、`MediaExportService`、`TerminalService`、`NotificationService`、`AppEventBus` |
+| **出站适配器** | `src/adapters/*.ts` | 将 `storage`、`acp`、`telegram`、`mermaid-renderer`、`Bun.Terminal` PTY、`workspace-fs` 适配为端口实现 |
 | **入站驱动层** | `src/server/*`, `src/telegram/commands/*`, `src/telegram/handlers/*` | Hono REST/Webhook/WS 网关、静态前端托管、Telegram 中间件与指令/按钮/Widget 路由 |
 | **组合根与入口** | `src/bootstrap/container.ts`, `src/index.ts` | `createAppContainer()` 装配真实或 Mock 依赖，支撑优雅启停与黑盒集成测试 |
 
@@ -166,9 +180,11 @@ sequenceDiagram
 
 ### 关键可靠性设计
 
-1. **草稿通道与 WebSocket 解耦**：当群组/客户端不支持 `sendRichMessageDraft`（标记 `draftUnsupported = true`）时，仅跳过 Telegram Draft API 调用；`onLiveDelta` 与节流定时器依然正常向 Mini App WebSocket 推流。
-2. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@0.1.16` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时。
-3. **重连状态恢复与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`，前端断线重连后在 WebSocket `hello` 帧中立即收到完整进行中流状态；无论回合成功、被 `/stop` 中断或异常失败，`finally` 路径必然触发 `turn.finished`。
+1. **非阻塞轮询与同会话并发防重入**：grammY `bot.start()` 采用严格串行 `getUpdates` 消费循环，所有长耗时回合均通过 `hctx.dispatchTurn()` 异步后台派发，确保 `/stop`、`stopped_message_generation`、`widget_query` 与 `ask`/`auto_readonly` 审批回调按钮**零阻塞即时响应**；同时 `TurnService` 内置 `runningSessions` 集合，同一会话未结束前重复发消息直接提示（HTTP 返回 `409`）。
+2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
+3. **草稿通道与 WebSocket 解耦**：当群组/客户端不支持 `sendRichMessageDraft`（标记 `draftUnsupported = true`）时，仅跳过 Telegram Draft API 调用；`onLiveDelta` 与节流定时器依然正常向 Mini App WebSocket 推流。
+4. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@0.1.16` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时。
+5. **重连状态恢复与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端断线重连后在 WebSocket `hello` 帧中立即收到属于自己的进行中流状态；无论回合成功、被 `/stop` 中断或异常失败，`finally` 路径必然触发 `turn.finished`。
 
 ---
 
@@ -201,22 +217,26 @@ flowchart TD
 
 ## 6. Mini App 全屏工作台前端架构（`webapp/`）
 
-`webapp/` 采用完全社区优先（Community-First）的技术栈：严禁基于 `@radix-ui/*` 手写基础组件，全部底座组件均由官方 `shadcn` CLI 生成为 **Base UI（`base-nova`）** 变体，结合 `@assistant-ui/react` 与 `Streamdown` 解决长文阅读、结构化思考、工具折叠与 Mermaid 交互问题：
+`webapp/` 采用完全社区优先（Community-First）的技术栈：严禁基于 `@radix-ui/*` 手写基础组件，全部底座组件均由官方 `shadcn` CLI 生成为 **Base UI（`base-nova`）** 变体，结合 `@assistant-ui/react`、`Streamdown` 与 `xterm.js` 并按路由/内容实现**按需懒加载与分包**：
+
+- **非首屏 Tab 懒加载**：`ControlsPanel`、`WorkspaceExplorer` 与 `WorkspaceTerminal`（含 `@xterm/xterm`）仅在切换对应页签时按需加载；
+- **Streamdown 插件按需加载**：`@streamdown/{mermaid,code,math,cjk}` 与 `katex.min.css` 仅当正文命中对应语法时动态加载；
+- **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()` / 回落直发当前对话。
 
 ```mermaid
 flowchart LR
     CONTRACT["src/shared/contracts.ts · 前后端共享 DTO 与 WS 事件"] --> API["webapp/src/lib/api.ts · X-Telegram-Init-Data 自动注入"]
     API --> QUERY["TanStack Query · use-queries.ts 缓存与局部失效"]
-    API --> WS["WebSocket · use-realtime.ts 监听 hello / turn_delta / turn_finished"]
+    API --> WS["WebSocket · /ws + /ws/terminal 实时推流与终端桥接"]
     QUERY --> STORE["Zustand · workbench-store.ts 管理选中会话与当前 Tab"]
     WS --> STORE
 
-    STORE --> VIEWS["四大工作台视图 · 阅读器 / 控制台 / 工作区 / 会话"]
+    STORE --> VIEWS["工作台懒加载视图 · 阅读器 / 控制台 / 工作区(文件+Git+xterm终端) / 会话"]
     VIEWS --> AUI["@assistant-ui/react · useExternalStoreRuntime + Base UI @assistant-ui/thread"]
-    AUI --> SD["Streamdown · @streamdown/code + math + cjk + mermaid"]
-    SD --> MERMAID["Mermaid 交互能力 · 平移缩放 / 全屏 / 下载 / suppressErrorRendering 防漏错"]
+    AUI --> SD["Streamdown 按需加载 · @streamdown/code + math + cjk + mermaid"]
+    SD --> MERMAID["Mermaid 交互与导出 · 缩放 / 全屏 / PNG+SVG+MMD 签名下载与直发对话"]
     VIEWS --> SHADCN["shadcn CLI Base UI · @base-ui/react (零 @radix-ui/*)"]
-    SDK["Telegram WebApp SDK · viewportStableHeight 高度自适应"] --> VIEWS
+    SDK["Telegram WebApp SDK · viewportStableHeight + downloadFile"] --> VIEWS
 ```
 
 ---
@@ -230,6 +250,7 @@ erDiagram
     sessions {
         TEXT id PK "会话 UUID"
         INTEGER chat_id "Telegram Chat ID"
+        INTEGER owner_user_id "会话归属用户 ID (多白名单隔离校验)"
         INTEGER thread_id "Topic Thread ID (私聊主窗口为 0)"
         TEXT runtime_id "ACP 运行时标识"
         TEXT workspace_root "绑定工作区绝对路径"
@@ -303,9 +324,9 @@ flowchart LR
 
     subgraph Security["纵深安全边界"]
         G1["Telegram 守卫 · allowedUserIds 拦截全部 4 类 update"]
-        G2["WebApp 鉴权 · initData HMAC-SHA256 + allowedUserIds"]
+        G2["多用户归属隔离 · HTTP REST 与 WS 按 ownerUserId 强校验与广播过滤"]
         G3["代理降级封堵 · 存在 cf-ray / cf-connecting-ip / x-forwarded-for 时强禁 devBypass"]
-        G4["路径与文件沙箱 · validateWorkspacePath + symlink realpath 逃逸拦截"]
+        G4["沙箱与子进程隔离 · validateWorkspacePath + symlink 逃逸拦截 + 终端环境变量脱敏"]
     end
 
     HONO --> Security

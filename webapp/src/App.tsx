@@ -1,15 +1,25 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { BookOpen, FolderCode, Layers, SlidersHorizontal, Wifi, WifiOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ControlsPanel } from "@/components/ControlsPanel";
 import { SessionsPanel } from "@/components/SessionsPanel";
 import { TurnReaderView } from "@/components/TurnReaderView";
-import { WorkspaceExplorer } from "@/components/WorkspaceExplorer";
 import { useBootstrap, useSessions } from "@/hooks/use-queries";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
+
+const ControlsPanel = lazy(() => import("@/components/ControlsPanel"));
+const WorkspaceExplorer = lazy(() => import("@/components/WorkspaceExplorer"));
+
+const TabLoadingFallback = () => (
+  <Card className="h-full p-6 space-y-3">
+    <Skeleton className="h-6 w-40" />
+    <Skeleton className="h-24 w-full" />
+    <Skeleton className="h-40 w-full" />
+  </Card>
+);
 
 export function App() {
   useRealtimeSocket();
@@ -119,8 +129,16 @@ export function App() {
               </div>
             )}
             {activeTab === "reader" && <TurnReaderView sessionId={selectedSessionId} />}
-            {activeTab === "controls" && <ControlsPanel sessionId={selectedSessionId} />}
-            {activeTab === "files" && <WorkspaceExplorer sessionId={selectedSessionId} />}
+            {activeTab === "controls" && (
+              <Suspense fallback={<TabLoadingFallback />}>
+                <ControlsPanel sessionId={selectedSessionId} />
+              </Suspense>
+            )}
+            {activeTab === "files" && (
+              <Suspense fallback={<TabLoadingFallback />}>
+                <WorkspaceExplorer sessionId={selectedSessionId} />
+              </Suspense>
+            )}
           </main>
         </div>
 

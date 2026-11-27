@@ -39,20 +39,25 @@
 | `GET` | `/api/turns/:turnId` | Telegram `initData` | 获取单个回合完整正文、思考文本、工具轨迹与所属会话快照 |
 | `GET` | `/api/sessions/:id/files` | Telegram `initData` | 只读列出工作区子目录（`?path=`，防逃逸校验） |
 | `GET` | `/api/sessions/:id/file` | Telegram `initData` | 只读读取工作区文件内容（`?path=`，拦截二进制与大文件截断） |
-| `GET` | `/api/sessions/:id/git-diff` | Telegram `initData` | 读取工作区当前 Git 分支、状态行与 Diff |
+| `GET` | `/api/sessions/:id/git-diff` | Telegram `initData` | 读取工作区当前 Git 分支、状态行与 Diff（校验会话归属权） |
+| `POST` | `/api/export/mermaid` | Telegram `initData` | 生成签名 PNG/SVG/MMD 临时下载链接，支持 `deliverToChat: true` 直发对话 |
+| `GET` | `/dl/:token/:fileName` | 一次性高熵 Token | 原生 HTTPS 文件下载（`Content-Disposition: attachment`，5 分钟 TTL） |
 | `GET` | `/*` | 公开静态资源 | 托管 `webapp/dist/` 构建产物（SPA Fallback 至 `index.html`） |
 
 > **兼容说明**：若同时开启旧版独立端口通知配置 `notifications.webhook.enabled: true`（默认 `127.0.0.1:8787`），`NotificationBus` 仍会额外监听 `GET /health` 与 `POST /notify`。常规部署推荐直接使用统一端口 `8788` 上的 `POST /webhook/notify`。
+> **多白名单用户隔离**：当 `allowedUserIds` 配置多个用户时，所有会话列表、配置操作、回合详情、工作区浏览、导出直发与 WebSocket 广播均按会话 `ownerUserId` 严格隔离，跨用户访问返回 `403`。
 
-### 1.3 WebSocket 实时事件协议（`/ws`）
+### 1.3 WebSocket 实时事件与交互式终端协议（`/ws` & `/ws/terminal`）
 
-客户端连接 `/ws?initData=...` 后，服务端在 [`src/shared/contracts.ts`](../src/shared/contracts.ts) 定义的 `WebAppRealtimeEvent` 联合类型下推流：
-
-1. `{"type":"hello","ok":true,"activeStreams":[...]}`：建连即推送当前全部进行中回合的最新 `LiveStreamDeltaDto` 快照，解决页面切后台或断线重连后进度丢失问题。
-2. `{"type":"turn_delta","payload":{...}}`：携带 `userPrompt`、`phase`、`elapsedSec`、`thoughtText`、`tools` 与 `answerMarkdown` 实时增量。
-3. `{"type":"turn_finished","turnId":"...","sessionId":"..."}`：回合结束（成功/停止/报错均必然发射），前端清理流缓存并刷新 `turns` 列表。
-4. `{"type":"session_updated","sessionId":"..."}`：配置、标题或审批模式变化时触发会话摘要与状态刷新。
-5. `{"type":"quota_updated","sessionId":"..."}`：配额探针刷新完成后通知前端拉取最新配额进度。
+1. **实时状态总线（`/ws?initData=...`）**：服务端仅推送当前已鉴权用户的 `hello.activeStreams` 与增量事件（[`src/shared/contracts.ts`](../src/shared/contracts.ts)）：
+   - `{"type":"hello","ok":true,"activeStreams":[...]}`
+   - `{"type":"turn_delta","payload":{...}}`
+   - `{"type":"turn_finished","turnId":"...","sessionId":"..."}`
+   - `{"type":"session_updated","sessionId":"..."}`
+   - `{"type":"quota_updated","sessionId":"..."}`
+2. **会话工作区交互式终端（`/ws/terminal?sessionId=...&initData=...&cols=80&rows=24`）**：
+   - 基于 `Bun.Terminal` 原生 POSIX PTY 在绑定会话 `workspaceRoot` 下启动登录 Shell（可通过 `webapp.enableTerminal: false` 关闭），自动剥离敏感环境密钥；切换页签保留 64 KB 回放缓冲、15 分钟无连接自动清理、归档会话立即回收。
+   - 客户端消息：`input` / `resize` / `restart`；服务端消息：`ready` / `output` / `exit` / `error`。
 
 ---
 

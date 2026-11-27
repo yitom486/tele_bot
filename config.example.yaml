@@ -91,7 +91,7 @@ notifications:
     secret: "${TELE_BOT_WEBHOOK_SECRET}"
 
 webapp:
-  # Built-in Hono + Bun WS workbench (React 19 + Base UI shadcn + assistant-ui + Streamdown + Zustand + TanStack Query)
+  # Built-in Hono + Bun WS workbench (React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm + Zustand + TanStack Query)
   enabled: true
   host: "127.0.0.1"
   port: 8788
@@ -99,3 +99,5 @@ webapp:
   publicUrl: "${TELE_BOT_WEBAPP_URL}"
   # Automatically set chat menu button to launch the Mini App when publicUrl starts with https://
   setMenuButton: true
+  # Enable session-scoped interactive PTY terminal inside Workspace tab
+  enableTerminal: true

@@ -59,15 +59,15 @@ bun run start           # bun src/index.ts
 - `docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`: Authoritative architecture handbook (Mermaid diagrams) and API/deployment runbook.
 - `src/shared/contracts.ts`: Pure TypeScript DTOs and WebSocket wire events shared between backend (`src/`) and frontend (`webapp/`).
 - `src/domain/models.ts`, `src/domain/rules.ts`: Pure framework-free domain entities, events, errors, and business rules.
-- `src/ports/inbound.ts`, `src/ports/outbound.ts`: Hexagonal inbound use-case interfaces (`SessionUseCases`, `TurnUseCases`, `WorkspaceUseCases`, `NotificationUseCases`) and outbound port interfaces (`SessionRepositoryPort`, `AgentRuntimePort`, `ChannelPresenterPort`, `TurnStreamHandlePort`, `WorkspaceFsPort`, `EventBusPort`).
-- `src/application/*.ts`: Use-case services (`AppEventBus`, `SessionService`, `TurnService`, `WorkspaceService`, `NotificationService`) depending strictly on domain & port interfaces.
-- `src/adapters/*.ts`: Driven adapters (`sqlite-repository.adapter.ts`, `acp-runtime.adapter.ts`, `local-workspace.adapter.ts`, `telegram-channel.adapter.ts`).
+- `src/ports/inbound.ts`, `src/ports/outbound.ts`: Hexagonal inbound use-case interfaces (`SessionUseCases`, `TurnUseCases`, `WorkspaceUseCases`, `MediaExportUseCases`, `TerminalUseCases`, `NotificationUseCases`) and outbound port interfaces (`SessionRepositoryPort`, `AgentRuntimePort`, `ChannelPresenterPort`, `TurnStreamHandlePort`, `MermaidRenderPort`, `TerminalPort`, `WorkspaceFsPort`, `EventBusPort`).
+- `src/application/*.ts`: Use-case services (`AppEventBus`, `SessionService`, `TurnService`, `WorkspaceService`, `MediaExportService`, `TerminalService`, `NotificationService`) depending strictly on domain & port interfaces.
+- `src/adapters/*.ts`: Driven adapters (`sqlite-repository.adapter.ts`, `acp-runtime.adapter.ts`, `chrome-mermaid.adapter.ts`, `bun-terminal.adapter.ts`, `local-workspace.adapter.ts`, `telegram-channel.adapter.ts`).
 - `src/bootstrap/container.ts`, `src/index.ts`: Hexagonal composition root (`createAppContainer`) and slim entrypoint supporting clean dependency injection for black-box integration testing.
 - `src/config/schema.ts`, `src/config/loader.ts`: Zod config schema, `${VAR}` / `${VAR:-default}` env interpolation, path normalization, `validateWorkspacePath`, and `formatRedactedConfigSummary`.
 - `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions`, `turns`, `user_prefs`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`).
 - `src/telegram/mermaid-renderer.ts`: Headless Chrome + offline `mermaid` renderer turning ` ```mermaid ` blocks into 2x PNGs cached by SHA-256 LRU and embedded via `InputRichMessage.media`.
 - `src/webapp/auth.ts`, `src/webapp/workspace-fs.ts`: Telegram `initData` HMAC-SHA256 + `allowedUserIds` auth guard (blocking `devBypass` behind Cloudflare Tunnel / proxy headers) and symlink-safe read-only workspace/Git diff explorer.
-- `src/server/app.ts`, `src/server/middleware/auth.ts`, `src/server/routes/*.ts`: Hono HTTP server + `Bun.serve` WebSocket (`/ws`) bridge (`AppHttpServer`) driving inbound ports, serving `/health`, `/webhook/notify`, `/api/{bootstrap,sessions,turns,workspace}`, and static `webapp/dist/`.
+- `src/server/app.ts`, `src/server/middleware/auth.ts`, `src/server/routes/*.ts`: Hono HTTP server + `Bun.serve` WebSocket (`/ws` & `/ws/terminal`) bridge (`AppHttpServer`) driving inbound ports with per-user `ownerUserId` scoping, serving `/health`, `/webhook/notify`, `/dl/:token/:fileName`, `/api/{bootstrap,sessions,turns,workspace,export}`, and static `webapp/dist/`.
 - `tests/architecture-boundaries.test.ts`, `tests/integration/*.ts`: Automated hexagonal layer import checks and mock-adapter black-box integration tests (`FakeAcpController` + mock grammY `Bot`).
 - `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + Zustand + TanStack Query Mini App workbench frontend.
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
@@ -116,7 +116,8 @@ bun run start           # bun src/index.ts
    - **Interactive Widgets (`sendWidget`)**: Uncompressed HTML `<= 32,768` bytes (no NUL), `zlib.deflateSync(html, { level: 9 })` **must stay `<= 4,096` bytes** (keep target `<= 3,800` bytes and verify in `tests/widget-panel.test.ts`), `chat_data` `<= 1,024` bytes (`encodeWidgetState`), `TelegramWidget.request()` payload `<= 64` bytes, and `answerWidgetQuery` must be called within 15 seconds. Widget JS runs in QuickJS with no network access.
    - **Callback Data**: Telegram `callback_data` is capped at 64 bytes; route arbitrary runtime IDs, config IDs/values, and workspace paths through `ShortTokenRegistry`.
 5. **Security & Repo Hygiene**:
-   - All Telegram updates (`message`, `callback_query`, `widget_query`, `stopped_message_generation`) must pass through the `telegram.allowedUserIds` allowlist middleware in `src/telegram/commands/router.ts`.
+- All Telegram updates (`message`, `callback_query`, `widget_query`, `stopped_message_generation`) must pass through the `telegram.allowedUserIds` allowlist middleware in `src/telegram/commands/router.ts`, and long-running turns MUST be dispatched via non-blocking `hctx.dispatchTurn()` so sequential `getUpdates` polling never blocks `/stop`, `stopped_message_generation`, or approval callbacks.
+   - Multi-user allowlist scoping: enforce `isSessionOwnedByUser(session, userId)` across REST endpoints, terminal WS upgrades, media exports, and WS stream filtering (`ownerUserId`).
    - Keep the Cloudflare/proxy-header check (`cf-connecting-ip`, `cf-ray`, `x-forwarded-for`) blocking `devBypass` in `src/webapp/auth.ts`.
    - Validate all user-entered paths via `validateWorkspacePath()`.
    - Never commit `.env`, `config.yaml`, `data/`, `*.sqlite*`, real domains/tokens, or personal emails.
