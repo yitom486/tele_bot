@@ -1,0 +1,280 @@
+import type {
+  Attachment,
+  AttachmentAdapter,
+  CompleteAttachment,
+  PendingAttachment,
+} from "@assistant-ui/react";
+import type { TurnAttachmentDto } from "@shared/contracts";
+import { api, buildAttachmentUrl } from "./api";
+
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
+// Compress large photos/screenshots (> 450 KB or > 1920px) to JPEG so iOS/iPadOS WKWebView uploads 10x faster
+const COMPRESS_THRESHOLD_BYTES = 450 * 1024;
+const MAX_IMAGE_DIMENSION = 1920;
+const RASTER_COMPRESSIBLE = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+function isRasterImageFile(file: File): boolean {
+  const mime = (file.type || "").toLowerCase();
+  return (
+    mime === "image/png" ||
+    mime === "image/jpeg" ||
+    mime === "image/webp" ||
+    mime === "image/gif"
+  );
+}
+
+async function decodeImageForCanvas(
+  file: File,
+): Promise<{ width: number; height: number; draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void; cleanup: () => void } | null> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file);
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        draw: (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h),
+        cleanup: () => bitmap.close(),
+      };
+    } catch {
+      // fall through to HTMLImageElement
+    }
+  }
+  if (typeof Image === "undefined" || typeof URL === "undefined") return null;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image decode failed"));
+      el.src = objectUrl;
+    });
+    return {
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+      cleanup: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch {
+    URL.revokeObjectURL(objectUrl);
+    return null;
+  }
+}
+
+async function maybeCompressImage(file: File): Promise<File> {
+  if (!RASTER_COMPRESSIBLE.has(file.type.toLowerCase())) return file;
+  if (typeof document === "undefined") return file;
+
+  const decoded = await decodeImageForCanvas(file);
+  if (!decoded) return file;
+
+  try {
+    const maxDim = Math.max(decoded.width, decoded.height);
+    if (file.size < COMPRESS_THRESHOLD_BYTES && maxDim <= MAX_IMAGE_DIMENSION) {
+      return file;
+    }
+
+    const scale = maxDim > MAX_IMAGE_DIMENSION ? MAX_IMAGE_DIMENSION / maxDim : 1;
+    const width = Math.max(1, Math.round(decoded.width * scale));
+    const height = Math.max(1, Math.round(decoded.height * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+
+    // Fill white background before drawing so transparent PNGs convert cleanly to JPEG on iOS/iPadOS WebKit
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    decoded.draw(ctx, width, height);
+
+    // Always use image/jpeg (iOS/iPadOS Safari/WKWebView does NOT support canvas WebP encoding and silently falls back to uncompressed PNG!)
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.82),
+    );
+    if (!blob || blob.size >= file.size) return file;
+
+    const baseName = file.name.replace(/\.[^.]+$/, "") || "image";
+    return new File([blob], `${baseName}.jpg`, {
+      type: "image/jpeg",
+      lastModified: file.lastModified,
+    });
+  } catch {
+    return file;
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+export interface TeleBotAttachmentAdapterHandle {
+  adapter: AttachmentAdapter;
+  getUploadedByServerId: (serverId: string) => TurnAttachmentDto | undefined;
+  clearCache: () => void;
+}
+
+export interface AttachmentUploadCallbacks {
+  onStatus?: (status: { state: "uploading" | "done" | "error"; label?: string } | null) => void;
+}
+
+export function createTeleBotAttachmentAdapter(
+  sessionId: string,
+  callbacks?: AttachmentUploadCallbacks,
+): TeleBotAttachmentAdapterHandle {
+  const byClientId = new Map<string, TurnAttachmentDto>();
+  const byServerId = new Map<string, TurnAttachmentDto>();
+  let counter = 0;
+
+  const adapter: AttachmentAdapter = {
+    accept: "*",
+
+    async *add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
+      counter += 1;
+      const clientId = `local-${Date.now()}-${counter}`;
+      const isImage = isRasterImageFile(file);
+      const attachmentType = isImage ? "image" : "file";
+      const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
+
+      if (file.size === 0) {
+        callbacks?.onStatus?.({ state: "error", label: "不能上传空文件" });
+        yield {
+          id: clientId,
+          type: attachmentType,
+          name: file.name || "file",
+          contentType: file.type || "application/octet-stream",
+          file,
+          status: { type: "incomplete", reason: "error", message: "不能上传空文件" },
+        };
+        return;
+      }
+
+      if (file.size > maxBytes) {
+        const limitMb = Math.round(maxBytes / (1024 * 1024));
+        const msg = `文件体积超过 ${limitMb} MB 上限`;
+        callbacks?.onStatus?.({ state: "error", label: msg });
+        yield {
+          id: clientId,
+          type: attachmentType,
+          name: file.name || "file",
+          contentType: file.type || "application/octet-stream",
+          file,
+          status: { type: "incomplete", reason: "error", message: msg },
+        };
+        return;
+      }
+
+      callbacks?.onStatus?.({
+        state: "uploading",
+        label: isImage ? "正在处理图片..." : `正在上传 ${file.name}...`,
+      });
+      yield {
+        id: clientId,
+        type: attachmentType,
+        name: file.name || "upload",
+        contentType: file.type || "application/octet-stream",
+        file,
+        status: { type: "running", reason: "uploading", progress: 0 },
+      };
+
+      try {
+        const prepared = isImage ? await maybeCompressImage(file) : file;
+        const sizeKb = Math.max(1, Math.round(prepared.size / 1024));
+        callbacks?.onStatus?.({
+          state: "uploading",
+          label: `正在上传 (${sizeKb} KB)...`,
+        });
+
+        const res = await api.uploadAttachment(sessionId, prepared, (pct) => {
+          callbacks?.onStatus?.({
+            state: "uploading",
+            label: `上传中 ${pct}% (${sizeKb} KB)`,
+          });
+        });
+
+        byClientId.set(clientId, res.attachment);
+        byServerId.set(res.attachment.id, res.attachment);
+        callbacks?.onStatus?.({ state: "done", label: `已上传 ${res.attachment.name}` });
+
+        yield {
+          id: clientId,
+          type: res.attachment.kind === "image" ? "image" : "file",
+          name: res.attachment.name,
+          contentType: res.attachment.mimeType,
+          file: prepared,
+          status: { type: "requires-action", reason: "composer-send" },
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "上传失败";
+        callbacks?.onStatus?.({ state: "error", label: message });
+        yield {
+          id: clientId,
+          type: attachmentType,
+          name: file.name || "upload",
+          contentType: file.type || "application/octet-stream",
+          file,
+          status: { type: "incomplete", reason: "error", message },
+        };
+      }
+    },
+
+    async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
+      let uploaded = byClientId.get(attachment.id);
+      if (!uploaded) {
+        const prepared = isRasterImageFile(attachment.file)
+          ? await maybeCompressImage(attachment.file)
+          : attachment.file;
+        const res = await api.uploadAttachment(sessionId, prepared);
+        uploaded = res.attachment;
+        byClientId.set(attachment.id, uploaded);
+        byServerId.set(uploaded.id, uploaded);
+      }
+
+      callbacks?.onStatus?.(null);
+
+      const url = buildAttachmentUrl(sessionId, uploaded.id);
+      if (uploaded.kind === "image") {
+        return {
+          id: uploaded.id,
+          type: "image",
+          name: uploaded.name,
+          contentType: uploaded.mimeType,
+          status: { type: "complete" },
+          content: [{ type: "image", image: url, filename: uploaded.name }],
+        };
+      }
+
+      return {
+        id: uploaded.id,
+        type: "file",
+        name: uploaded.name,
+        contentType: uploaded.mimeType,
+        status: { type: "complete" },
+        content: [
+          {
+            type: "file",
+            data: buildAttachmentUrl(sessionId, uploaded.id, { download: true }),
+            mimeType: uploaded.mimeType,
+            filename: uploaded.name,
+          },
+        ],
+      };
+    },
+
+    async remove(attachment: Attachment): Promise<void> {
+      const uploaded = byClientId.get(attachment.id);
+      if (uploaded) {
+        byClientId.delete(attachment.id);
+      }
+      callbacks?.onStatus?.(null);
+    },
+  };
+
+  return {
+    adapter,
+    getUploadedByServerId: (serverId: string) => byServerId.get(serverId),
+    clearCache: () => {
+      byClientId.clear();
+      byServerId.clear();
+    },
+  };
+}

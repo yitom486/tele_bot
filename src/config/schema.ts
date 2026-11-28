@@ -69,7 +69,7 @@ export const RuntimesConfigSchema = z.object({
   enabled: z
     .array(z.string().min(1))
     .min(1)
-    .default(["antigravity-cli", "opencode", "codex-acp"]),
+    .default(["antigravity-cli", "opencode", "codex-acp", "claude", "cursor-cli"]),
   overrides: z.record(RuntimeOverrideSchema).default({}),
 });
 

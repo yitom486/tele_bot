@@ -10,15 +10,30 @@ export interface TelegramThemeParams {
   destructive_text_color?: string;
 }
 
+interface SafeAreaInset {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+}
+
 interface TelegramWebAppApi {
   initData?: string;
   version?: string;
   platform?: string;
   colorScheme?: "light" | "dark";
+  isExpanded?: boolean;
+  isFullscreen?: boolean;
+  viewportHeight?: number;
   viewportStableHeight?: number;
+  safeAreaInset?: SafeAreaInset;
+  contentSafeAreaInset?: SafeAreaInset;
   themeParams?: TelegramThemeParams;
   ready?: () => void;
   expand?: () => void;
+  requestFullscreen?: () => void;
+  exitFullscreen?: () => void;
+  disableVerticalSwipes?: () => void;
   isVersionAtLeast?: (version: string) => boolean;
   downloadFile?: (
     params: { url: string; file_name: string },
@@ -27,6 +42,7 @@ interface TelegramWebAppApi {
   openLink?: (url: string) => void;
   showAlert?: (message: string) => void;
   onEvent?: (event: string, handler: () => void) => void;
+  offEvent?: (event: string, handler: () => void) => void;
   HapticFeedback?: {
     impactOccurred?: (style: "light" | "medium" | "heavy") => void;
     notificationOccurred?: (type: "success" | "warning" | "error") => void;
@@ -37,12 +53,73 @@ function getTg(): TelegramWebAppApi | undefined {
   return (window as unknown as { Telegram?: { WebApp?: TelegramWebAppApi } }).Telegram?.WebApp;
 }
 
+const fullscreenListeners = new Set<(isFullscreen: boolean) => void>();
+
+function notifyFullscreenListeners(): void {
+  const fs = isTelegramFullscreen();
+  for (const fn of fullscreenListeners) {
+    fn(fs);
+  }
+}
+
+export function isTelegramFullscreen(): boolean {
+  return Boolean(getTg()?.isFullscreen);
+}
+
+export function supportsTelegramFullscreen(): boolean {
+  const tg = getTg();
+  if (!tg || !isInsideTelegramWebApp()) return false;
+  return (
+    typeof tg.requestFullscreen === "function" &&
+    (typeof tg.isVersionAtLeast !== "function" || tg.isVersionAtLeast("8.0"))
+  );
+}
+
+export function toggleTelegramFullscreen(): void {
+  const tg = getTg();
+  if (!tg) return;
+  try {
+    if (tg.isFullscreen) {
+      tg.exitFullscreen?.();
+    } else {
+      tg.requestFullscreen?.();
+    }
+  } catch {
+    // ignore unsupported host
+  }
+}
+
+export function subscribeTelegramFullscreen(listener: (isFullscreen: boolean) => void): () => void {
+  fullscreenListeners.add(listener);
+  return () => {
+    fullscreenListeners.delete(listener);
+  };
+}
+
+export function syncTelegramSafeAreas(): void {
+  const tg = getTg();
+  const root = document.documentElement;
+  if (!tg) return;
+  const safeTop = Math.max(0, tg.safeAreaInset?.top ?? 0);
+  const safeBottom = Math.max(0, tg.safeAreaInset?.bottom ?? 0);
+  const contentTop = Math.max(0, tg.contentSafeAreaInset?.top ?? 0);
+  const contentBottom = Math.max(0, tg.contentSafeAreaInset?.bottom ?? 0);
+
+  // Only reserve top safe area when in Telegram fullscreen mode (in sheet/modal mode Telegram renders its own header above WebView)
+  const effectiveTop = tg.isFullscreen ? safeTop + contentTop : 0;
+  const effectiveBottom = tg.isFullscreen ? Math.max(safeBottom, contentBottom) : 0;
+
+  root.style.setProperty("--tg-effective-top-inset", `${effectiveTop}px`);
+  root.style.setProperty("--tg-effective-bottom-inset", `${effectiveBottom}px`);
+}
+
 export function syncTelegramViewport(): void {
   const tg = getTg();
-  const h = tg?.viewportStableHeight;
+  const h = tg?.viewportStableHeight ?? tg?.viewportHeight;
   if (typeof h === "number" && h > 100) {
     document.documentElement.style.setProperty("--tg-viewport-stable-height", `${h}px`);
   }
+  syncTelegramSafeAreas();
 }
 
 export function initTelegramWebApp(): void {
@@ -51,10 +128,31 @@ export function initTelegramWebApp(): void {
   try {
     tg.ready?.();
     tg.expand?.();
+    tg.disableVerticalSwipes?.();
+
+    // Telegram Bot API 8.0+: break out of iPad/mobile small modal popup into full-screen workbench
+    if (
+      typeof tg.requestFullscreen === "function" &&
+      (typeof tg.isVersionAtLeast !== "function" || tg.isVersionAtLeast("8.0")) &&
+      !tg.isFullscreen
+    ) {
+      try {
+        tg.requestFullscreen();
+      } catch {
+        // ignore if host denies fullscreen
+      }
+    }
+
     syncTelegramTheme();
     syncTelegramViewport();
     tg.onEvent?.("themeChanged", syncTelegramTheme);
     tg.onEvent?.("viewportChanged", syncTelegramViewport);
+    tg.onEvent?.("safeAreaChanged", syncTelegramSafeAreas);
+    tg.onEvent?.("contentSafeAreaChanged", syncTelegramSafeAreas);
+    tg.onEvent?.("fullscreenChanged", () => {
+      syncTelegramViewport();
+      notifyFullscreenListeners();
+    });
   } catch {
     // ignore outside Telegram host
   }

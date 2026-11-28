@@ -138,9 +138,11 @@ export function probeRuntimeCapabilities(params: {
     supportsSlashCommands: Boolean(availableCommands && availableCommands.length > 0),
     supportsQuota:
       params.quotaSupportedHint ??
-      (runtimeId === "codex-acp" ||
+      (runtimeId === "antigravity-cli" ||
+        runtimeId === "codex-acp" ||
         runtimeId === "opencode" ||
         runtimeId === "claude" ||
+        runtimeId === "cursor-cli" ||
         runtimeId === "deepseek"),
     authMethods,
   };

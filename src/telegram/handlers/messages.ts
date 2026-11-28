@@ -1,5 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import type { TurnAttachmentDto } from "../../shared/contracts";
+import { saveWorkspaceAttachment } from "../../webapp/workspace-fs";
 import { sendRichMessageSafe } from "../bot-api-10";
 import { buildRuntimePickerKeyboard } from "../commands/pickers";
 import { buildStatusRichMessage } from "../rich-renderer";
@@ -118,6 +118,7 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
     if (!session) return;
 
     const images: Array<{ mimeType: string; data: string }> = [];
+    const attachments: TurnAttachmentDto[] = [];
     const appendedRefs: string[] = [];
     const view = sessionManager.getRuntimeView(session.id);
 
@@ -128,14 +129,23 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
         const url = `https://api.telegram.org/file/bot${config.telegram.botToken}/${file.file_path}`;
         const resp = await fetch(url);
         const buf = Buffer.from(await resp.arrayBuffer());
+        const saved = await saveWorkspaceAttachment(session.workspaceRoot, {
+          fileName: `photo-${Date.now()}.jpg`,
+          mimeType: "image/jpeg",
+          data: buf,
+        });
+        attachments.push({
+          id: saved.id,
+          kind: saved.kind,
+          name: saved.name,
+          mimeType: saved.mimeType,
+          size: saved.size,
+          relPath: saved.relPath,
+        });
         if (view?.capabilities.supportsImages) {
           images.push({ mimeType: "image/jpeg", data: buf.toString("base64") });
         } else {
-          const uploadDir = join(session.workspaceRoot, ".tele_bot_uploads");
-          await mkdir(uploadDir, { recursive: true });
-          const target = join(uploadDir, `photo-${Date.now()}.jpg`);
-          await writeFile(target, buf);
-          appendedRefs.push(`[用户上传图片已保存至: ${target}]`);
+          appendedRefs.push(`[用户上传图片已保存至: ${saved.absPath}]`);
         }
       }
     }
@@ -147,24 +157,43 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
         const url = `https://api.telegram.org/file/bot${config.telegram.botToken}/${file.file_path}`;
         const resp = await fetch(url);
         const buf = Buffer.from(await resp.arrayBuffer());
-        const uploadDir = join(session.workspaceRoot, ".tele_bot_uploads");
-        await mkdir(uploadDir, { recursive: true });
-        const safeName = (doc.file_name ?? `file-${Date.now()}`).replace(/[/\\]/g, "_");
-        const target = join(uploadDir, safeName);
-        await writeFile(target, buf);
-        appendedRefs.push(`[用户上传文件已保存至: ${target}]`);
+        const saved = await saveWorkspaceAttachment(session.workspaceRoot, {
+          fileName: doc.file_name ?? `file-${Date.now()}`,
+          mimeType: doc.mime_type ?? "application/octet-stream",
+          data: buf,
+        });
+        attachments.push({
+          id: saved.id,
+          kind: saved.kind,
+          name: saved.name,
+          mimeType: saved.mimeType,
+          size: saved.size,
+          relPath: saved.relPath,
+        });
+        if (saved.kind === "image" && view?.capabilities.supportsImages) {
+          images.push({ mimeType: saved.mimeType, data: buf.toString("base64") });
+        } else {
+          appendedRefs.push(`[用户上传文件已保存至: ${saved.absPath}]`);
+        }
       }
     }
 
-    const finalPrompt = [text.trim(), ...appendedRefs].filter(Boolean).join("\n\n");
-    if (!finalPrompt && images.length === 0) return;
+    const cleanDisplayPrompt = text.trim();
+    const finalPrompt = [cleanDisplayPrompt, ...appendedRefs].filter(Boolean).join("\n\n");
+    if (!finalPrompt && images.length === 0 && attachments.length === 0) return;
 
     hctx.dispatchTurn({
       chatId,
       inboundThreadId: threadId,
       sessionId: session.id,
       promptText: finalPrompt || "请查看附图",
+      displayPrompt:
+        cleanDisplayPrompt ||
+        (images.length > 0 || attachments.some((a) => a.kind === "image")
+          ? "请查看附图"
+          : "请查看附件"),
       images,
+      attachments: attachments.length > 0 ? attachments : undefined,
       replyToMessageId: ctx.message.message_id,
     });
   });

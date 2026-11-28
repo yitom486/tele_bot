@@ -13,7 +13,7 @@ async function main(): Promise<void> {
     },
   });
 
-  const targets = ["antigravity-cli", "opencode", "codex-acp"];
+  const targets = ["antigravity-cli", "opencode", "codex-acp", "claude", "cursor-cli"];
   for (const id of targets) {
     const avail = checkRuntimeAvailability(id, dummyConfig);
     console.log(`\n[Runtime: ${id}]`);
@@ -24,14 +24,15 @@ async function main(): Promise<void> {
   }
 
   console.log("\n=== Quota Probe Check (read-only) ===");
-  const [agyQ, opQ, codexQ] = await Promise.allSettled([
-    getRuntimePlugin("antigravity-cli").quota?.probeQuota() ?? Promise.resolve(null),
-    getRuntimePlugin("opencode").quota?.probeQuota() ?? Promise.resolve(null),
-    getRuntimePlugin("codex-acp").quota?.probeQuota() ?? Promise.resolve(null),
-  ]);
-  console.log("  antigravity-cli :", agyQ.status === "fulfilled" ? (agyQ.value ? "ok" : "null") : `err: ${agyQ.reason}`);
-  console.log("  opencode        :", opQ.status === "fulfilled" ? (opQ.value ? "ok" : "null") : `err: ${opQ.reason}`);
-  console.log("  codex-acp       :", codexQ.status === "fulfilled" ? (codexQ.value ? "ok" : "null") : `err: ${codexQ.reason}`);
+  const quotaResults = await Promise.allSettled(
+    targets.map((id) => getRuntimePlugin(id).quota?.probeQuota() ?? Promise.resolve(null)),
+  );
+  targets.forEach((id, idx) => {
+    const q = quotaResults[idx];
+    console.log(
+      `  ${id.padEnd(16)}: ${q.status === "fulfilled" ? (q.value ? "ok" : "null") : `err: ${q.reason}`}`,
+    );
+  });
 
   const widgetMetrics = measureControlPanelWidget();
   console.log("\n=== Bot API 10.4 Widget Payload Metrics ===");

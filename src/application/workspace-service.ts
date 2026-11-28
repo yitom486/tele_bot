@@ -36,4 +36,36 @@ export class WorkspaceService implements WorkspaceUseCases {
     const session = this.requireActiveSession(sessionId, userId);
     return this.deps.workspace.getGitDiff(session.workspaceRoot);
   }
+
+  async uploadSessionAttachment(
+    sessionId: string,
+    input: { fileName: string; mimeType: string; data: Buffer },
+    userId?: number,
+  ) {
+    const session = this.requireActiveSession(sessionId, userId);
+    const saved = await this.deps.workspace.saveSessionAttachment(session.workspaceRoot, input);
+    return {
+      id: saved.id,
+      kind: saved.kind,
+      name: saved.name,
+      mimeType: saved.mimeType,
+      size: saved.size,
+      relPath: saved.relPath,
+    };
+  }
+
+  async readSessionAttachment(sessionId: string, attachmentId: string, userId?: number) {
+    const session = this.requireActiveSession(sessionId, userId);
+    const found = await this.deps.workspace.resolveSessionAttachment(
+      session.workspaceRoot,
+      attachmentId,
+    );
+    if (!found) return null;
+    return {
+      fileName: found.fileName,
+      mimeType: found.mimeType,
+      size: found.size,
+      data: found.data,
+    };
+  }
 }

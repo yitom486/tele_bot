@@ -2,7 +2,7 @@ import type { Api, RawApi } from "grammy";
 import type { AppConfig } from "../config/schema";
 import type { NormalizedAgentEvent, SessionRuntimeSnapshot, TurnRecord } from "../domain/models";
 import type { SessionRepositoryPort } from "../ports/outbound";
-import type { LiveStreamDeltaDto } from "../shared/contracts";
+import type { LiveStreamDeltaDto, TurnAttachmentDto, TurnOutputImageDto } from "../shared/contracts";
 import {
   sendDocumentBufferSafe,
   sendPhotoBufferSafe,
@@ -79,6 +79,12 @@ export interface StreamTurnDependencies {
   onCancelRequested: () => Promise<void>;
   repo?: SessionRepositoryPort;
   userPrompt?: string;
+  attachments?: TurnAttachmentDto[];
+  saveOutputImage?: (img: {
+    mimeType: string;
+    data: string;
+    index: number;
+  }) => Promise<TurnOutputImageDto | null>;
   mermaidRenderer?: MermaidRenderer | null;
   onLiveDelta?: (payload: StreamLiveDeltaPayload) => void;
   onTurnFinished?: (turn: TurnRecord | null) => void;
@@ -101,6 +107,8 @@ export class TelegramStreamTurn {
   private readonly toolIndex = new Map<string, number>();
   private plan: PlanTraceItem[] = [];
   private readonly imageOutputs: Array<{ mimeType: string; data: string }> = [];
+  private readonly savedOutputImages: TurnOutputImageDto[] = [];
+  private readonly pendingImageSaves: Array<Promise<void>> = [];
   private phase: RichTurnSnapshot["phase"] = "thinking";
   private cancelledByUser = false;
   private finished = false;
@@ -209,9 +217,23 @@ export class TelegramStreamTurn {
         this.scheduleDraftFlush();
         break;
 
-      case "image_output":
+      case "image_output": {
+        const index = this.imageOutputs.length + 1;
         this.imageOutputs.push({ mimeType: event.mimeType, data: event.data });
+        if (this.deps.saveOutputImage) {
+          const p = this.deps
+            .saveOutputImage({ mimeType: event.mimeType, data: event.data, index })
+            .then((saved) => {
+              if (saved) {
+                this.savedOutputImages.push(saved);
+                this.emitLiveDelta();
+              }
+            })
+            .catch(() => undefined);
+          this.pendingImageSaves.push(p);
+        }
         break;
+      }
 
       case "tool_call": {
         const idx = this.toolIndex.get(event.toolCallId);
@@ -278,6 +300,8 @@ export class TelegramStreamTurn {
     this.deps.onLiveDelta({
       sessionId: this.deps.view.record.id,
       userPrompt: this.deps.userPrompt ?? "",
+      ...(this.deps.attachments?.length ? { attachments: this.deps.attachments } : {}),
+      ...(this.savedOutputImages.length ? { outputImages: [...this.savedOutputImages] } : {}),
       startedAt: this.startedAt,
       phase: this.phase,
       elapsedSec,
@@ -416,6 +440,9 @@ export class TelegramStreamTurn {
     if (this.draftInFlight) {
       await this.draftInFlight;
     }
+    if (this.pendingImageSaves.length > 0) {
+      await Promise.allSettled(this.pendingImageSaves);
+    }
 
     const finalPhase: RichTurnSnapshot["phase"] = outcome.ok
       ? this.cancelledByUser
@@ -437,6 +464,8 @@ export class TelegramStreamTurn {
           thoughtText: snapshot.thoughtText,
           tools: snapshot.tools,
           plan: snapshot.plan,
+          attachments: this.deps.attachments ?? [],
+          outputImages: this.savedOutputImages,
           modelLabel: snapshot.modelLabel,
           thinkingLabel: snapshot.thinkingLabel,
           modeLabel: snapshot.modeLabel,

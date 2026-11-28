@@ -19,7 +19,7 @@
 - **六边形清晰分层与自动化边界守护**
   - 核心领域层（`src/domain/*`）与纯端口编排用例层（`src/application/*`）完全脱离 `grammy`、`hono`、`bun:sqlite` 与 ACP SDK，通过入站/出站端口对接适配器，并由 `tests/architecture-boundaries.test.ts` 与 Mock 黑盒集成测试（`tests/integration/hexagonal-blackbox.test.ts`）持续验证。
 - **多运行时统一调度与严格会话隔离**
-  - 首期默认启用：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT），同时支持 `@yitom/acp-client` 其余内置运行时及自定义 ACP 运行时。
+  - 默认启用五大主流 ACP 运行时：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT）、`claude`（Claude Code ACP）与 `cursor-cli`（Cursor Agent CLI），同时支持 `@yitom/acp-client` 其余内置运行时及自定义 ACP 运行时。
   - **非阻塞长任务调度 & 未绑定话题直绑**：Telegram 回合采用后台异步派发与同会话并发防重入，运行期间 `/stop`、Bot API 10.2 原生停止、Widget 按钮与 `ask` 审批弹窗可零阻塞即时响应；在未绑定的已有话题选择运行时与工作区时直接绑定当前话题，不再误建新话题。
 - **Telegram 富文本流式渲染 + Mermaid 原位成图 + 心跳保活**
   - 使用 `sendRichMessageDraft` 实时推流（支持 `can_stop: true` 原生停止按钮与 `stopped_message_generation` 立即取消）。
@@ -27,7 +27,7 @@
   - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**本机无头 Chrome 自动将 ` ```mermaid ` 架构图渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
-  - 前端按需分包加载（首屏直出聊天线程，控制台 / 工作区 / PTY 终端 / Streamdown Mermaid-Code-KaTeX 插件全部懒加载），支持交互式可缩放 Mermaid 及 PNG/SVG/MMD Telegram 原生导出。
+  - 前端按需分包加载（首屏直出聊天线程，控制台 / 工作区 / PTY 终端 / Streamdown Mermaid-Code-KaTeX 插件全部懒加载），支持**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
   - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（`auto_all` 默认全自动 / `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
 
@@ -56,6 +56,8 @@ flowchart LR
   - `agy`（Google Antigravity CLI，支持 `agy acp`）
   - `opencode`（支持 `opencode acp`）
   - `bunx` + `~/.codex/auth.json` 或 `OPENAI_API_KEY`（用于 `@agentclientprotocol/codex-acp`）
+  - `bunx` + `~/.claude.json` 或 `ANTHROPIC_API_KEY`（用于 `@agentclientprotocol/claude-agent-acp`）
+  - `agent`（Cursor CLI，支持 `agent acp`，复用本机 Cursor 登录态或 `CURSOR_API_KEY`）
 - 一个 Telegram Bot Token（通过 `@BotFather` 获取）及你自己的 Telegram 数字 User ID
 
 ---
@@ -96,7 +98,7 @@ TELEGRAM_BOT_TOKEN=123456789:your-bot-token
 bun run smoke:runtimes
 ```
 
-该脚本会检查 `antigravity-cli`、`opencode`、`codex-acp` 的命令与本地凭据探测状态、只读配额探针以及 Widget HTML 压缩体积。
+该脚本会检查 `antigravity-cli`、`opencode`、`codex-acp`、`claude`、`cursor-cli` 五大运行时的命令与本地凭据探测状态、只读配额探针以及 Widget HTML 压缩体积。
 
 ### 4. 启动机器人
 
@@ -131,7 +133,7 @@ bun run dev
 
 1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `250`，仅控制 Telegram HTTP Draft 频率；Mini App WebSocket 为 0ms 增量直推）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
 2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录）。
-3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
+3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`、`claude`、`cursor-cli`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
 4. **`session`**：`defaultApprovalMode`（默认 `auto_all`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
 5. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及可选独立 `webhook`（`enabled`、`host`、`port`、`secret`）。
 6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）、`enableTerminal`（默认 `true`，允许在工作区页签内启动绑定工作区的 POSIX PTY 终端）。

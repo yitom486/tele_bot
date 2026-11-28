@@ -15,6 +15,35 @@ export type ConnectionStatusDto =
 
 export type TurnPhaseDto = "thinking" | "tooling" | "answering" | "done" | "stopped" | "error";
 
+export type AttachmentKindDto = "image" | "file";
+
+export interface TurnAttachmentDto {
+  id: string;
+  kind: AttachmentKindDto;
+  name: string;
+  mimeType: string;
+  size: number;
+  relPath: string;
+}
+
+export interface TurnOutputImageDto {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  relPath: string;
+}
+
+export interface PendingPermissionDto {
+  token: string;
+  sessionId: string;
+  title: string;
+  kind: string;
+  preview?: string;
+  options: Array<{ optionId: string; name: string }>;
+  createdAt: number;
+}
+
 export interface RuntimeEntryDto {
   id: string;
   name: string;
@@ -151,6 +180,8 @@ export interface TurnRecordDto {
   thoughtText: string;
   toolsJson: string;
   planJson: string;
+  attachmentsJson?: string;
+  outputImagesJson?: string;
   modelLabel: string;
   thinkingLabel: string;
   modeLabel: string;
@@ -210,6 +241,8 @@ export interface ToolTraceItemDto {
 export interface LiveStreamDeltaDto {
   sessionId: string;
   userPrompt: string;
+  attachments?: TurnAttachmentDto[];
+  outputImages?: TurnOutputImageDto[];
   startedAt?: number;
   phase: TurnPhaseDto;
   elapsedSec: number;
@@ -226,11 +259,18 @@ export interface LiveStreamDeltaDto {
 }
 
 export type WebAppRealtimeEvent =
-  | { type: "hello"; ok: boolean; activeStreams?: LiveStreamDeltaDto[] }
+  | {
+      type: "hello";
+      ok: boolean;
+      activeStreams?: LiveStreamDeltaDto[];
+      pendingPermissions?: PendingPermissionDto[];
+    }
   | { type: "session_updated"; sessionId?: string }
   | { type: "quota_updated"; sessionId: string }
   | { type: "turn_delta"; payload: LiveStreamDeltaDto }
-  | { type: "turn_finished"; turnId: string; sessionId: string; turn?: TurnRecordDto };
+  | { type: "turn_finished"; turnId: string; sessionId: string; turn?: TurnRecordDto }
+  | { type: "permission_requested"; payload: PendingPermissionDto }
+  | { type: "permission_resolved"; token: string; sessionId: string; statusText: string };
 
 export type MermaidExportFormat = "svg" | "png" | "mmd";
 

@@ -25,6 +25,7 @@ export interface FakeAcpPromptScript {
     requirePermission?: boolean;
   };
   answerChunks?: string[];
+  outputImage?: { mimeType: string; data: string };
   usage?: { used: number; size: number };
   sessionTitle?: string;
   waitForGate?: boolean;
@@ -36,6 +37,7 @@ export interface SpawnedFakeClientRecord {
   cwd: string;
   acpSessionId: string;
   prompts: string[];
+  promptImages: Array<Array<{ mimeType: string; data: string }>>;
   configUpdates: Array<{ configId: string; value: string | boolean }>;
   cancelledCount: number;
   quotaCalls: number;
@@ -44,6 +46,7 @@ export interface SpawnedFakeClientRecord {
 
 export class FakeAcpController {
   readonly spawned: SpawnedFakeClientRecord[] = [];
+  supportsImages = true;
   nextScript: FakeAcpPromptScript = { answerChunks: ["Default mock answer."] };
   quotaValue: AcpAgentQuota = {
     runtimeId: "antigravity-cli",
@@ -88,6 +91,7 @@ export class FakeAcpController {
         cwd,
         acpSessionId,
         prompts: [],
+        promptImages: [],
         configUpdates: [],
         cancelledCount: 0,
         quotaCalls: 0,
@@ -133,8 +137,9 @@ export class FakeAcpController {
           return configOptions.map((o) => ({ ...o }));
         },
         availableCommands: [{ name: "summarize", description: "Summarize repo" }],
-        async prompt(text: string) {
+        async prompt(text: string, promptOpts?: { images?: Array<{ mimeType: string; data: string }> }) {
           record.prompts.push(text);
+          record.promptImages.push(promptOpts?.images ?? []);
           abortedByCancel = false;
           const script = { ...controller.nextScript };
 
@@ -208,6 +213,17 @@ export class FakeAcpController {
             });
           }
 
+          if (script.outputImage) {
+            emitUpdate({
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "image",
+                mimeType: script.outputImage.mimeType,
+                data: script.outputImage.data,
+              },
+            });
+          }
+
           if (script.usage) {
             emitUpdate({
               sessionUpdate: "usage_update",
@@ -246,7 +262,10 @@ export class FakeAcpController {
         initializeResponse: {
           protocolVersion: 1,
           agentInfo: { name: `MockAgent(${runtimeId})`, version: "1.0.0" },
-          agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+          agentCapabilities: {
+            loadSession: true,
+            promptCapabilities: { image: controller.supportsImages },
+          },
         } as any,
         resourceReport: null,
         async connect() {

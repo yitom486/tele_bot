@@ -5,6 +5,8 @@ import type {
   ConnectionStatusDto,
   ContextUsageDto,
   QuotaInfoDto,
+  TurnAttachmentDto,
+  TurnOutputImageDto,
 } from "../shared/contracts";
 
 export type ApprovalMode = ApprovalModeDto;
@@ -96,6 +98,8 @@ export interface TurnRecord {
   thoughtText: string;
   toolsJson: string;
   planJson: string;
+  attachmentsJson: string;
+  outputImagesJson: string;
   modelLabel: string;
   thinkingLabel: string;
   modeLabel: string;
@@ -113,12 +117,18 @@ export interface SaveTurnInput {
   thoughtText: string;
   tools: unknown[];
   plan: unknown[];
+  attachments?: TurnAttachmentDto[];
+  outputImages?: TurnOutputImageDto[];
   modelLabel: string;
   thinkingLabel: string;
   modeLabel: string;
   phase: string;
   elapsedSec: number;
   errorMessage?: string | null;
+}
+
+export interface StoredAttachmentFile extends TurnAttachmentDto {
+  absPath: string;
 }
 
 export interface PromptImageInput {

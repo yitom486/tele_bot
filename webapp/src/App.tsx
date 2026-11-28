@@ -1,6 +1,17 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { BookOpen, FolderCode, Layers, SlidersHorizontal, Terminal, Wifi, WifiOff } from "lucide-react";
+import {
+  BookOpen,
+  FolderCode,
+  Layers,
+  Maximize2,
+  Minimize2,
+  SlidersHorizontal,
+  Terminal,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -8,6 +19,12 @@ import { SessionsPanel } from "@/components/SessionsPanel";
 import { TurnReaderView } from "@/components/TurnReaderView";
 import { useBootstrap, useSessions } from "@/hooks/use-queries";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
+import {
+  isTelegramFullscreen,
+  subscribeTelegramFullscreen,
+  supportsTelegramFullscreen,
+  toggleTelegramFullscreen,
+} from "@/lib/telegram";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
 
 const ControlsPanel = lazy(() => import("@/components/ControlsPanel"));
@@ -31,6 +48,13 @@ export function App() {
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
   const [terminalMounted, setTerminalMounted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(() => isTelegramFullscreen());
+  const canFullscreen = supportsTelegramFullscreen();
+
+  useEffect(() => {
+    setIsFullscreen(isTelegramFullscreen());
+    return subscribeTelegramFullscreen(setIsFullscreen);
+  }, []);
 
   const bootstrap = useBootstrap(selectedSessionId);
   const sessionsQuery = useSessions({ enabled: bootstrap.isFetchedAfterMount });
@@ -87,19 +111,24 @@ export function App() {
 
   return (
     <TooltipProvider>
-      <div className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-background text-foreground overflow-hidden">
+      <div
+        className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-background text-foreground overflow-hidden"
+        style={{
+          paddingTop: "var(--tg-effective-top-inset, 0px)",
+        }}
+      >
         {/* Top Header */}
-        <header className="shrink-0 border-b border-border bg-card/80 px-3 sm:px-4 py-2 flex items-center justify-between gap-3">
+        <header className="shrink-0 border-b border-border bg-card/80 px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="font-bold text-sm tracking-tight">tele_bot 工作台</span>
+            <span className="font-bold text-sm tracking-tight shrink-0">tele_bot</span>
             {currentSession && (
-              <Badge variant="secondary" className="truncate max-w-[180px] sm:max-w-xs">
+              <Badge variant="secondary" className="truncate max-w-[150px] sm:max-w-xs">
                 {currentSession.displayTitle}
               </Badge>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <div className="hidden md:flex items-center gap-1 rounded-lg bg-muted p-0.5">
               {navItems
                 .filter((n) => !n.mobileOnly)
@@ -121,6 +150,21 @@ export function App() {
                   );
                 })}
             </div>
+            {canFullscreen && (
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                title={isFullscreen ? "退出全屏" : "全屏展开工作台"}
+                onClick={() => toggleTelegramFullscreen()}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            )}
             <Badge
               variant="outline"
               className={`text-[10px] ${

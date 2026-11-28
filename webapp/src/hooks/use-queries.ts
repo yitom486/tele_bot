@@ -193,7 +193,17 @@ export function useSessionMutations(sessionId: string | null) {
   });
 
   const sendPrompt = useMutation({
-    mutationFn: (prompt: string) => api.sendPrompt(sessionId!, prompt),
+    mutationFn: (payload: string | { prompt?: string; attachmentIds?: string[] }) =>
+      api.sendPrompt(sessionId!, payload),
+    onSuccess: () => invalidateSession(),
+  });
+
+  const respondPermission = useMutation({
+    mutationFn: (params: { token: string; optionId?: string; cancel?: boolean }) =>
+      api.respondPermission(sessionId!, params.token, {
+        optionId: params.optionId,
+        cancel: params.cancel,
+      }),
     onSuccess: () => invalidateSession(),
   });
 
@@ -224,6 +234,7 @@ export function useSessionMutations(sessionId: string | null) {
     reconnect,
     stopTurn,
     sendPrompt,
+    respondPermission,
     renameSession,
     setActiveSession,
     createSession,

@@ -5,12 +5,15 @@ import type {
   ContextUsageDto,
   MermaidExportFormat,
   MermaidExportResponseDto,
+  PendingPermissionDto,
   QuotaExtraWindowDto,
   QuotaInfoDto,
   QuotaWindowDto,
   RuntimeEntryDto,
   SessionRuntimeViewDto,
   SessionSummaryDto,
+  TurnAttachmentDto,
+  TurnOutputImageDto,
   TurnRecordDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
@@ -28,17 +31,35 @@ export type ConfigOptionValue = ConfigOptionValueDto;
 export type AcpConfigOption = AcpConfigOptionDto;
 export type SessionRuntimeView = SessionRuntimeViewDto;
 export type TurnRecord = TurnRecordDto;
+export type TurnAttachment = TurnAttachmentDto;
+export type TurnOutputImage = TurnOutputImageDto;
+export type PendingPermission = PendingPermissionDto;
 export type BootstrapResponse = BootstrapResponseDto;
 export type WorkspaceDirEntry = WorkspaceDirEntryDto;
 export type WorkspaceFileContent = WorkspaceFileContentDto;
 export type WorkspaceGitDiff = WorkspaceGitDiffDto;
+
+export function buildAttachmentUrl(
+  sessionId: string,
+  attachmentId: string,
+  options?: { download?: boolean },
+): string {
+  const params = new URLSearchParams();
+  const initData = getTelegramInitData();
+  if (initData) params.set("initData", initData);
+  if (isDevBypassEnabled()) params.set("devBypass", "1");
+  if (options?.download) params.set("download", "1");
+  const qs = params.toString();
+  return `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}${qs ? `?${qs}` : ""}`;
+}
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   const initData = getTelegramInitData();
   if (initData) headers.set("x-telegram-init-data", initData);
   if (isDevBypassEnabled()) headers.set("x-dev-bypass", "1");
-  if (init?.body && !headers.has("content-type")) {
+  const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
+  if (init?.body && !isFormData && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
 
@@ -104,16 +125,94 @@ export const api = {
     ),
   stopTurn: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" }),
-  sendPrompt: (id: string, prompt: string) =>
-    apiFetch<{ ok: boolean; accepted: boolean }>(
+  sendPrompt: (
+    id: string,
+    payload: string | { prompt?: string; attachmentIds?: string[] },
+  ) => {
+    const body = typeof payload === "string" ? { prompt: payload } : payload;
+    return apiFetch<{ ok: boolean; accepted: boolean }>(
       `/api/sessions/${encodeURIComponent(id)}/prompt`,
       {
         method: "POST",
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify(body),
+      },
+    );
+  },
+  uploadAttachment: (
+    id: string,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<{ ok: boolean; attachment: TurnAttachment }> => {
+    const url = `/api/sessions/${encodeURIComponent(id)}/attachments`;
+    const form = new FormData();
+    form.append("file", file, file.name);
+
+    if (typeof XMLHttpRequest === "undefined") {
+      return apiFetch<{ ok: boolean; attachment: TurnAttachment }>(url, {
+        method: "POST",
+        body: form,
+      });
+    }
+
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", url);
+      xhr.timeout = 90_000;
+      const initData = getTelegramInitData();
+      if (initData) xhr.setRequestHeader("x-telegram-init-data", initData);
+      if (isDevBypassEnabled()) xhr.setRequestHeader("x-dev-bypass", "1");
+
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+
+      xhr.onload = () => {
+        let parsed: { ok?: boolean; attachment?: TurnAttachment; error?: string } = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || "{}") as typeof parsed;
+        } catch {
+          // ignore
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && parsed.attachment) {
+          onProgress?.(100);
+          resolve({ ok: true, attachment: parsed.attachment });
+        } else {
+          reject(new Error(parsed.error || `上传失败 (HTTP ${xhr.status})`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error("网络异常，附件上传失败"));
+      xhr.ontimeout = () => reject(new Error("上传超时，请检查网络后重试"));
+      xhr.send(form);
+    });
+  },
+  listPermissions: (id: string) =>
+    apiFetch<{ permissions: PendingPermission[] }>(
+      `/api/sessions/${encodeURIComponent(id)}/permissions`,
+    ),
+  respondPermission: (
+    id: string,
+    token: string,
+    payload: { optionId?: string; cancel?: boolean },
+  ) =>
+    apiFetch<{ ok: boolean; statusText: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/permissions/${encodeURIComponent(token)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
       },
     ),
-  listTurns: (id: string) =>
-    apiFetch<{ turns: TurnRecord[] }>(`/api/sessions/${encodeURIComponent(id)}/turns`),
+  listTurns: (id: string, options?: { limit?: number; offset?: number }) => {
+    const params = new URLSearchParams();
+    if (options?.limit !== undefined) params.set("limit", String(options.limit));
+    if (options?.offset !== undefined) params.set("offset", String(options.offset));
+    const qs = params.toString();
+    return apiFetch<{ turns: TurnRecord[] }>(
+      `/api/sessions/${encodeURIComponent(id)}/turns${qs ? `?${qs}` : ""}`,
+    );
+  },
   getTurn: (turnId: string) =>
     apiFetch<{ turn: TurnRecord; session: SessionRuntimeView | null }>(
       `/api/turns/${encodeURIComponent(turnId)}`,

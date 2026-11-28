@@ -12,6 +12,9 @@ export function useRealtimeSocket(): void {
   const hydrateLiveStreams = useWorkbenchStore((s) => s.hydrateLiveStreams);
   const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
   const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
+  const hydratePendingPermissions = useWorkbenchStore((s) => s.hydratePendingPermissions);
+  const upsertPendingPermission = useWorkbenchStore((s) => s.upsertPendingPermission);
+  const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
   const selectTurn = useWorkbenchStore((s) => s.selectTurn);
 
   useEffect(() => {
@@ -46,6 +49,11 @@ export function useRealtimeSocket(): void {
           const data = JSON.parse(String(ev.data)) as WsEvent;
           if (data.type === "hello") {
             hydrateLiveStreams(data.activeStreams ?? []);
+            hydratePendingPermissions(data.pendingPermissions ?? []);
+          } else if (data.type === "permission_requested") {
+            upsertPendingPermission(data.payload);
+          } else if (data.type === "permission_resolved") {
+            removePendingPermission(data.token);
           } else if (data.type === "session_updated") {
             void qc.invalidateQueries({ queryKey: ["sessions"] });
             void qc.invalidateQueries({ queryKey: ["bootstrap"] });
@@ -92,5 +100,15 @@ export function useRealtimeSocket(): void {
       if (retryTimer) clearTimeout(retryTimer);
       ws?.close();
     };
-  }, [qc, setWsConnected, hydrateLiveStreams, upsertLiveStream, clearLiveStream, selectTurn]);
+  }, [
+    qc,
+    setWsConnected,
+    hydrateLiveStreams,
+    upsertLiveStream,
+    clearLiveStream,
+    hydratePendingPermissions,
+    upsertPendingPermission,
+    removePendingPermission,
+    selectTurn,
+  ]);
 }

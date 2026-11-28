@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { LiveStreamDeltaDto } from "@shared/contracts";
+import type { LiveStreamDeltaDto, PendingPermissionDto } from "@shared/contracts";
 import { getDeepLinkParams } from "@/lib/telegram";
 
 export type WorkbenchTab = "reader" | "terminal" | "controls" | "files" | "sessions";
@@ -15,6 +15,8 @@ interface WorkbenchStore {
   sessionSearch: string;
   wsConnected: boolean;
   liveStreams: Record<string, LiveStreamState>;
+  pendingPermissions: Record<string, PendingPermissionDto>;
+  pendingComposerDraft: string | null;
 
   setActiveTab: (tab: WorkbenchTab) => void;
   selectSession: (sessionId: string | null) => void;
@@ -26,6 +28,10 @@ interface WorkbenchStore {
   hydrateLiveStreams: (streams: LiveStreamState[]) => void;
   upsertLiveStream: (payload: LiveStreamState) => void;
   clearLiveStream: (sessionId: string) => void;
+  hydratePendingPermissions: (items: PendingPermissionDto[]) => void;
+  upsertPendingPermission: (item: PendingPermissionDto) => void;
+  removePendingPermission: (token: string) => void;
+  setPendingComposerDraft: (text: string | null) => void;
 }
 
 const initialDeepLink = getDeepLinkParams();
@@ -39,6 +45,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
   sessionSearch: "",
   wsConnected: false,
   liveStreams: {},
+  pendingPermissions: {},
+  pendingComposerDraft: null,
 
   setActiveTab: (activeTab) => set({ activeTab }),
   selectSession: (selectedSessionId) =>
@@ -73,6 +81,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
             [payload.sessionId]: {
               sessionId: payload.sessionId,
               userPrompt: payload.userPrompt || prev?.userPrompt || "",
+              attachments: payload.attachments ?? prev?.attachments,
+              outputImages: payload.outputImages ?? prev?.outputImages,
               startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
               phase: payload.phase,
               elapsedSec: payload.elapsedSec,
@@ -93,6 +103,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
           ...s.liveStreams,
           [payload.sessionId]: {
             ...payload,
+            attachments: payload.attachments ?? prev?.attachments,
+            outputImages: payload.outputImages ?? prev?.outputImages,
             startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
           },
         },
@@ -104,4 +116,24 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
       delete next[sessionId];
       return { liveStreams: next };
     }),
+  hydratePendingPermissions: (items) =>
+    set(() => {
+      const next: Record<string, PendingPermissionDto> = {};
+      for (const item of items) {
+        next[item.token] = item;
+      }
+      return { pendingPermissions: next };
+    }),
+  upsertPendingPermission: (item) =>
+    set((s) => ({
+      pendingPermissions: { ...s.pendingPermissions, [item.token]: item },
+    })),
+  removePendingPermission: (token) =>
+    set((s) => {
+      if (!(token in s.pendingPermissions)) return s;
+      const next = { ...s.pendingPermissions };
+      delete next[token];
+      return { pendingPermissions: next };
+    }),
+  setPendingComposerDraft: (pendingComposerDraft) => set({ pendingComposerDraft }),
 }));

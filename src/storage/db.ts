@@ -77,6 +77,8 @@ export function migrateDatabase(db: Database): void {
       thought_text TEXT NOT NULL DEFAULT '',
       tools_json TEXT NOT NULL DEFAULT '[]',
       plan_json TEXT NOT NULL DEFAULT '[]',
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      output_images_json TEXT NOT NULL DEFAULT '[]',
       model_label TEXT NOT NULL DEFAULT '—',
       thinking_label TEXT NOT NULL DEFAULT '—',
       mode_label TEXT NOT NULL DEFAULT '—',
@@ -95,6 +97,8 @@ export function migrateDatabase(db: Database): void {
   ensureColumn(db, "sessions", "agent_title", "TEXT");
   ensureColumn(db, "sessions", "title_locked", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "user_prefs", "active_session_id", "TEXT");
+  ensureColumn(db, "turns", "attachments_json", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, "turns", "output_images_json", "TEXT NOT NULL DEFAULT '[]'");
 }
 
 function ensureColumn(db: Database, table: string, column: string, definition: string): void {

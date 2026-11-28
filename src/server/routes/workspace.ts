@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import type { WorkspaceUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
 
+const INLINE_SAFE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
 export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hono<AppHonoEnv> {
   const route = new Hono<AppHonoEnv>();
 
@@ -29,6 +31,61 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     const user = c.get("user");
     const diff = await workspaceUseCases.getSessionGitDiff(c.req.param("id"), user.id);
     return c.json(diff);
+  });
+
+  route.post("/sessions/:id/attachments", async (c) => {
+    const user = c.get("user");
+    const sessionId = c.req.param("id");
+    let form: FormData;
+    try {
+      form = await c.req.formData();
+    } catch {
+      return c.json({ ok: false, error: "Invalid multipart/form-data request" }, 400);
+    }
+
+    const entry = form.get("file");
+    if (!entry || typeof entry === "string") {
+      return c.json({ ok: false, error: "Missing 'file' field in form data" }, 400);
+    }
+
+    const fileName = "name" in entry && typeof entry.name === "string" && entry.name ? entry.name : "upload.bin";
+    const mimeType = entry.type || "application/octet-stream";
+    const data = Buffer.from(await entry.arrayBuffer());
+
+    const attachment = await workspaceUseCases.uploadSessionAttachment(
+      sessionId,
+      { fileName, mimeType, data },
+      user.id,
+    );
+    return c.json({ ok: true, attachment }, 201);
+  });
+
+  route.get("/sessions/:id/attachments/:attachmentId", async (c) => {
+    const user = c.get("user");
+    const sessionId = c.req.param("id");
+    const attachmentId = c.req.param("attachmentId");
+    const found = await workspaceUseCases.readSessionAttachment(sessionId, attachmentId, user.id);
+    if (!found) {
+      return c.json({ ok: false, error: "Attachment not found" }, 404);
+    }
+
+    const forceDownload = c.req.query("download") === "1";
+    const inlineAllowed = !forceDownload && INLINE_SAFE_IMAGE_MIMES.has(found.mimeType);
+    const safeAsciiName = found.fileName.replace(/["\\\r\n]/g, "_");
+    const disposition = inlineAllowed
+      ? `inline; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(found.fileName)}`
+      : `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(found.fileName)}`;
+
+    return new Response(new Uint8Array(found.data), {
+      status: 200,
+      headers: {
+        "content-type": inlineAllowed ? found.mimeType : "application/octet-stream",
+        "content-disposition": disposition,
+        "cache-control": "private, max-age=300",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "sandbox",
+      },
+    });
   });
 
   return route;

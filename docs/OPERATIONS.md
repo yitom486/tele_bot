@@ -34,7 +34,11 @@
 | `POST` | `/api/sessions/:id/quota/refresh` | Telegram `initData` | 刷新当前运行时配额并广播 `quota_updated` 事件 |
 | `POST` | `/api/sessions/:id/reconnect` | Telegram `initData` | 强制重连当前会话的 ACP 运行时 |
 | `POST` | `/api/sessions/:id/stop` | Telegram `initData` | 中断当前正在生成的回合 |
-| `POST` | `/api/sessions/:id/prompt` | Telegram `initData` | 向指定会话发送新 Prompt（异步执行，立即返回 `202 Accepted`） |
+| `POST` | `/api/sessions/:id/prompt` | Telegram `initData` | 向指定会话发送新 Prompt（支持 `{ prompt?, attachmentIds? }`，异步执行立即返回 `202 Accepted`） |
+| `POST` | `/api/sessions/:id/attachments` | Telegram `initData` | `multipart/form-data` 上传图片或任意文件至工作区 `.tele_bot_uploads/`（单图 ≤15MB / 文件 ≤25MB） |
+| `GET` | `/api/sessions/:id/attachments/:attachmentId` | Telegram `initData` | 按会话归属校验读取用户上传附件或 Agent 生成图片（光栅图安全内联，SVG 等强制附件下载 + `sandbox` CSP） |
+| `GET` | `/api/sessions/:id/permissions` | Telegram `initData` | 查询当前会话待处理的工具权限审批列表 |
+| `POST` | `/api/sessions/:id/permissions/:token` | Telegram `initData` | 在工作台内批准或拒绝待审批工具调用（`{ optionId }` 或 `{ cancel: true }`），并同步更新 Telegram 卡片 |
 | `GET` | `/api/sessions/:id/turns` | Telegram `initData` | 分页查询历史回合（`?limit=30&offset=0`） |
 | `GET` | `/api/turns/:turnId` | Telegram `initData` | 获取单个回合完整正文、思考文本、工具轨迹与所属会话快照 |
 | `GET` | `/api/sessions/:id/files` | Telegram `initData` | 只读列出工作区子目录（`?path=`，防逃逸校验） |
@@ -49,10 +53,12 @@
 
 ### 1.3 WebSocket 实时事件与交互式终端协议（`/ws` & `/ws/terminal`）
 
-1. **实时状态总线（`/ws?initData=...`）**：服务端仅推送当前已鉴权用户的 `hello.activeStreams` 与增量事件（[`src/shared/contracts.ts`](../src/shared/contracts.ts)）：
-   - `{"type":"hello","ok":true,"activeStreams":[...]}`
+1. **实时状态总线（`/ws?initData=...`）**：服务端仅推送当前已鉴权用户的 `hello`（含 `activeStreams` 与 `pendingPermissions`）及增量事件（[`src/shared/contracts.ts`](../src/shared/contracts.ts)）：
+   - `{"type":"hello","ok":true,"activeStreams":[...],"pendingPermissions":[...]}`
    - `{"type":"turn_delta","payload":{...}}`
    - `{"type":"turn_finished","turnId":"...","sessionId":"...","turn":{...}}`
+   - `{"type":"permission_requested","payload":{...}}`
+   - `{"type":"permission_resolved","token":"...","sessionId":"...","statusText":"..."}`
    - `{"type":"session_updated","sessionId":"..."}`
    - `{"type":"quota_updated","sessionId":"..."}`
 2. **会话工作区交互式终端（`/ws/terminal?sessionId=...&initData=...&cols=80&rows=24`）**：

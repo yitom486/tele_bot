@@ -10,9 +10,11 @@ import type {
 import type {
   BootstrapResponseDto,
   MermaidExportFormat,
+  PendingPermissionDto,
   QuotaInfoDto,
   RuntimeEntryDto,
   SessionSummaryDto,
+  TurnAttachmentDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
   WorkspaceGitDiffDto,
@@ -53,7 +55,10 @@ export interface ExecuteTurnParams {
   inboundThreadId: number;
   sessionId: string;
   promptText: string;
+  displayPrompt?: string;
   images?: PromptImageInput[];
+  attachments?: TurnAttachmentDto[];
+  attachmentIds?: string[];
   replyToMessageId?: number;
 }
 
@@ -127,6 +132,27 @@ export interface WorkspaceUseCases {
     userId?: number,
   ): Promise<WorkspaceFileContentDto>;
   getSessionGitDiff(sessionId: string, userId?: number): Promise<WorkspaceGitDiffDto>;
+  uploadSessionAttachment(
+    sessionId: string,
+    input: { fileName: string; mimeType: string; data: Buffer },
+    userId?: number,
+  ): Promise<TurnAttachmentDto>;
+  readSessionAttachment(
+    sessionId: string,
+    attachmentId: string,
+    userId?: number,
+  ): Promise<{ fileName: string; mimeType: string; size: number; data: Buffer } | null>;
+}
+
+export interface PermissionUseCases {
+  listPendingForUser(userId: number): PendingPermissionDto[];
+  listPendingForSession(sessionId: string, userId: number): PendingPermissionDto[];
+  respondToPermission(
+    sessionId: string,
+    token: string,
+    choice: { optionId?: string; cancel?: boolean },
+    userId: number,
+  ): { ok: true; statusText: string } | { ok: false; status: 400 | 403 | 404; error: string };
 }
 
 export interface NotificationUseCases {

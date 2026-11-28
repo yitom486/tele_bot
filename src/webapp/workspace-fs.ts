@@ -1,8 +1,14 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { extname, relative, resolve, sep } from "node:path";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
 
 const IGNORED_NAMES = new Set([".git", "node_modules", ".tele_bot_uploads", ".DS_Store"]);
+export const UPLOADS_DIR_NAME = ".tele_bot_uploads";
+export const MAX_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024;
+export const MAX_FILE_UPLOAD_BYTES = 25 * 1024 * 1024;
+const ATTACHMENT_ID_REGEX = /^(?:att|out)_[a-f0-9]{16}$/;
+const RASTER_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 export interface WorkspaceDirEntry {
   name: string;
@@ -219,5 +225,152 @@ export async function getWorkspaceGitDiff(
     statusLines: statusLines.slice(0, 200),
     diff,
     truncated,
+  };
+}
+
+function guessMimeType(fileName: string, fallback = "application/octet-stream"): string {
+  const ext = extname(fileName).toLowerCase();
+  const map: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
+    ".yaml": "text/yaml; charset=utf-8",
+    ".yml": "text/yaml; charset=utf-8",
+    ".ts": "text/plain; charset=utf-8",
+    ".tsx": "text/plain; charset=utf-8",
+    ".js": "text/plain; charset=utf-8",
+    ".py": "text/plain; charset=utf-8",
+    ".go": "text/plain; charset=utf-8",
+    ".rs": "text/plain; charset=utf-8",
+    ".zip": "application/zip",
+  };
+  return map[ext] ?? fallback;
+}
+
+function sanitizeAttachmentFileName(rawName: string, mimeType: string): string {
+  const base = basename(rawName || "")
+    .replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim();
+  const extFromName = extname(base);
+  const stem = (extFromName ? base.slice(0, -extFromName.length) : base)
+    .replace(/^\.+/, "")
+    .slice(0, 80);
+
+  let ext = extFromName.slice(0, 16);
+  if (!ext && mimeType.startsWith("image/")) {
+    const sub = mimeType.split("/")[1]?.split("+")[0]?.toLowerCase();
+    if (sub === "jpeg") ext = ".jpg";
+    else if (sub && /^[a-z0-9]{2,6}$/.test(sub)) ext = `.${sub}`;
+  }
+  return `${stem || "upload"}${ext}`;
+}
+
+export function isRasterImageMime(mimeType: string): boolean {
+  const clean = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return RASTER_IMAGE_MIMES.has(clean);
+}
+
+export async function saveWorkspaceAttachment(
+  workspaceRoot: string,
+  input: { fileName: string; mimeType: string; data: Buffer; prefix?: "att" | "out" },
+): Promise<{
+  id: string;
+  kind: "image" | "file";
+  name: string;
+  mimeType: string;
+  size: number;
+  relPath: string;
+  absPath: string;
+}> {
+  const rawMime = (input.mimeType || "").split(";")[0]?.trim().toLowerCase() || "";
+  const safeName = sanitizeAttachmentFileName(input.fileName, rawMime);
+  const mimeType =
+    rawMime && rawMime !== "application/octet-stream"
+      ? rawMime
+      : guessMimeType(safeName, "application/octet-stream").split(";")[0]!.trim().toLowerCase();
+  const kind: "image" | "file" = isRasterImageMime(mimeType) ? "image" : "file";
+  const maxBytes = kind === "image" ? MAX_IMAGE_UPLOAD_BYTES : MAX_FILE_UPLOAD_BYTES;
+
+  if (input.data.byteLength === 0) {
+    throw new Error("不能上传空文件");
+  }
+  if (input.data.byteLength > maxBytes) {
+    const limitMb = Math.round(maxBytes / (1024 * 1024));
+    throw new Error(`文件体积超过 ${limitMb} MB 上限`);
+  }
+
+  const rootReal = realpathSync(resolve(workspaceRoot));
+  const uploadDir = resolveInsideWorkspace(rootReal, UPLOADS_DIR_NAME);
+  await mkdir(uploadDir, { recursive: true });
+
+  const prefix = input.prefix ?? "att";
+  const id = `${prefix}_${randomBytes(8).toString("hex")}`;
+  const storedName = `${id}__${safeName}`;
+  const absPath = resolveInsideWorkspace(rootReal, join(UPLOADS_DIR_NAME, storedName));
+  await writeFile(absPath, input.data);
+
+  return {
+    id,
+    kind,
+    name: safeName,
+    mimeType,
+    size: input.data.byteLength,
+    relPath: `${UPLOADS_DIR_NAME}/${storedName}`,
+    absPath,
+  };
+}
+
+export async function resolveWorkspaceAttachment(
+  workspaceRoot: string,
+  attachmentId: string,
+): Promise<{
+  id: string;
+  kind: "image" | "file";
+  absPath: string;
+  relPath: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  data: Buffer;
+} | null> {
+  if (!ATTACHMENT_ID_REGEX.test(attachmentId)) {
+    return null;
+  }
+
+  const rootReal = realpathSync(resolve(workspaceRoot));
+  const uploadDir = resolveInsideWorkspace(rootReal, UPLOADS_DIR_NAME);
+  if (!existsSync(uploadDir)) return null;
+
+  const entries = await readdir(uploadDir);
+  const match = entries.find((name) => name.startsWith(`${attachmentId}__`));
+  if (!match) return null;
+
+  const absPath = resolveInsideWorkspace(rootReal, join(UPLOADS_DIR_NAME, match));
+  const st = await stat(absPath);
+  if (!st.isFile()) return null;
+
+  const fileName = match.slice(attachmentId.length + 2) || match;
+  const mimeType = guessMimeType(fileName, "application/octet-stream");
+  const cleanMime = mimeType.split(";")[0]!.trim().toLowerCase();
+  const data = await readFile(absPath);
+
+  return {
+    id: attachmentId,
+    kind: isRasterImageMime(cleanMime) ? "image" : "file",
+    absPath,
+    relPath: `${UPLOADS_DIR_NAME}/${match}`,
+    fileName,
+    mimeType: cleanMime,
+    size: data.byteLength,
+    data,
   };
 }

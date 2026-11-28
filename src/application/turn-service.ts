@@ -1,5 +1,6 @@
 import {
   SessionAccessDeniedError,
+  type PromptImageInput,
   type SessionRuntimeSnapshot,
   type TurnRecord,
 } from "../domain/models";
@@ -10,15 +11,21 @@ import type {
   ChannelPresenterPort,
   EventBusPort,
   SessionRepositoryPort,
+  WorkspaceFsPort,
 } from "../ports/outbound";
+import type { TurnAttachmentDto, TurnOutputImageDto } from "../shared/contracts";
 
 export type { ExecuteTurnParams };
+
+const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
+const INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 export interface TurnServiceDeps {
   repo: SessionRepositoryPort;
   runtime: AgentRuntimePort;
   channel: ChannelPresenterPort;
   eventBus: EventBusPort;
+  workspace?: WorkspaceFsPort;
 }
 
 /**
@@ -62,11 +69,93 @@ export class TurnService implements TurnUseCases {
         return;
       }
 
-      runtime.ensureInitialAutoTitle(params.sessionId, params.promptText);
       const view = runtime.getRuntimeView(params.sessionId) ?? openRes.value;
       const deliveryThreadId = view.record.threadId;
 
+      const resolvedImages: PromptImageInput[] = [...(params.images ?? [])];
+      const resolvedAttachments: TurnAttachmentDto[] = [...(params.attachments ?? [])];
+      const appendedRefs: string[] = [];
+
+      if (params.attachmentIds?.length && this.deps.workspace) {
+        const uniqueIds = [...new Set(params.attachmentIds)].slice(0, 10);
+        for (const attId of uniqueIds) {
+          const file = await this.deps.workspace
+            .resolveSessionAttachment(view.record.workspaceRoot, attId)
+            .catch(() => null);
+          if (!file) continue;
+
+          resolvedAttachments.push({
+            id: file.id,
+            kind: file.kind,
+            name: file.fileName,
+            mimeType: file.mimeType,
+            size: file.size,
+            relPath: file.relPath,
+          });
+
+          const canInlineImage =
+            file.kind === "image" &&
+            view.capabilities.supportsImages &&
+            INLINE_IMAGE_MIMES.has(file.mimeType) &&
+            file.data.byteLength <= MAX_INLINE_IMAGE_BYTES;
+
+          if (canInlineImage) {
+            resolvedImages.push({
+              mimeType: file.mimeType,
+              data: file.data.toString("base64"),
+            });
+          } else if (file.kind === "image") {
+            appendedRefs.push(`[用户上传图片已保存至: ${file.absPath}]`);
+          } else {
+            appendedRefs.push(`[用户上传文件已保存至: ${file.absPath}]`);
+          }
+        }
+      }
+
+      const cleanDisplayPrompt =
+        (params.displayPrompt ?? params.promptText).trim() ||
+        (resolvedAttachments.some((a) => a.kind === "image") || resolvedImages.length > 0
+          ? "请查看附图"
+          : resolvedAttachments.length > 0
+            ? "请查看附件"
+            : "");
+      const finalAcpPrompt =
+        [params.promptText.trim(), ...appendedRefs].filter(Boolean).join("\n\n") ||
+        cleanDisplayPrompt;
+
+      runtime.ensureInitialAutoTitle(params.sessionId, cleanDisplayPrompt);
+
       await channel.refreshControlPanel(params.sessionId).catch(() => undefined);
+
+      const saveOutputImage = this.deps.workspace
+        ? async (img: {
+            mimeType: string;
+            data: string;
+            index: number;
+          }): Promise<TurnOutputImageDto | null> => {
+            try {
+              const ext = img.mimeType.split("/")[1]?.split("+")[0] || "png";
+              const saved = await this.deps.workspace!.saveSessionAttachment(
+                view.record.workspaceRoot,
+                {
+                  fileName: `agent-image-${img.index}.${ext}`,
+                  mimeType: img.mimeType,
+                  data: Buffer.from(img.data, "base64"),
+                  prefix: "out",
+                },
+              );
+              return {
+                id: saved.id,
+                name: saved.name,
+                mimeType: saved.mimeType,
+                size: saved.size,
+                relPath: saved.relPath,
+              };
+            } catch {
+              return null;
+            }
+          }
+        : undefined;
 
       let emittedFinished = false;
       const streamer = channel.createTurnStream({
@@ -75,7 +164,9 @@ export class TurnService implements TurnUseCases {
         threadId: deliveryThreadId,
         replyToMessageId:
           params.inboundThreadId === deliveryThreadId ? params.replyToMessageId : undefined,
-        userPrompt: params.promptText,
+        userPrompt: cleanDisplayPrompt,
+        attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
+        saveOutputImage,
         onCancelRequested: async () => {
           await runtime.cancelTurn(params.sessionId);
         },
@@ -98,8 +189,8 @@ export class TurnService implements TurnUseCases {
       try {
         const promptRes = await runtime.sendPrompt(
           params.sessionId,
-          params.promptText,
-          params.images?.length ? { images: params.images } : undefined,
+          finalAcpPrompt,
+          resolvedImages.length ? { images: resolvedImages } : undefined,
           {
             onEvent: (ev) => streamer.onEvent(ev),
             onAutoApproved: (info) => streamer.onAutoApproved(info),

@@ -404,7 +404,14 @@ export class SessionManager {
       initResponse: init,
       configOptions: entry.configOptions,
       availableCommands: entry.availableCommands,
-      quotaSupportedHint: quota !== null || record.runtimeId === "antigravity-cli" || record.runtimeId === "agy" || record.runtimeId === "codex-acp" || record.runtimeId === "opencode",
+      quotaSupportedHint:
+        quota !== null ||
+        record.runtimeId === "antigravity-cli" ||
+        record.runtimeId === "agy" ||
+        record.runtimeId === "codex-acp" ||
+        record.runtimeId === "opencode" ||
+        record.runtimeId === "claude" ||
+        record.runtimeId === "cursor-cli",
     });
     entry.capabilities = capabilities;
 

@@ -1,29 +1,100 @@
-import { useCallback, useEffect, useMemo, useState, type FC } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC } from "react";
 import {
   AssistantRuntimeProvider,
+  useAui,
+  useAuiState,
   useExternalStoreRuntime,
   type AppendMessage,
+  type CompleteAttachment,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { Check, Copy, Loader2 } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  ImageOff,
+  Loader2,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useSessionMutations, useSessionState, useSessionTurns } from "@/hooks/use-queries";
+import { api, buildAttachmentUrl } from "@/lib/api";
+import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
 import { haptic } from "@/lib/telegram";
 import { useWorkbenchStore } from "@/stores/workbench-store";
-import type { ToolTraceItemDto, TurnRecordDto } from "@shared/contracts";
+import type {
+  ApprovalModeDto,
+  PendingPermissionDto,
+  SessionRuntimeViewDto,
+  ToolTraceItemDto,
+  TurnAttachmentDto,
+  TurnOutputImageDto,
+  TurnRecordDto,
+} from "@shared/contracts";
 
 type MessageContentPart = Exclude<ThreadMessageLike["content"], string>[number];
 
-function parseTools(toolsJson: string): ToolTraceItemDto[] {
-  if (!toolsJson) return [];
+const PAGE_SIZE = 30;
+
+function parseJsonArray<T>(raw?: string | null): T[] {
+  if (!raw) return [];
   try {
-    return JSON.parse(toolsJson) as ToolTraceItemDto[];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
   } catch {
     return [];
   }
+}
+
+function toCompleteAttachments(
+  sessionId: string,
+  attachments: TurnAttachmentDto[],
+): CompleteAttachment[] {
+  return attachments.map((att) => {
+    if (att.kind === "image") {
+      return {
+        id: att.id,
+        type: "image",
+        name: att.name,
+        contentType: att.mimeType,
+        status: { type: "complete" },
+        content: [
+          {
+            type: "image",
+            image: buildAttachmentUrl(sessionId, att.id),
+            filename: att.name,
+          },
+        ],
+      };
+    }
+    return {
+      id: att.id,
+      type: "file",
+      name: att.name,
+      contentType: att.mimeType,
+      status: { type: "complete" },
+      content: [
+        {
+          type: "file",
+          data: buildAttachmentUrl(sessionId, att.id, { download: true }),
+          mimeType: att.mimeType,
+          filename: att.name,
+        },
+      ],
+    };
+  });
 }
 
 function buildToolCallPart(t: ToolTraceItemDto): MessageContentPart {
@@ -39,9 +110,11 @@ function buildToolCallPart(t: ToolTraceItemDto): MessageContentPart {
 }
 
 function buildAssistantContent(params: {
+  sessionId: string;
   thoughtText: string;
   tools: ToolTraceItemDto[];
   answerMarkdown: string;
+  outputImages?: TurnOutputImageDto[];
   errorMessage?: string | null;
   isStreaming: boolean;
   elapsedSec: number;
@@ -63,27 +136,42 @@ function buildAssistantContent(params: {
 
   if (params.answerMarkdown) {
     parts.push({ type: "text", text: params.answerMarkdown });
-  } else if (!params.isStreaming) {
+  } else if (!params.isStreaming && !(params.outputImages?.length)) {
     parts.push({
       type: "text",
       text: params.errorMessage ? `❌ ${params.errorMessage}` : "_（无正文内容）_",
     });
   }
 
+  for (const img of params.outputImages ?? []) {
+    parts.push({
+      type: "image",
+      image: buildAttachmentUrl(params.sessionId, img.id),
+      filename: img.name,
+    });
+  }
+
   return parts;
 }
 
-function turnToMessages(turn: TurnRecordDto): ThreadMessageLike[] {
+function turnToMessages(turn: TurnRecordDto, sessionId: string): ThreadMessageLike[] {
   const out: ThreadMessageLike[] = [];
-  if (turn.userPrompt) {
+  const attachments = parseJsonArray<TurnAttachmentDto>(turn.attachmentsJson);
+  const outputImages = parseJsonArray<TurnOutputImageDto>(turn.outputImagesJson);
+
+  if (turn.userPrompt || attachments.length > 0) {
     out.push({
       id: `${turn.id}-user`,
       role: "user",
-      content: [{ type: "text", text: turn.userPrompt }],
+      content: turn.userPrompt ? [{ type: "text", text: turn.userPrompt }] : [],
+      ...(attachments.length > 0
+        ? { attachments: toCompleteAttachments(sessionId, attachments) }
+        : {}),
       createdAt: new Date(turn.createdAt),
     });
   }
-  const tools = parseTools(turn.toolsJson);
+
+  const tools = parseJsonArray<ToolTraceItemDto>(turn.toolsJson);
   out.push({
     id: `${turn.id}-assistant`,
     role: "assistant",
@@ -92,9 +180,11 @@ function turnToMessages(turn: TurnRecordDto): ThreadMessageLike[] {
         ? { type: "incomplete", reason: "cancelled" }
         : { type: "complete", reason: "stop" },
     content: buildAssistantContent({
+      sessionId,
       thoughtText: turn.thoughtText,
       tools,
       answerMarkdown: turn.answerMarkdown,
+      outputImages,
       errorMessage: turn.errorMessage,
       isStreaming: false,
       elapsedSec: turn.elapsedSec,
@@ -104,23 +194,304 @@ function turnToMessages(turn: TurnRecordDto): ThreadMessageLike[] {
   return out;
 }
 
+function nextApprovalMode(current: ApprovalModeDto): ApprovalModeDto {
+  if (current === "auto_all") return "auto_readonly";
+  if (current === "auto_readonly") return "ask";
+  return "auto_all";
+}
+
+function approvalShortLabel(mode: ApprovalModeDto): string {
+  if (mode === "auto_all") return "⚡ 全自动";
+  if (mode === "auto_readonly") return "🔍 只读自动";
+  return "🛡️ 审批";
+}
+
 const TeleBotWelcome: FC = () => (
   <div className="aui-thread-welcome-root mb-6 flex flex-col gap-1.5 px-2">
-    <p className="text-xl font-semibold tracking-tight">已就绪，输入指令开始对话</p>
+    <p className="text-xl font-semibold tracking-tight">已就绪，输入指令或上传图片/文件开始对话</p>
     <p className="text-xs text-muted-foreground">
-      支持流式思考过程、可折叠工具轨迹、可缩放/全屏 Mermaid 架构图与 KaTeX 数学公式，消息会同步到对应 Telegram 话题。
+      支持点击 + 上传、拖拽文件或直接 Ctrl+V 粘贴截图；流式思考、工具轨迹、可缩放 Mermaid 图表与 KaTeX 公式会自动同步到对应 Telegram 话题。
     </p>
   </div>
 );
 
+/** Consumes queued draft snippets (e.g. from WorkspaceExplorer "引用到对话") into the composer input. */
+const ComposerDraftBridge: FC = () => {
+  const aui = useAui();
+  const pendingDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
+  const setPendingDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
+
+  useEffect(() => {
+    if (!pendingDraft) return;
+    try {
+      const current = aui.composer().getState().text;
+      const merged = current.trim() ? `${current.trimEnd()}\n${pendingDraft}` : pendingDraft;
+      aui.composer().setText(merged);
+    } finally {
+      setPendingDraft(null);
+    }
+  }, [aui, pendingDraft, setPendingDraft]);
+
+  return null;
+};
+
+interface QuickComposerContextValue {
+  view: SessionRuntimeViewDto | undefined;
+  isUpdating: boolean;
+  uploadStatus: { state: "uploading" | "done" | "error"; label?: string } | null;
+  onUpdateConfig: (payload: {
+    configId?: string;
+    value?: string | boolean;
+    approvalMode?: ApprovalModeDto;
+  }) => void;
+}
+
+const QuickComposerContext = createContext<QuickComposerContextValue>({
+  view: undefined,
+  isUpdating: false,
+  uploadStatus: null,
+  onUpdateConfig: () => undefined,
+});
+
+const StableComposerExtra: FC = () => {
+  const { view, isUpdating, uploadStatus, onUpdateConfig } = useContext(QuickComposerContext);
+  const hasPendingImage = useAuiState((s) =>
+    s.composer.attachments.some((a) => a.type === "image"),
+  );
+
+  if (!view && !uploadStatus) return null;
+
+  const modelOpt = view?.meta.modelOption;
+  const thinkingOpt = view?.meta.thinkingOption;
+  const approvalMode = view?.record.approvalMode;
+
+  return (
+    <div className="flex items-center gap-1 overflow-x-auto max-w-[calc(100vw-8.5rem)] sm:max-w-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {modelOpt?.options?.length ? (
+        <Select
+          value={String(modelOpt.currentValue ?? "")}
+          disabled={isUpdating}
+          onValueChange={(val) => {
+            if (!val) return;
+            haptic("light");
+            onUpdateConfig({ configId: modelOpt.configId, value: val });
+          }}
+        >
+          <SelectTrigger className="h-7 shrink-0 max-w-[130px] sm:max-w-[180px] gap-1 border-border/70 bg-background/60 px-2 text-[11px]">
+            <Sparkles className="size-3 shrink-0 text-primary" />
+            <SelectValue>{view?.meta.modelLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {modelOpt.options.map((o) => (
+              <SelectItem key={o.value} value={o.value} className="text-xs">
+                {o.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+
+      {thinkingOpt?.options?.length ? (
+        <Select
+          value={String(thinkingOpt.currentValue ?? "")}
+          disabled={isUpdating}
+          onValueChange={(val) => {
+            if (!val) return;
+            haptic("light");
+            onUpdateConfig({ configId: thinkingOpt.configId, value: val });
+          }}
+        >
+          <SelectTrigger className="h-7 shrink-0 max-w-[84px] gap-1 border-border/70 bg-background/60 px-1.5 text-[11px]">
+            <SelectValue>{view?.meta.thinkingLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {thinkingOpt.options.map((o) => (
+              <SelectItem key={o.value} value={o.value} className="text-xs">
+                {o.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+
+      {approvalMode && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={isUpdating}
+          className="h-7 shrink-0 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+          title="点击切换工具审批策略"
+          onClick={() => {
+            haptic("light");
+            onUpdateConfig({ approvalMode: nextApprovalMode(approvalMode) });
+          }}
+        >
+          {approvalShortLabel(approvalMode)}
+        </Button>
+      )}
+
+      {uploadStatus?.state === "uploading" && (
+        <Badge
+          variant="outline"
+          className="h-6 shrink-0 gap-1 border-primary/40 bg-primary/15 px-1.5 text-[10px] text-primary"
+        >
+          <Loader2 className="size-3 animate-spin" />
+          {uploadStatus.label || "上传中..."}
+        </Badge>
+      )}
+
+      {uploadStatus?.state === "error" && (
+        <Badge
+          variant="outline"
+          className="h-6 shrink-0 gap-1 border-destructive/40 bg-destructive/15 px-1.5 text-[10px] text-destructive"
+        >
+          <AlertCircle className="size-3" />
+          {uploadStatus.label || "上传失败"}
+        </Badge>
+      )}
+
+      {hasPendingImage && view && !view.capabilities.supportsImages && (
+        <Badge
+          variant="outline"
+          className="h-6 shrink-0 gap-1 border-amber-500/40 bg-amber-500/15 px-1.5 text-[10px] text-amber-300"
+          title="当前运行时不支持原生多模态识图，图片将保存至工作区目录并以路径引用传递给 Agent"
+        >
+          <ImageOff className="size-3" /> 将以文件传递
+        </Badge>
+      )}
+    </div>
+  );
+};
+
+const THREAD_COMPONENTS = {
+  Welcome: TeleBotWelcome,
+  ComposerExtra: StableComposerExtra,
+};
+
+interface PermissionApprovalBannerProps {
+  items: PendingPermissionDto[];
+  isSubmitting: boolean;
+  onRespond: (token: string, choice: { optionId?: string; cancel?: boolean }) => void;
+}
+
+const PermissionApprovalBanner: FC<PermissionApprovalBannerProps> = ({
+  items,
+  isSubmitting,
+  onRespond,
+}) => {
+  if (items.length === 0) return null;
+
+  return (
+    <div className="shrink-0 space-y-2">
+      {items.map((perm) => (
+        <div
+          key={perm.token}
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-medium text-amber-200">
+              <ShieldAlert className="size-4 shrink-0 text-amber-400" />
+              <span>工具权限审批：{perm.title}</span>
+              <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-300">
+                {perm.kind}
+              </Badge>
+            </div>
+            <span className="text-[10px] text-muted-foreground">
+              也可在 Telegram 聊天内直接操作
+            </span>
+          </div>
+
+          {perm.preview && (
+            <pre className="max-h-24 overflow-auto rounded bg-background/70 p-2 font-mono text-[11px] text-muted-foreground">
+              {perm.preview}
+            </pre>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {perm.options.map((opt) => (
+              <Button
+                key={opt.optionId}
+                size="sm"
+                variant="default"
+                className="h-7 px-2.5 text-xs"
+                disabled={isSubmitting}
+                onClick={() => {
+                  haptic("medium");
+                  onRespond(perm.token, { optionId: opt.optionId });
+                }}
+              >
+                {opt.name}
+              </Button>
+            ))}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2.5 text-xs border-destructive/40 text-destructive hover:bg-destructive/10"
+              disabled={isSubmitting}
+              onClick={() => {
+                haptic("medium");
+                onRespond(perm.token, { cancel: true });
+              }}
+            >
+              拒绝 / 取消
+            </Button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
 export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const liveStream = useWorkbenchStore((s) => (sessionId ? s.liveStreams[sessionId] : undefined));
   const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
+  const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
+  const pendingPermissionsMap = useWorkbenchStore((s) => s.pendingPermissions);
+  const upsertPendingPermission = useWorkbenchStore((s) => s.upsertPendingPermission);
+  const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
+
   const turnsQuery = useSessionTurns(sessionId);
   const stateQuery = useSessionState(sessionId, false);
-  const { sendPrompt, stopTurn } = useSessionMutations(sessionId);
+  const { sendPrompt, stopTurn, updateConfig, respondPermission } = useSessionMutations(sessionId);
+
   const [copiedLatest, setCopiedLatest] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [uploadStatus, setUploadStatus] = useState<{
+    state: "uploading" | "done" | "error";
+    label?: string;
+  } | null>(null);
+  const [olderTurns, setOlderTurns] = useState<TurnRecordDto[]>([]);
+  const [exhaustedEarlier, setExhaustedEarlier] = useState(false);
+  const updateConfigMutateRef = useRef(updateConfig.mutate);
+  updateConfigMutateRef.current = updateConfig.mutate;
+
+  // Reset per-session pagination & error state when switching sessions
+  useEffect(() => {
+    setOlderTurns([]);
+    setExhaustedEarlier(false);
+    setSendError(null);
+    setUploadStatus(null);
+  }, [sessionId]);
+
+  // Sync any pending permissions on session mount / switch (in case WS missed an event)
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    void api
+      .listPermissions(sessionId)
+      .then((res) => {
+        if (cancelled) return;
+        for (const p of res.permissions) {
+          upsertPendingPermission(p);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, upsertPendingPermission]);
 
   useEffect(() => {
     if (!liveStream) return;
@@ -136,23 +507,59 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       )
     : 0;
 
-  const turns = turnsQuery.data ?? [];
+  const latestTurns = turnsQuery.data ?? [];
+  const allTurns = useMemo(() => {
+    if (olderTurns.length === 0) return latestTurns;
+    const seen = new Set(latestTurns.map((t) => t.id));
+    return [...latestTurns, ...olderTurns.filter((t) => !seen.has(t.id))];
+  }, [latestTurns, olderTurns]);
+
   const view = stateQuery.data;
 
+  const sessionPermissions = useMemo(
+    () =>
+      sessionId
+        ? Object.values(pendingPermissionsMap)
+            .filter((p) => p.sessionId === sessionId)
+            .sort((a, b) => a.createdAt - b.createdAt)
+        : [],
+    [pendingPermissionsMap, sessionId],
+  );
+
+  const attachmentHandle = useMemo(
+    () =>
+      sessionId
+        ? createTeleBotAttachmentAdapter(sessionId, {
+            onStatus: (st) => {
+              setUploadStatus(st);
+              if (st?.state === "error" && st.label) {
+                setSendError(st.label);
+              }
+            },
+          })
+        : null,
+    [sessionId],
+  );
+
   const messages = useMemo<ThreadMessageLike[]>(() => {
+    if (!sessionId) return [];
     // listTurns returns newest first; render chronological oldest -> newest
-    const ordered = [...turns].reverse();
+    const ordered = [...allTurns].reverse();
     const list: ThreadMessageLike[] = [];
     for (const t of ordered) {
-      list.push(...turnToMessages(t));
+      list.push(...turnToMessages(t, sessionId));
     }
 
     if (liveStream) {
-      if (liveStream.userPrompt) {
+      const liveAttachments = liveStream.attachments ?? [];
+      if (liveStream.userPrompt || liveAttachments.length > 0) {
         list.push({
           id: `live-${liveStream.sessionId}-user`,
           role: "user",
-          content: [{ type: "text", text: liveStream.userPrompt }],
+          content: liveStream.userPrompt ? [{ type: "text", text: liveStream.userPrompt }] : [],
+          ...(liveAttachments.length > 0
+            ? { attachments: toCompleteAttachments(sessionId, liveAttachments) }
+            : {}),
         });
       }
       list.push({
@@ -160,9 +567,11 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         role: "assistant",
         status: { type: "running" },
         content: buildAssistantContent({
+          sessionId,
           thoughtText: liveStream.thoughtText,
           tools: liveStream.tools ?? [],
           answerMarkdown: liveStream.answerMarkdown || liveStream.answerPreview,
+          outputImages: liveStream.outputImages,
           isStreaming: true,
           elapsedSec: liveElapsedSec,
         }),
@@ -170,7 +579,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     }
 
     return list;
-  }, [turns, liveStream, liveElapsedSec]);
+  }, [sessionId, allTurns, liveStream, liveElapsedSec]);
 
   const onNew = useCallback(
     async (message: AppendMessage) => {
@@ -180,12 +589,34 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         .map((p) => p.text)
         .join("\n")
         .trim();
-      if (!text) return;
 
+      const completeAttachments = message.attachments ?? [];
+      const attachmentIds = completeAttachments.map((a) => a.id).filter(Boolean);
+      const attachmentDtos: TurnAttachmentDto[] = completeAttachments.map((a) => {
+        const cached = attachmentHandle?.getUploadedByServerId(a.id);
+        if (cached) return cached;
+        return {
+          id: a.id,
+          kind: a.type === "image" ? "image" : "file",
+          name: a.name,
+          mimeType: a.contentType || "application/octet-stream",
+          size: 0,
+          relPath: "",
+        };
+      });
+
+      if (!text && attachmentIds.length === 0) return;
+
+      const displayPrompt =
+        text ||
+        (attachmentDtos.some((a) => a.kind === "image") ? "请查看附图" : "请查看附件");
+
+      setSendError(null);
       haptic("light");
       upsertLiveStream({
         sessionId,
-        userPrompt: text,
+        userPrompt: displayPrompt,
+        attachments: attachmentDtos.length > 0 ? attachmentDtos : undefined,
         startedAt: Date.now(),
         phase: "thinking",
         elapsedSec: 0,
@@ -197,9 +628,19 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         answerMarkdown: "",
         answerPreview: "",
       });
-      await sendPrompt.mutateAsync(text);
+
+      try {
+        await sendPrompt.mutateAsync({
+          prompt: text,
+          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+        });
+      } catch (err) {
+        clearLiveStream(sessionId);
+        const msg = err instanceof Error ? err.message : "发送失败，请重试";
+        setSendError(msg);
+      }
     },
-    [sessionId, upsertLiveStream, sendPrompt],
+    [sessionId, attachmentHandle, upsertLiveStream, clearLiveStream, sendPrompt],
   );
 
   const onCancel = useCallback(async () => {
@@ -208,13 +649,56 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     await stopTurn.mutateAsync();
   }, [sessionId, stopTurn]);
 
+  const hasEarlier = !exhaustedEarlier && latestTurns.length >= PAGE_SIZE;
+
+  const onLoadEarlier = useCallback(async () => {
+    if (!sessionId) return;
+    const res = await api.listTurns(sessionId, {
+      limit: PAGE_SIZE,
+      offset: allTurns.length,
+    });
+    if (res.turns.length < PAGE_SIZE) {
+      setExhaustedEarlier(true);
+    }
+    if (res.turns.length > 0) {
+      setOlderTurns((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        return [...prev, ...res.turns.filter((t) => !seen.has(t.id))];
+      });
+    }
+  }, [sessionId, allTurns.length]);
+
   const runtime = useExternalStoreRuntime({
     messages,
     isRunning: Boolean(liveStream),
+    hasEarlier,
+    onLoadEarlier,
     convertMessage: (m) => m,
     onNew,
     onCancel,
+    adapters: attachmentHandle ? { attachments: attachmentHandle.adapter } : undefined,
   });
+
+  const handleQuickUpdateConfig = useCallback(
+    (payload: {
+      configId?: string;
+      value?: string | boolean;
+      approvalMode?: ApprovalModeDto;
+    }) => {
+      updateConfigMutateRef.current(payload);
+    },
+    [],
+  );
+
+  const quickComposerValue = useMemo<QuickComposerContextValue>(
+    () => ({
+      view,
+      isUpdating: updateConfig.isPending,
+      uploadStatus,
+      onUpdateConfig: handleQuickUpdateConfig,
+    }),
+    [view, updateConfig.isPending, uploadStatus, handleQuickUpdateConfig],
+  );
 
   if (!sessionId) {
     return (
@@ -224,7 +708,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     );
   }
 
-  const latestAnswer = liveStream?.answerMarkdown || turns[0]?.answerMarkdown || "";
+  const latestAnswer = liveStream?.answerMarkdown || allTurns[0]?.answerMarkdown || "";
 
   return (
     <div className="flex flex-col h-full min-h-0 gap-2">
@@ -239,7 +723,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
               )}
             </>
           )}
-          <span className="text-[11px] text-muted-foreground">{turns.length} 轮记录</span>
+          <span className="text-[11px] text-muted-foreground">{allTurns.length} 轮记录</span>
           {liveStream && (
             <Badge
               variant="outline"
@@ -274,11 +758,46 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         )}
       </div>
 
+      {/* Dismissible send error alert */}
+      {sendError && (
+        <div className="shrink-0 flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <span className="flex items-center gap-1.5 min-w-0">
+            <AlertCircle className="size-3.5 shrink-0" />
+            <span className="truncate">{sendError}</span>
+          </span>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-6 shrink-0 text-destructive"
+            onClick={() => setSendError(null)}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </div>
+      )}
+
+      {/* Inline Tool Permission Approval Cards */}
+      <PermissionApprovalBanner
+        items={sessionPermissions}
+        isSubmitting={respondPermission.isPending}
+        onRespond={(token, choice) => {
+          void respondPermission
+            .mutateAsync({ token, ...choice })
+            .then(() => removePendingPermission(token))
+            .catch((err) => {
+              setSendError(err instanceof Error ? err.message : "审批提交失败");
+            });
+        }}
+      />
+
       {/* assistant-ui Thread */}
       <Card className="flex-1 min-h-0 overflow-hidden py-0">
-        <AssistantRuntimeProvider runtime={runtime}>
-          <Thread components={{ Welcome: TeleBotWelcome }} autoFocus={false} />
-        </AssistantRuntimeProvider>
+        <QuickComposerContext.Provider value={quickComposerValue}>
+          <AssistantRuntimeProvider runtime={runtime}>
+            <ComposerDraftBridge />
+            <Thread components={THREAD_COMPONENTS} autoFocus={false} />
+          </AssistantRuntimeProvider>
+        </QuickComposerContext.Provider>
       </Card>
     </div>
   );

@@ -92,6 +92,8 @@ export class TelegramChannelAdapter implements ChannelPresenterPort {
       onCancelRequested: params.onCancelRequested,
       repo: this.deps.repo,
       userPrompt: params.userPrompt,
+      attachments: params.attachments,
+      saveOutputImage: params.saveOutputImage,
       mermaidRenderer: this.deps.mermaidRenderer,
       onLiveDelta: params.onLiveDelta,
       onTurnFinished: params.onTurnFinished,

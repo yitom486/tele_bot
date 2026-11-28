@@ -3,11 +3,14 @@ import { InlineKeyboard, type Api, type RawApi } from "grammy";
 import type { AcpPermissionOutcome } from "@yitom/acp-client";
 import type { PermissionPromptRequest } from "../acp/session-manager";
 import type { AppConfig } from "../config/schema";
+import type { EventBusPort, PermissionBridgePort } from "../ports/outbound";
+import type { PendingPermissionDto } from "../shared/contracts";
 import type { BotRepository } from "../storage/repository";
 import { editRichMessageSafe, sendRichMessageSafe } from "./bot-api-10";
 import { escapeBasicHtml } from "./rich-renderer";
 
 interface PendingPermissionEntry {
+  token: string;
   sessionId: string;
   chatId: number;
   threadId: number;
@@ -15,16 +18,66 @@ interface PendingPermissionEntry {
   options: Array<{ optionId: string; name: string }>;
   resolve: (outcome: AcpPermissionOutcome) => void;
   title: string;
+  kind: string;
+  preview?: string;
+  createdAt: number;
 }
 
-export class PermissionUiManager {
+export class PermissionUiManager implements PermissionBridgePort {
   private readonly pending = new Map<string, PendingPermissionEntry>();
 
   constructor(
     private readonly api: Api<RawApi>,
     private readonly config: AppConfig,
     private readonly repo: BotRepository,
+    private readonly eventBus?: EventBusPort,
   ) {}
+
+  private toDto(entry: PendingPermissionEntry): PendingPermissionDto {
+    return {
+      token: entry.token,
+      sessionId: entry.sessionId,
+      title: entry.title,
+      kind: entry.kind,
+      ...(entry.preview ? { preview: entry.preview } : {}),
+      options: entry.options.map((o) => ({ ...o })),
+      createdAt: entry.createdAt,
+    };
+  }
+
+  listPendingForSession(sessionId: string): PendingPermissionDto[] {
+    const out: PendingPermissionDto[] = [];
+    for (const entry of this.pending.values()) {
+      if (entry.sessionId === sessionId) {
+        out.push(this.toDto(entry));
+      }
+    }
+    return out;
+  }
+
+  listAllPending(): PendingPermissionDto[] {
+    return [...this.pending.values()].map((e) => this.toDto(e));
+  }
+
+  resolvePermission(
+    token: string,
+    choice: { optionId?: string; cancel?: boolean },
+  ): { ok: true; statusText: string } | { ok: false; error: string } {
+    const entry = this.pending.get(token);
+    if (!entry) {
+      return { ok: false, error: "该审批请求已失效或已处理" };
+    }
+    if (choice.cancel) {
+      entry.resolve({ outcome: "cancelled" });
+      return { ok: true, statusText: "已拒绝本次调用" };
+    }
+    const selected = entry.options.find((o) => o.optionId === choice.optionId);
+    if (!selected) {
+      return { ok: false, error: "无效的审批选项" };
+    }
+    entry.resolve({ outcome: "selected", optionId: selected.optionId });
+    return { ok: true, statusText: `已选择：${selected.name}` };
+  }
 
   async promptUser(req: PermissionPromptRequest): Promise<AcpPermissionOutcome> {
     const session = this.repo.getSessionById(req.sessionId);
@@ -102,6 +155,12 @@ export class PermissionUiManager {
         if (settled) return;
         settled = true;
         this.pending.delete(token);
+        this.eventBus?.emit({
+          type: "permission.resolved",
+          token,
+          sessionId: req.sessionId,
+          statusText,
+        });
         void editRichMessageSafe(this.api, {
           chatId: session.chatId,
           messageId: sent.message.message_id,
@@ -115,7 +174,8 @@ export class PermissionUiManager {
         resolve(outcome);
       };
 
-      this.pending.set(token, {
+      const entry: PendingPermissionEntry = {
+        token,
         sessionId: req.sessionId,
         chatId: session.chatId,
         threadId: session.threadId,
@@ -129,6 +189,14 @@ export class PermissionUiManager {
           finish(outcome, label);
         },
         title,
+        kind,
+        preview: preview || undefined,
+        createdAt: Date.now(),
+      };
+      this.pending.set(token, entry);
+      this.eventBus?.emit({
+        type: "permission.requested",
+        payload: this.toDto(entry),
       });
 
       req.signal.addEventListener(

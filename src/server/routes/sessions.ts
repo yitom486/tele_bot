@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { type AppConfig, ApprovalModeSchema, CodeModeSchema } from "../../config/schema";
-import type { SessionUseCases, TurnUseCases } from "../../ports/inbound";
+import type { PermissionUseCases, SessionUseCases, TurnUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
 import { parseJsonBody, requireActiveSession } from "../validation";
 
@@ -25,18 +25,34 @@ const UpdateConfigBodySchema = z.object({
   codeMode: CodeModeSchema.optional(),
 });
 
-const SendPromptBodySchema = z.object({
-  prompt: z.string().trim().min(1, "Prompt is required"),
-});
+const SendPromptBodySchema = z
+  .object({
+    prompt: z.string().optional().default(""),
+    attachmentIds: z.array(z.string().trim().min(1)).max(10).optional(),
+  })
+  .refine(
+    (v) => Boolean(v.prompt.trim()) || (v.attachmentIds?.length ?? 0) > 0,
+    { message: "Prompt or at least one attachment is required", path: ["prompt"] },
+  );
+
+const RespondPermissionBodySchema = z
+  .object({
+    optionId: z.string().trim().min(1).optional(),
+    cancel: z.boolean().optional(),
+  })
+  .refine((v) => Boolean(v.cancel) || Boolean(v.optionId), {
+    message: "optionId or cancel=true is required",
+  });
 
 export interface SessionRoutesDeps {
   config: AppConfig;
   sessionUseCases: SessionUseCases;
   turnUseCases?: TurnUseCases;
+  permissionUseCases?: PermissionUseCases;
 }
 
 export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
-  const { config, sessionUseCases, turnUseCases } = deps;
+  const { config, sessionUseCases, turnUseCases, permissionUseCases } = deps;
   const route = new Hono<AppHonoEnv>();
 
   route.get("/sessions", (c) => {
@@ -147,9 +163,36 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
       chatId: session.chatId,
       inboundThreadId: session.threadId,
       sessionId: session.id,
-      promptText: body.prompt,
+      promptText: (body.prompt ?? "").trim(),
+      attachmentIds: body.attachmentIds,
     });
     return c.json({ ok: true, accepted: true }, 202);
+  });
+
+  route.get("/sessions/:id/permissions", (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const permissions = permissionUseCases?.listPendingForSession(session.id, user.id) ?? [];
+    return c.json({ permissions });
+  });
+
+  route.post("/sessions/:id/permissions/:token", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const body = await parseJsonBody(c, RespondPermissionBodySchema);
+    if (!permissionUseCases) {
+      return c.json({ ok: false, error: "Permission service unavailable" }, 503);
+    }
+    const res = permissionUseCases.respondToPermission(
+      session.id,
+      c.req.param("token"),
+      body,
+      user.id,
+    );
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, res.status);
+    }
+    return c.json({ ok: true, statusText: res.statusText });
   });
 
   return route;

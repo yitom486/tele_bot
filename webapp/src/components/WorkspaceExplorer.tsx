@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, FileText, Folder, GitBranch, Terminal } from "lucide-react";
+import { ChevronRight, FileText, Folder, GitBranch, MessageSquarePlus, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -19,6 +19,7 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
   const setCurrentDir = useWorkbenchStore((s) => s.setCurrentDir);
   const openFilePath = useWorkbenchStore((s) => s.openFilePath);
   const setOpenFilePath = useWorkbenchStore((s) => s.setOpenFilePath);
+  const setPendingComposerDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
 
   const filesQuery = useWorkspaceFiles(sessionId, currentDir);
   const fileQuery = useWorkspaceFile(sessionId, openFilePath);
@@ -159,14 +160,31 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
                 <>
                   <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-border text-xs">
                     <span className="font-mono truncate">{fileQuery.data?.relPath}</span>
-                    {fileQuery.data?.truncated && (
-                      <Badge
-                        variant="outline"
-                        className="border-amber-500/40 bg-amber-500/15 text-amber-300"
-                      >
-                        已截断预览
-                      </Badge>
-                    )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {fileQuery.data?.truncated && (
+                        <Badge
+                          variant="outline"
+                          className="border-amber-500/40 bg-amber-500/15 text-amber-300"
+                        >
+                          已截断预览
+                        </Badge>
+                      )}
+                      {fileQuery.data?.relPath && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 gap-1 px-2 text-[11px]"
+                          onClick={() => {
+                            setPendingComposerDraft(
+                              `请查看工作区文件 \`${fileQuery.data!.relPath}\`：`,
+                            );
+                            setActiveTab("reader");
+                          }}
+                        >
+                          <MessageSquarePlus className="size-3" /> 引用到对话
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <ScrollArea className="flex-1 min-h-0">
                     <pre className="text-[11px] leading-relaxed font-mono whitespace-pre overflow-x-auto">

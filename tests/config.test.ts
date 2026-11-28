@@ -6,7 +6,7 @@ import { interpolateEnvPlaceholders, loadConfig, validateWorkspacePath } from ".
 import { AppConfigSchema } from "../src/config/schema";
 
 describe("config schema & loader", () => {
-  test("applies expected defaults including auto_all approval and 3 primary runtimes", () => {
+  test("applies expected defaults including auto_all approval and 5 primary runtimes", () => {
     const cfg = AppConfigSchema.parse({
       telegram: {
         botToken: "test-token",
@@ -20,7 +20,13 @@ describe("config schema & loader", () => {
     expect(cfg.session.showThinkingDefault).toBe(false);
     expect(cfg.session.showToolsDefault).toBe(false);
     expect(cfg.runtimes.defaultRuntime).toBe("antigravity-cli");
-    expect(cfg.runtimes.enabled).toEqual(["antigravity-cli", "opencode", "codex-acp"]);
+    expect(cfg.runtimes.enabled).toEqual([
+      "antigravity-cli",
+      "opencode",
+      "codex-acp",
+      "claude",
+      "cursor-cli",
+    ]);
     expect(cfg.telegram.enableTopicSidebar).toBe(true);
     expect(cfg.telegram.preferRichMessages).toBe(true);
     expect(cfg.telegram.preferWidgetPanel).toBe(true);

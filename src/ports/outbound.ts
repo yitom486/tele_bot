@@ -11,6 +11,7 @@ import type {
   SaveTurnInput,
   SessionRecord,
   SessionRuntimeSnapshot,
+  StoredAttachmentFile,
   ToolAutoApproveInfo,
   TurnEventSink,
   TurnRecord,
@@ -20,8 +21,11 @@ import type {
 } from "../domain/models";
 import type {
   LiveStreamDeltaDto,
+  PendingPermissionDto,
   QuotaInfoDto,
   RuntimeEntryDto,
+  TurnAttachmentDto,
+  TurnOutputImageDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
   WorkspaceGitDiffDto,
@@ -31,7 +35,9 @@ export type AppEvent =
   | { type: "session.updated"; sessionId?: string }
   | { type: "session.quota_updated"; sessionId: string }
   | { type: "turn.delta"; payload: LiveStreamDeltaDto }
-  | { type: "turn.finished"; turnId: string; sessionId: string; turn?: TurnRecord | null };
+  | { type: "turn.finished"; turnId: string; sessionId: string; turn?: TurnRecord | null }
+  | { type: "permission.requested"; payload: PendingPermissionDto }
+  | { type: "permission.resolved"; token: string; sessionId: string; statusText: string };
 
 export type AppEventListener = (event: AppEvent) => void;
 
@@ -121,6 +127,12 @@ export interface CreateTurnStreamParams {
   threadId: number;
   replyToMessageId?: number;
   userPrompt: string;
+  attachments?: TurnAttachmentDto[];
+  saveOutputImage?: (img: {
+    mimeType: string;
+    data: string;
+    index: number;
+  }) => Promise<TurnOutputImageDto | null>;
   onCancelRequested: () => Promise<void>;
   onLiveDelta: (payload: LiveStreamDeltaDto) => void;
   onTurnFinished: (turn: TurnRecord | null) => void;
@@ -201,4 +213,30 @@ export interface WorkspaceFsPort {
   ): Promise<{ relPath: string; entries: WorkspaceDirEntryDto[] }>;
   readFile(workspaceRoot: string, relPath: string): Promise<WorkspaceFileContentDto>;
   getGitDiff(workspaceRoot: string): Promise<WorkspaceGitDiffDto>;
+  saveSessionAttachment(
+    workspaceRoot: string,
+    input: { fileName: string; mimeType: string; data: Buffer; prefix?: "att" | "out" },
+  ): Promise<StoredAttachmentFile>;
+  resolveSessionAttachment(
+    workspaceRoot: string,
+    attachmentId: string,
+  ): Promise<{
+    id: string;
+    kind: "image" | "file";
+    absPath: string;
+    relPath: string;
+    fileName: string;
+    mimeType: string;
+    size: number;
+    data: Buffer;
+  } | null>;
+}
+
+export interface PermissionBridgePort {
+  listPendingForSession(sessionId: string): PendingPermissionDto[];
+  listAllPending(): PendingPermissionDto[];
+  resolvePermission(
+    token: string,
+    choice: { optionId?: string; cancel?: boolean },
+  ): { ok: true; statusText: string } | { ok: false; error: string };
 }

@@ -39,11 +39,13 @@ workspaces:
 runtimes:
   # Primary default runtime
   defaultRuntime: "antigravity-cli"
-  # Built-in runtimes exposed in primary /new selector
+  # Built-in runtimes exposed in primary /new selector (5 primary ACP runtimes)
   enabled:
     - "antigravity-cli"
     - "opencode"
     - "codex-acp"
+    - "claude"
+    - "cursor-cli"
   # Optional per-runtime overrides (env, args, resources, default model/effort, MCP servers)
   overrides:
     antigravity-cli:
@@ -56,6 +58,12 @@ runtimes:
       defaultConfigOptions: {}
     codex-acp:
       name: "ChatGPT (Codex)"
+      defaultConfigOptions: {}
+    claude:
+      name: "Claude"
+      defaultConfigOptions: {}
+    cursor-cli:
+      name: "Cursor"
       defaultConfigOptions: {}
 
 session:

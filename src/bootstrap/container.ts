@@ -11,6 +11,7 @@ import { TelegramChannelAdapter } from "../adapters/telegram-channel.adapter";
 import { AppEventBus } from "../application/event-bus";
 import { MediaExportService } from "../application/media-export-service";
 import { NotificationService } from "../application/notification-service";
+import { PermissionService } from "../application/permission-service";
 import { SessionService } from "../application/session-service";
 import { TerminalService } from "../application/terminal-service";
 import { TurnService } from "../application/turn-service";
@@ -19,6 +20,7 @@ import type { AppConfig } from "../config/schema";
 import { NotificationBus } from "../notifications/event-bus";
 import type {
   NotificationUseCases,
+  PermissionUseCases,
   SessionUseCases,
   TurnUseCases,
   WorkspaceUseCases,
@@ -54,6 +56,7 @@ export interface AppContainer {
   sessionService: SessionUseCases;
   turnService: TurnUseCases;
   workspaceService: WorkspaceUseCases;
+  permissionService: PermissionUseCases;
   notificationService: NotificationUseCases;
   notificationBus: NotificationBus;
   httpServer: AppHttpServer;
@@ -73,7 +76,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
 
   const bot = options.bot ?? new Bot(config.telegram.botToken);
   const eventBus = new AppEventBus();
-  const permissionUi = new PermissionUiManager(bot.api, config, repository);
+  const permissionUi = new PermissionUiManager(bot.api, config, repository, eventBus);
   const turnRegistry = new ActiveTurnRegistry();
 
   const mermaidRenderer =
@@ -147,11 +150,17 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     runtime: runtimeAdapter,
     channel: telegramChannel,
     eventBus,
+    workspace: workspaceAdapter,
   });
 
   const workspaceService = new WorkspaceService({
     repo,
     workspace: workspaceAdapter,
+  });
+
+  const permissionService = new PermissionService({
+    repo,
+    bridge: permissionUi,
   });
 
   const mermaidAdapter = new ChromeMermaidAdapter(mermaidRenderer);
@@ -187,6 +196,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     sessionUseCases: sessionService,
     turnUseCases: turnService,
     workspaceUseCases: workspaceService,
+    permissionUseCases: permissionService,
     notificationUseCases: notificationService,
     mediaExportUseCases: mediaExportService,
     terminalUseCases: terminalService,
@@ -286,6 +296,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     sessionService,
     turnService,
     workspaceService,
+    permissionService,
     notificationService,
     notificationBus,
     httpServer,

@@ -9,6 +9,7 @@ import { SessionAccessDeniedError, SessionNotFoundError } from "../domain/models
 import type {
   MediaExportUseCases,
   NotificationUseCases,
+  PermissionUseCases,
   SessionUseCases,
   TerminalUseCases,
   TurnUseCases,
@@ -48,6 +49,7 @@ export interface AppHttpServerDeps {
   sessionUseCases: SessionUseCases;
   turnUseCases: TurnUseCases;
   workspaceUseCases: WorkspaceUseCases;
+  permissionUseCases?: PermissionUseCases;
   notificationUseCases?: NotificationUseCases;
   mediaExportUseCases?: MediaExportUseCases;
   terminalUseCases?: TerminalUseCases;
@@ -69,6 +71,15 @@ function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
         turnId: event.turnId,
         sessionId: event.sessionId,
         ...(event.turn ? { turn: event.turn } : {}),
+      };
+    case "permission.requested":
+      return { type: "permission_requested", payload: event.payload };
+    case "permission.resolved":
+      return {
+        type: "permission_resolved",
+        token: event.token,
+        sessionId: event.sessionId,
+        statusText: event.statusText,
       };
   }
 }
@@ -125,6 +136,7 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
       config: deps.config,
       sessionUseCases: deps.sessionUseCases,
       turnUseCases: deps.turnUseCases,
+      permissionUseCases: deps.permissionUseCases,
     }),
   );
   app.route("/api", createTurnRoutes(deps.sessionUseCases, deps.turnUseCases));
@@ -175,7 +187,9 @@ export class AppHttpServer {
     if (!this.unsubscribeBus) {
       this.unsubscribeBus = this.deps.eventBus.on((ev) => {
         const sessionId =
-          ev.type === "turn.delta" ? ev.payload.sessionId : ev.sessionId;
+          ev.type === "turn.delta" || ev.type === "permission.requested"
+            ? ev.payload.sessionId
+            : ev.sessionId;
         const ownerUserId = this.resolveSessionOwner(sessionId);
 
         if (ev.type === "turn.delta") {
@@ -196,6 +210,8 @@ export class AppHttpServer {
               ? {
                   sessionId: ev.payload.sessionId,
                   userPrompt: ev.payload.userPrompt,
+                  ...(ev.payload.attachments ? { attachments: ev.payload.attachments } : {}),
+                  ...(ev.payload.outputImages ? { outputImages: ev.payload.outputImages } : {}),
                   startedAt: ev.payload.startedAt,
                   phase: ev.payload.phase,
                   elapsedSec: ev.payload.elapsedSec,
@@ -283,11 +299,14 @@ export class AppHttpServer {
                 (entry) => entry.ownerUserId === null || entry.ownerUserId === ws.data.userId,
               )
               .map((entry) => entry.delta);
+            const pendingPermissions =
+              this.deps.permissionUseCases?.listPendingForUser(ws.data.userId) ?? [];
             ws.send(
               JSON.stringify({
                 type: "hello",
                 ok: true,
                 activeStreams: visibleStreams,
+                pendingPermissions,
               } satisfies WebAppRealtimeEvent),
             );
             return;

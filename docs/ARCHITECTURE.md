@@ -211,7 +211,7 @@ flowchart TD
     ASK -->|"用户点击允许 / 拒绝 / 超时中止"| ACP_RES["回传 ACP requestPermission 结果"]
 ```
 
-- **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
+- **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
 - **优雅关闭保障**：进程收到 `SIGINT` / `SIGTERM` 时，`container.dispose()` 会依次停止 HTTP/WS 服务、释放无头 Chrome 渲染池、调用 `sessionManager.disposeAll()` 终止所有子进程并关闭 SQLite 连接。
 
 ---
