@@ -2,7 +2,9 @@
 
 import {
   type PropsWithChildren,
+  useRef,
   useState,
+  type ChangeEvent,
   type FC,
   isValidElement,
 } from "react";
@@ -12,11 +14,16 @@ import {
   FileText,
   Loader2Icon,
   AlertCircleIcon,
+  ImageIcon,
+  CameraIcon,
+  FileUpIcon,
 } from "lucide-react";
 import {
   AttachmentPrimitive,
   ComposerPrimitive,
   MessagePrimitive,
+  useAui,
+  useAuiState,
 } from "@assistant-ui/react";
 import {
   Tooltip,
@@ -30,6 +37,12 @@ import {
   DialogContent,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { useAttachmentState } from "./attachment-state";
@@ -231,20 +244,88 @@ export const ComposerAttachments: FC = () => {
 };
 
 export const ComposerAddAttachment: FC = () => {
+  const aui = useAui();
+  const isDisabled = useAuiState((s) => s.thread.isDisabled);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleFilesSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    for (const file of files) {
+      void aui.composer().addAttachment(file).catch(() => undefined);
+    }
+  };
+
   return (
-    <ComposerPrimitive.AddAttachment
-      render={
-        <TooltipIconButton
-          tooltip="Add Attachment"
-          side="bottom"
-          variant="ghost"
-          size="icon"
-          className="aui-composer-add-attachment text-muted-foreground hover:text-foreground hover:bg-muted-foreground/15 dark:border-muted-foreground/15 dark:hover:bg-muted-foreground/30 size-7 rounded-full active:scale-[0.96] motion-reduce:transition-none"
-          aria-label="Add Attachment"
-        />
-      }
-    >
-      <PlusIcon className="aui-attachment-add-icon size-4" />
-    </ComposerPrimitive.AddAttachment>
+    <>
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        onChange={handleFilesSelected}
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleFilesSelected}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={handleFilesSelected}
+      />
+
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          disabled={isDisabled}
+          render={
+            <TooltipIconButton
+              tooltip="添加图片或文件"
+              side="top"
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="aui-composer-add-attachment shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted-foreground/15 dark:border-muted-foreground/15 dark:hover:bg-muted-foreground/30 size-7 rounded-full active:scale-[0.96] motion-reduce:transition-none"
+              aria-label="添加图片或文件"
+            />
+          }
+        >
+          <PlusIcon className="aui-attachment-add-icon size-4" />
+        </DropdownMenuTrigger>
+
+        <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-40">
+          <DropdownMenuItem
+            className="gap-2 py-2 text-xs cursor-pointer"
+            onClick={() => photoInputRef.current?.click()}
+          >
+            <ImageIcon className="size-4 text-primary" />
+            <span>相册 / 图片</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="gap-2 py-2 text-xs cursor-pointer"
+            onClick={() => cameraInputRef.current?.click()}
+          >
+            <CameraIcon className="size-4 text-emerald-500" />
+            <span>拍照上传</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            className="gap-2 py-2 text-xs cursor-pointer"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <FileUpIcon className="size-4 text-amber-500" />
+            <span>本地文件</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   );
 };

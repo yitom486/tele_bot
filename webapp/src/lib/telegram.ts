@@ -107,7 +107,8 @@ export function syncTelegramSafeAreas(): void {
 
   // Only reserve top safe area when in Telegram fullscreen mode (in sheet/modal mode Telegram renders its own header above WebView)
   const effectiveTop = tg.isFullscreen ? safeTop + contentTop : 0;
-  const effectiveBottom = tg.isFullscreen ? Math.max(safeBottom, contentBottom) : 0;
+  // Always honor bottom safe area inset (Android gesture bar / iOS home indicator)
+  const effectiveBottom = Math.max(safeBottom, contentBottom);
 
   root.style.setProperty("--tg-effective-top-inset", `${effectiveTop}px`);
   root.style.setProperty("--tg-effective-bottom-inset", `${effectiveBottom}px`);
@@ -115,9 +116,17 @@ export function syncTelegramSafeAreas(): void {
 
 export function syncTelegramViewport(): void {
   const tg = getTg();
-  const h = tg?.viewportStableHeight ?? tg?.viewportHeight;
-  if (typeof h === "number" && h > 100) {
-    document.documentElement.style.setProperty("--tg-viewport-stable-height", `${h}px`);
+  const root = document.documentElement;
+  const tgHeight = tg?.viewportStableHeight ?? tg?.viewportHeight;
+  const winHeight = typeof window !== "undefined" ? window.innerHeight : 0;
+
+  // On Android fullscreen WebView, Telegram's viewportStableHeight can exceed actual window.innerHeight
+  // (causing the bottom tab bar to clip off-screen); always clamp to the visible height.
+  if (typeof tgHeight === "number" && tgHeight > 100) {
+    const clamped = winHeight > 100 ? Math.min(tgHeight, winHeight) : tgHeight;
+    root.style.setProperty("--tg-viewport-stable-height", `${clamped}px`);
+  } else if (winHeight > 100) {
+    root.style.setProperty("--tg-viewport-stable-height", `${winHeight}px`);
   }
   syncTelegramSafeAreas();
 }
@@ -153,6 +162,7 @@ export function initTelegramWebApp(): void {
       syncTelegramViewport();
       notifyFullscreenListeners();
     });
+    window.addEventListener("resize", syncTelegramViewport);
   } catch {
     // ignore outside Telegram host
   }

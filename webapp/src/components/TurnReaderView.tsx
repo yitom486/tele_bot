@@ -201,8 +201,8 @@ function nextApprovalMode(current: ApprovalModeDto): ApprovalModeDto {
 }
 
 function approvalShortLabel(mode: ApprovalModeDto): string {
-  if (mode === "auto_all") return "⚡ 全自动";
-  if (mode === "auto_readonly") return "🔍 只读自动";
+  if (mode === "auto_all") return "⚡ 自动";
+  if (mode === "auto_readonly") return "🔍 只读";
   return "🛡️ 审批";
 }
 
@@ -266,7 +266,7 @@ const StableComposerExtra: FC = () => {
   const approvalMode = view?.record.approvalMode;
 
   return (
-    <div className="flex items-center gap-1 overflow-x-auto max-w-[calc(100vw-8.5rem)] sm:max-w-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {modelOpt?.options?.length ? (
         <Select
           value={String(modelOpt.currentValue ?? "")}
@@ -277,7 +277,7 @@ const StableComposerExtra: FC = () => {
             onUpdateConfig({ configId: modelOpt.configId, value: val });
           }}
         >
-          <SelectTrigger className="h-7 shrink-0 max-w-[130px] sm:max-w-[180px] gap-1 border-border/70 bg-background/60 px-2 text-[11px]">
+          <SelectTrigger className="h-7 shrink-0 max-w-[118px] sm:max-w-[180px] gap-1 border-border/70 bg-background/60 px-1.5 sm:px-2 text-[11px]">
             <Sparkles className="size-3 shrink-0 text-primary" />
             <SelectValue>{view?.meta.modelLabel}</SelectValue>
           </SelectTrigger>
@@ -301,7 +301,7 @@ const StableComposerExtra: FC = () => {
             onUpdateConfig({ configId: thinkingOpt.configId, value: val });
           }}
         >
-          <SelectTrigger className="h-7 shrink-0 max-w-[84px] gap-1 border-border/70 bg-background/60 px-1.5 text-[11px]">
+          <SelectTrigger className="h-7 shrink-0 max-w-[74px] sm:max-w-[96px] gap-1 border-border/70 bg-background/60 px-1.5 text-[11px]">
             <SelectValue>{view?.meta.thinkingLabel}</SelectValue>
           </SelectTrigger>
           <SelectContent>
@@ -713,21 +713,25 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   return (
     <div className="flex flex-col h-full min-h-0 gap-2">
       {/* Slim status strip */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/60 px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      <div className="shrink-0 flex items-center justify-between gap-2 rounded-lg border border-border bg-card/60 px-2.5 sm:px-3 py-1">
+        <div className="flex min-w-0 items-center gap-1.5 text-xs overflow-hidden">
           {view && (
             <>
-              <Badge variant="secondary">{view.meta.modelLabel}</Badge>
+              <Badge variant="secondary" className="hidden sm:inline-flex shrink-0">
+                {view.meta.modelLabel}
+              </Badge>
               {view.meta.thinkingLabel !== "—" && (
-                <Badge variant="outline">{view.meta.thinkingLabel}</Badge>
+                <Badge variant="outline" className="hidden sm:inline-flex shrink-0">
+                  {view.meta.thinkingLabel}
+                </Badge>
               )}
             </>
           )}
-          <span className="text-[11px] text-muted-foreground">{allTurns.length} 轮记录</span>
+          <span className="text-[11px] text-muted-foreground shrink-0">{allTurns.length} 轮记录</span>
           {liveStream && (
             <Badge
               variant="outline"
-              className="gap-1 border-primary/40 bg-primary/15 text-primary"
+              className="gap-1 shrink-0 border-primary/40 bg-primary/15 text-primary"
             >
               <Loader2 className="size-3 animate-spin" />
               {liveStream.phase === "tooling"
@@ -744,7 +748,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-7 px-2 text-xs"
+            className="h-6 sm:h-7 shrink-0 px-2 text-[11px] sm:text-xs"
             onClick={() => {
               void navigator.clipboard.writeText(latestAnswer);
               haptic("success");

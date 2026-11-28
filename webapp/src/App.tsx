@@ -112,7 +112,7 @@ export function App() {
   return (
     <TooltipProvider>
       <div
-        className="h-[var(--tg-viewport-stable-height,100dvh)] flex flex-col bg-background text-foreground overflow-hidden"
+        className="h-[var(--tg-viewport-stable-height,100dvh)] max-h-[100dvh] flex flex-col bg-background text-foreground overflow-hidden"
         style={{
           paddingTop: "var(--tg-effective-top-inset, 0px)",
         }}
@@ -223,7 +223,13 @@ export function App() {
         </div>
 
         {/* Mobile Bottom Tab Bar */}
-        <nav className="md:hidden shrink-0 border-t border-border bg-card grid grid-cols-5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <nav
+          className="md:hidden shrink-0 border-t border-border bg-card grid grid-cols-5"
+          style={{
+            paddingBottom:
+              "max(0.5rem, var(--tg-effective-bottom-inset, 0px), env(safe-area-inset-bottom))",
+          }}
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
