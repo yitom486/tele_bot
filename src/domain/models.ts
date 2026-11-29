@@ -77,9 +77,16 @@ export interface UserPrefsRecord {
   defaultRuntimeId: string | null;
   defaultWorkspace: string | null;
   activeSessionId: string | null;
+  pinnedWorkspaces: string[];
   showThinking: boolean;
   showTools: boolean;
   updatedAt: number;
+}
+
+export interface RecentWorkspaceStat {
+  workspaceRoot: string;
+  useCount: number;
+  lastUsedAt: number;
 }
 
 export interface EventLogRecord {

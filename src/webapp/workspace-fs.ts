@@ -1,9 +1,20 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, extname, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import type { WorkspaceBrowseEntryDto, WorkspaceBrowseResponseDto } from "../shared/contracts";
 
 const IGNORED_NAMES = new Set([".git", "node_modules", ".tele_bot_uploads", ".DS_Store"]);
+const IGNORED_BROWSE_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".tele_bot_uploads",
+  ".cache",
+  ".Trash",
+  "__pycache__",
+  ".venv",
+]);
 export const UPLOADS_DIR_NAME = ".tele_bot_uploads";
 export const MAX_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const MAX_FILE_UPLOAD_BYTES = 25 * 1024 * 1024;
@@ -372,5 +383,122 @@ export async function resolveWorkspaceAttachment(
     mimeType: cleanMime,
     size: data.byteLength,
     data,
+  };
+}
+
+function safeRealpath(p: string): string {
+  try {
+    return realpathSync(resolve(p));
+  } catch {
+    return resolve(p);
+  }
+}
+
+function isPathInsideRoot(target: string, root: string): boolean {
+  const rootWithSep = root.endsWith(sep) ? root : `${root}${sep}`;
+  return target === root || target.startsWith(rootWithSep);
+}
+
+export function directoryExistsSync(absPath: string): boolean {
+  try {
+    return existsSync(absPath) && statSync(absPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveBrowseRoots(allowedRoots: string[]): {
+  homePath: string;
+  rootPaths: string[];
+} {
+  const homePath = safeRealpath(homedir());
+  if (allowedRoots.length > 0) {
+    const validRoots = Array.from(
+      new Set(allowedRoots.map((r) => safeRealpath(r)).filter((r) => directoryExistsSync(r))),
+    );
+    return {
+      homePath,
+      rootPaths: validRoots.length > 0 ? validRoots : [homePath],
+    };
+  }
+  return { homePath, rootPaths: [homePath] };
+}
+
+export async function browseWorkspaceDirectories(params: {
+  targetPath?: string;
+  allowedRoots: string[];
+  allowCustomPaths: boolean;
+  showHidden?: boolean;
+}): Promise<WorkspaceBrowseResponseDto> {
+  if (!params.allowCustomPaths) {
+    throw new Error("Path escapes workspace root: custom workspace browsing is disabled");
+  }
+
+  const { homePath, rootPaths } = resolveBrowseRoots(params.allowedRoots);
+  const rawInput = params.targetPath?.trim();
+  const expanded = rawInput
+    ? rawInput === "~"
+      ? homePath
+      : rawInput.startsWith("~/")
+        ? resolve(homePath, rawInput.slice(2))
+        : resolve(rawInput)
+    : rootPaths[0]!;
+
+  if (!existsSync(expanded)) {
+    throw new Error(`目录不存在: ${expanded}`);
+  }
+
+  const realTarget = realpathSync(expanded);
+  const matchedRoot = rootPaths.find((root) => isPathInsideRoot(realTarget, root));
+  if (!matchedRoot) {
+    throw new Error(`Path escapes workspace root: ${realTarget}`);
+  }
+
+  const info = await stat(realTarget);
+  if (!info.isDirectory()) {
+    throw new Error(`目标路径不是目录: ${realTarget}`);
+  }
+
+  const showHidden = Boolean(params.showHidden);
+  const dirents = await readdir(realTarget, { withFileTypes: true });
+  const entries: WorkspaceBrowseEntryDto[] = [];
+
+  for (const d of dirents) {
+    if (IGNORED_BROWSE_DIRS.has(d.name)) continue;
+    if (!showHidden && d.name.startsWith(".")) continue;
+
+    const full = resolve(realTarget, d.name);
+    let realEntry: string;
+    try {
+      const st = await stat(full);
+      if (!st.isDirectory()) continue;
+      realEntry = realpathSync(full);
+    } catch {
+      continue;
+    }
+
+    if (!rootPaths.some((root) => isPathInsideRoot(realEntry, root))) {
+      continue;
+    }
+
+    entries.push({
+      name: d.name,
+      path: full,
+      isGitRepo: existsSync(join(full, ".git")),
+    });
+  }
+
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  const truncated = entries.length > 200;
+  const parentPath =
+    realTarget === matchedRoot ? null : dirname(realTarget);
+
+  return {
+    currentPath: realTarget,
+    parentPath,
+    rootPaths,
+    homePath,
+    entries: truncated ? entries.slice(0, 200) : entries,
+    truncated,
   };
 }

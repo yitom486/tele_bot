@@ -6,6 +6,8 @@ import {
   resolveRuntimeInfo,
 } from "../../acp/runtime-catalog";
 import { formatRedactedConfigSummary } from "../../config/loader";
+import { buildQuickWorkspaceEntries } from "../../domain/rules";
+import { directoryExistsSync } from "../../webapp/workspace-fs";
 import { buildQuickReplyKeyboard, sendRichMessageSafe } from "../bot-api-10";
 import {
   buildRuntimePickerKeyboard,
@@ -114,13 +116,20 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
     if (argRuntime) {
       const rt = resolveRuntimeInfo(argRuntime, config.runtimes.overrides[argRuntime]);
       if (rt) {
+        const uid = getUserId(ctx);
+        const quickWorkspaces = uid
+          ? buildQuickWorkspaceEntries(
+              (repo.getUserPrefs(uid)?.pinnedWorkspaces ?? []).filter(directoryExistsSync),
+              repo.listRecentWorkspaces(uid, 8).filter((r) => directoryExistsSync(r.workspaceRoot)),
+            )
+          : undefined;
         await sendRichMessageSafe(bot.api, {
           chatId: ctx.chat.id,
           threadId: getThreadId(ctx),
-          richMessage: { markdown: formatWorkspaceListMarkdown(config, rt.name) },
+          richMessage: { markdown: formatWorkspaceListMarkdown(config, rt.name, quickWorkspaces) },
           fallbackPlain: `为 ${rt.name} 选择工作区目录`,
           preferRich: config.telegram.preferRichMessages,
-          replyMarkup: buildWorkspacePickerKeyboard(config, rt.id, tokens),
+          replyMarkup: buildWorkspacePickerKeyboard(config, rt.id, tokens, quickWorkspaces),
         });
         return;
       }
@@ -303,6 +312,13 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
     const { session } = await resolveCurrentSession(ctx);
     const runtimeId = session?.runtimeId ?? config.runtimes.defaultRuntime;
     const rt = resolveRuntimeInfo(runtimeId, config.runtimes.overrides[runtimeId]);
+    const uid = getUserId(ctx);
+    const quickWorkspaces = uid
+      ? buildQuickWorkspaceEntries(
+          (repo.getUserPrefs(uid)?.pinnedWorkspaces ?? []).filter(directoryExistsSync),
+          repo.listRecentWorkspaces(uid, 8).filter((r) => directoryExistsSync(r.workspaceRoot)),
+        )
+      : undefined;
     await sendRichMessageSafe(bot.api, {
       chatId: ctx.chat.id,
       threadId: getThreadId(ctx),
@@ -310,12 +326,12 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
         markdown: [
           `### 📁 工作区管理`,
           session ? `- **当前工作区**: \`${session.workspaceRoot}\`` : "- 当前尚未绑定工作区",
-          `\n${formatWorkspaceListMarkdown(config, rt?.name ?? runtimeId)}`,
+          `\n${formatWorkspaceListMarkdown(config, rt?.name ?? runtimeId, quickWorkspaces)}`,
         ].join("\n"),
       },
       fallbackPlain: `当前工作区: ${session?.workspaceRoot ?? "未绑定"}`,
       preferRich: config.telegram.preferRichMessages,
-      replyMarkup: buildWorkspacePickerKeyboard(config, runtimeId, tokens),
+      replyMarkup: buildWorkspacePickerKeyboard(config, runtimeId, tokens, quickWorkspaces),
     });
   });
 

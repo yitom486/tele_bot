@@ -4,6 +4,7 @@ import type { ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
   CreateSessionInput,
   EventLogRecord,
+  RecentWorkspaceStat,
   SaveTurnInput,
   SessionRecord,
   TurnRecord,
@@ -257,17 +258,30 @@ export class BotRepository implements SessionRepositoryPort {
         default_runtime_id: string | null;
         default_workspace: string | null;
         active_session_id: string | null;
+        pinned_workspaces_json?: string | null;
         show_thinking: number;
         show_tools: number;
         updated_at: number;
       }, [number]>("SELECT * FROM user_prefs WHERE user_id = ?")
       .get(userId);
     if (!row) return null;
+    let pinnedWorkspaces: string[] = [];
+    if (row.pinned_workspaces_json) {
+      try {
+        const parsed = JSON.parse(row.pinned_workspaces_json) as unknown;
+        if (Array.isArray(parsed)) {
+          pinnedWorkspaces = parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+        }
+      } catch {
+        pinnedWorkspaces = [];
+      }
+    }
     return {
       userId: row.user_id,
       defaultRuntimeId: row.default_runtime_id,
       defaultWorkspace: row.default_workspace,
       activeSessionId: row.active_session_id ?? null,
+      pinnedWorkspaces,
       showThinking: Boolean(row.show_thinking),
       showTools: Boolean(row.show_tools),
       updatedAt: row.updated_at,
@@ -279,6 +293,7 @@ export class BotRepository implements SessionRepositoryPort {
     defaultRuntimeId?: string | null;
     defaultWorkspace?: string | null;
     activeSessionId?: string | null;
+    pinnedWorkspaces?: string[];
     showThinking?: boolean;
     showTools?: boolean;
   }): UserPrefsRecord {
@@ -290,17 +305,22 @@ export class BotRepository implements SessionRepositoryPort {
       input.defaultWorkspace !== undefined ? input.defaultWorkspace : existing?.defaultWorkspace ?? null;
     const activeSessionId =
       input.activeSessionId !== undefined ? input.activeSessionId : existing?.activeSessionId ?? null;
+    const pinnedWorkspaces =
+      input.pinnedWorkspaces !== undefined
+        ? Array.from(new Set(input.pinnedWorkspaces.map((p) => p.trim()).filter(Boolean))).slice(0, 20)
+        : existing?.pinnedWorkspaces ?? [];
     const showThinking = input.showThinking !== undefined ? input.showThinking : existing?.showThinking ?? false;
     const showTools = input.showTools !== undefined ? input.showTools : existing?.showTools ?? false;
 
     this.db
       .query(
-        `INSERT INTO user_prefs (user_id, default_runtime_id, default_workspace, active_session_id, show_thinking, show_tools, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO user_prefs (user_id, default_runtime_id, default_workspace, active_session_id, pinned_workspaces_json, show_thinking, show_tools, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            default_runtime_id = excluded.default_runtime_id,
            default_workspace = excluded.default_workspace,
            active_session_id = excluded.active_session_id,
+           pinned_workspaces_json = excluded.pinned_workspaces_json,
            show_thinking = excluded.show_thinking,
            show_tools = excluded.show_tools,
            updated_at = excluded.updated_at`,
@@ -310,12 +330,34 @@ export class BotRepository implements SessionRepositoryPort {
         defaultRuntimeId,
         defaultWorkspace,
         activeSessionId,
+        JSON.stringify(pinnedWorkspaces),
         showThinking ? 1 : 0,
         showTools ? 1 : 0,
         now,
       );
 
     return this.getUserPrefs(input.userId)!;
+  }
+
+  listRecentWorkspaces(userId: number, limit = 12): RecentWorkspaceStat[] {
+    const rows = this.db
+      .query<
+        { workspace_root: string; use_count: number; last_used_at: number },
+        [number, number]
+      >(
+        `SELECT workspace_root, COUNT(*) AS use_count, MAX(updated_at) AS last_used_at
+         FROM sessions
+         WHERE owner_user_id = ? OR owner_user_id IS NULL
+         GROUP BY workspace_root
+         ORDER BY last_used_at DESC, use_count DESC
+         LIMIT ?`,
+      )
+      .all(userId, limit);
+    return rows.map((r) => ({
+      workspaceRoot: r.workspace_root,
+      useCount: r.use_count,
+      lastUsedAt: r.last_used_at,
+    }));
   }
 
   appendEventLog(input: {

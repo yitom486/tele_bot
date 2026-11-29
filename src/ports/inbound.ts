@@ -15,9 +15,11 @@ import type {
   RuntimeEntryDto,
   SessionSummaryDto,
   TurnAttachmentDto,
+  WorkspaceBrowseResponseDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
   WorkspaceGitDiffDto,
+  WorkspaceQuickEntryDto,
 } from "../shared/contracts";
 
 export interface CreateIsolatedSessionParams {
@@ -121,6 +123,18 @@ export interface TurnUseCases {
 }
 
 export interface WorkspaceUseCases {
+  browseWorkspaces(
+    targetPath?: string,
+    options?: { showHidden?: boolean },
+  ): Promise<WorkspaceBrowseResponseDto>;
+  togglePinnedWorkspace(
+    userId: number,
+    workspacePath: string,
+    pinned: boolean,
+  ): {
+    pinnedWorkspaces: string[];
+    recentWorkspaces: WorkspaceQuickEntryDto[];
+  };
   listSessionFiles(
     sessionId: string,
     relPath: string,

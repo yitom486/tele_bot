@@ -52,6 +52,7 @@ export function migrateDatabase(db: Database): void {
       default_runtime_id TEXT,
       default_workspace TEXT,
       active_session_id TEXT,
+      pinned_workspaces_json TEXT NOT NULL DEFAULT '[]',
       show_thinking INTEGER NOT NULL DEFAULT 0,
       show_tools INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
@@ -98,6 +99,7 @@ export function migrateDatabase(db: Database): void {
   ensureColumn(db, "sessions", "agent_title", "TEXT");
   ensureColumn(db, "sessions", "title_locked", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "user_prefs", "active_session_id", "TEXT");
+  ensureColumn(db, "user_prefs", "pinned_workspaces_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "turns", "attachments_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "turns", "output_images_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "turns", "segments_json", "TEXT NOT NULL DEFAULT '[]'");

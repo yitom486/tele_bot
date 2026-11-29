@@ -205,12 +205,38 @@ export interface TurnRecordDto {
   createdAt: number;
 }
 
+export interface WorkspaceQuickEntryDto {
+  path: string;
+  label: string;
+  pinned?: boolean;
+  useCount?: number;
+  lastUsedAt?: number;
+}
+
+export interface WorkspaceBrowseEntryDto {
+  name: string;
+  path: string;
+  isGitRepo?: boolean;
+}
+
+export interface WorkspaceBrowseResponseDto {
+  currentPath: string;
+  parentPath: string | null;
+  rootPaths: string[];
+  homePath: string;
+  entries: WorkspaceBrowseEntryDto[];
+  truncated: boolean;
+}
+
 export interface BootstrapResponseDto {
   user: { id: number; first_name?: string; username?: string };
   workspaces: {
     defaultWorkspace: string;
     presets: Record<string, string>;
     allowCustomPaths: boolean;
+    homePath?: string;
+    pinnedWorkspaces?: string[];
+    recentWorkspaces?: WorkspaceQuickEntryDto[];
   };
   runtimes: RuntimeEntryDto[];
   sessions: SessionSummaryDto[];

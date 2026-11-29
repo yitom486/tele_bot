@@ -7,6 +7,7 @@ import type {
   EventLogRecord,
   NormalizedAgentEvent,
   PromptImageInput,
+  RecentWorkspaceStat,
   RuntimeBasicInfo,
   SaveTurnInput,
   SessionRecord,
@@ -26,6 +27,7 @@ import type {
   RuntimeEntryDto,
   TurnAttachmentDto,
   TurnOutputImageDto,
+  WorkspaceBrowseResponseDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
   WorkspaceGitDiffDto,
@@ -67,9 +69,11 @@ export interface SessionRepositoryPort {
     defaultRuntimeId?: string | null;
     defaultWorkspace?: string | null;
     activeSessionId?: string | null;
+    pinnedWorkspaces?: string[];
     showThinking?: boolean;
     showTools?: boolean;
   }): UserPrefsRecord;
+  listRecentWorkspaces(userId: number, limit?: number): RecentWorkspaceStat[];
   appendEventLog(input: {
     sessionId?: string | null;
     kind: string;
@@ -207,6 +211,12 @@ export interface TerminalPort {
 
 export interface WorkspaceFsPort {
   validateWorkspacePath(inputPath: string): WorkspaceValidationResult;
+  directoryExists(absPath: string): boolean;
+  getBrowseRoots(): { homePath: string; rootPaths: string[] };
+  browseDirectories(
+    targetPath?: string,
+    options?: { showHidden?: boolean },
+  ): Promise<WorkspaceBrowseResponseDto>;
   listDir(
     workspaceRoot: string,
     relPath: string,

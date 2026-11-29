@@ -1,5 +1,5 @@
 import { SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
-import { isSessionOwnedByUser } from "../domain/rules";
+import { buildQuickWorkspaceEntries, isSessionOwnedByUser } from "../domain/rules";
 import type { WorkspaceUseCases } from "../ports/inbound";
 import type { SessionRepositoryPort, WorkspaceFsPort } from "../ports/outbound";
 
@@ -10,6 +10,45 @@ export interface WorkspaceServiceDeps {
 
 export class WorkspaceService implements WorkspaceUseCases {
   constructor(private readonly deps: WorkspaceServiceDeps) {}
+
+  browseWorkspaces(targetPath?: string, options?: { showHidden?: boolean }) {
+    return this.deps.workspace.browseDirectories(targetPath, options);
+  }
+
+  togglePinnedWorkspace(userId: number, workspacePath: string, pinned: boolean) {
+    const prefs = this.deps.repo.getUserPrefs(userId);
+    const existing = prefs?.pinnedWorkspaces ?? [];
+    let normalizedPath = workspacePath.trim();
+
+    if (pinned) {
+      const check = this.deps.workspace.validateWorkspacePath(normalizedPath);
+      if (!check.ok) {
+        throw new Error(check.reason);
+      }
+      normalizedPath = check.path;
+    }
+
+    const nextPinned = pinned
+      ? [normalizedPath, ...existing.filter((p) => p !== normalizedPath)].slice(0, 20)
+      : existing.filter((p) => p !== normalizedPath);
+
+    const updated = this.deps.repo.upsertUserPrefs({
+      userId,
+      pinnedWorkspaces: nextPinned,
+    });
+
+    const validPinned = updated.pinnedWorkspaces.filter((p) =>
+      this.deps.workspace.directoryExists(p),
+    );
+    const validRecent = this.deps.repo
+      .listRecentWorkspaces(userId, 12)
+      .filter((r) => this.deps.workspace.directoryExists(r.workspaceRoot));
+
+    return {
+      pinnedWorkspaces: validPinned,
+      recentWorkspaces: buildQuickWorkspaceEntries(validPinned, validRecent),
+    };
+  }
 
   private requireActiveSession(sessionId: string, userId?: number) {
     const session = this.deps.repo.getSessionById(sessionId);

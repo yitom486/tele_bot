@@ -1,6 +1,10 @@
 import type { AppConfig } from "../config/schema";
 import type { SessionRecord, SessionRuntimeSnapshot } from "../domain/models";
-import { formatInitialSessionTitle, resolveSessionDisplayTitle } from "../domain/rules";
+import {
+  buildQuickWorkspaceEntries,
+  formatInitialSessionTitle,
+  resolveSessionDisplayTitle,
+} from "../domain/rules";
 import type {
   CreateIsolatedSessionParams,
   CreateIsolatedSessionResult,
@@ -144,12 +148,24 @@ export class SessionService implements SessionUseCases {
       initialSessionState = view ? toSessionRuntimeViewDto(view) : null;
     }
 
+    const browseRoots = this.deps.workspace.getBrowseRoots();
+    const pinnedWorkspaces = (this.deps.repo.getUserPrefs(user.id)?.pinnedWorkspaces ?? []).filter(
+      (p) => this.deps.workspace.directoryExists(p),
+    );
+    const recentStats = this.deps.repo
+      .listRecentWorkspaces(user.id, 12)
+      .filter((r) => this.deps.workspace.directoryExists(r.workspaceRoot));
+    const recentWorkspaces = buildQuickWorkspaceEntries(pinnedWorkspaces, recentStats);
+
     return {
       user,
       workspaces: {
         defaultWorkspace: this.deps.config.workspaces.defaultWorkspace,
         presets: this.deps.config.workspaces.presets,
         allowCustomPaths: this.deps.config.workspaces.allowCustomPaths,
+        homePath: browseRoots.homePath,
+        pinnedWorkspaces,
+        recentWorkspaces,
       },
       runtimes: this.listRuntimeCatalog(),
       sessions,

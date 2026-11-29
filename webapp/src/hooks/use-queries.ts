@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api } from "@/lib/api";
 import { getTelegramCacheUserKey } from "@/lib/telegram";
@@ -144,6 +144,40 @@ export function useWorkspaceGitDiff(sessionId: string | null) {
     queryFn: () => api.gitDiff(sessionId!),
     enabled: Boolean(sessionId),
     staleTime: 5_000,
+  });
+}
+
+export function useBrowseWorkspaces(
+  path: string | undefined,
+  options: { enabled: boolean; showHidden?: boolean },
+) {
+  return useQuery({
+    queryKey: ["workspaces-browse", path ?? "", Boolean(options.showHidden)],
+    queryFn: () => api.browseWorkspaces(path, Boolean(options.showHidden)),
+    enabled: options.enabled,
+    staleTime: 15_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useTogglePinnedWorkspace() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { path: string; pinned: boolean }) =>
+      api.togglePinnedWorkspace(payload),
+    onSuccess: (res) => {
+      qc.setQueriesData<BootstrapResponse>({ queryKey: ["bootstrap"] }, (prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          workspaces: {
+            ...prev.workspaces,
+            pinnedWorkspaces: res.pinnedWorkspaces,
+            recentWorkspaces: res.recentWorkspaces,
+          },
+        };
+      });
+    },
   });
 }
 

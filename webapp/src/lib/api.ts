@@ -15,9 +15,12 @@ import type {
   TurnAttachmentDto,
   TurnOutputImageDto,
   TurnRecordDto,
+  WorkspaceBrowseEntryDto,
+  WorkspaceBrowseResponseDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
   WorkspaceGitDiffDto,
+  WorkspaceQuickEntryDto,
 } from "@shared/contracts";
 import { getTelegramInitData, isDevBypassEnabled } from "./telegram";
 
@@ -38,6 +41,9 @@ export type BootstrapResponse = BootstrapResponseDto;
 export type WorkspaceDirEntry = WorkspaceDirEntryDto;
 export type WorkspaceFileContent = WorkspaceFileContentDto;
 export type WorkspaceGitDiff = WorkspaceGitDiffDto;
+export type WorkspaceQuickEntry = WorkspaceQuickEntryDto;
+export type WorkspaceBrowseEntry = WorkspaceBrowseEntryDto;
+export type WorkspaceBrowseResponse = WorkspaceBrowseResponseDto;
 
 export function buildAttachmentUrl(
   sessionId: string,
@@ -227,6 +233,22 @@ export const api = {
     ),
   gitDiff: (id: string) =>
     apiFetch<WorkspaceGitDiff>(`/api/sessions/${encodeURIComponent(id)}/git-diff`),
+  browseWorkspaces: (path?: string, showHidden = false) => {
+    const params = new URLSearchParams();
+    if (path) params.set("path", path);
+    if (showHidden) params.set("hidden", "1");
+    const qs = params.toString();
+    return apiFetch<WorkspaceBrowseResponse>(`/api/workspaces/browse${qs ? `?${qs}` : ""}`);
+  },
+  togglePinnedWorkspace: (payload: { path: string; pinned: boolean }) =>
+    apiFetch<{
+      ok: boolean;
+      pinnedWorkspaces: string[];
+      recentWorkspaces: WorkspaceQuickEntry[];
+    }>("/api/workspaces/pins", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   exportMermaid: (payload: {
     format: MermaidExportFormat;
     source: string;

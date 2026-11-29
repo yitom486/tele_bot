@@ -3,9 +3,12 @@ import type { AppConfig } from "../config/schema";
 import type { WorkspaceValidationResult } from "../domain/models";
 import type { WorkspaceFsPort } from "../ports/outbound";
 import {
+  browseWorkspaceDirectories,
+  directoryExistsSync,
   getWorkspaceGitDiff,
   listWorkspaceDir,
   readWorkspaceFile,
+  resolveBrowseRoots,
   resolveWorkspaceAttachment,
   saveWorkspaceAttachment,
 } from "../webapp/workspace-fs";
@@ -18,6 +21,23 @@ export class LocalWorkspaceFsAdapter implements WorkspaceFsPort {
 
   validateWorkspacePath(inputPath: string): WorkspaceValidationResult {
     return validateWorkspacePath(inputPath, this.config);
+  }
+
+  directoryExists(absPath: string): boolean {
+    return directoryExistsSync(absPath);
+  }
+
+  getBrowseRoots() {
+    return resolveBrowseRoots(this.config.workspaces.allowedRoots);
+  }
+
+  browseDirectories(targetPath?: string, options?: { showHidden?: boolean }) {
+    return browseWorkspaceDirectories({
+      targetPath,
+      allowedRoots: this.config.workspaces.allowedRoots,
+      allowCustomPaths: this.config.workspaces.allowCustomPaths,
+      showHidden: options?.showHidden,
+    });
   }
 
   listDir(workspaceRoot: string, relPath: string) {

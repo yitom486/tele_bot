@@ -24,7 +24,9 @@
 | :--- | :--- | :---: | :--- |
 | `GET` | `/health` | 公开 | 健康检查，返回 `{ ok: true, service: "tele_bot_webapp", hasDist: boolean }` |
 | `POST` | `/webhook/notify` | `X-Webhook-Secret` | 外部主动通知推送（校验 `sessionId` 或 `chatId` + 可选 `threadId`/`title` + `message`） |
-| `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设、运行时列表及会话摘要 |
+| `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表、运行时列表及会话摘要 |
+| `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览 `$HOME`（或 `allowedRoots` 白名单）下的子目录（`?path=&hidden=0\|1`，防逃逸校验 + Git 仓库识别） |
+| `POST` | `/api/workspaces/pins` | Telegram `initData` | 收藏/取消收藏常用工作区目录（`{ path, pinned }`，持久化于 SQLite `user_prefs.pinned_workspaces_json`） |
 | `GET` | `/api/sessions` | Telegram `initData` | 列出当前活跃会话列表 |
 | `POST` | `/api/sessions` | Telegram `initData` | 新建隔离会话（可选 `{ runtimeId, workspacePath, chatId }`） |
 | `PATCH` | `/api/sessions/:id` | Telegram `initData` | 更新自定义标题（`customTitle`）或切换默认会话（`setActive`），同步刷新 Topic 标题 |

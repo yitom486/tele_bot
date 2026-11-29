@@ -1,11 +1,39 @@
 import { Hono } from "hono";
+import { z } from "zod";
 import type { WorkspaceUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
 
 const INLINE_SAFE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
+const TogglePinSchema = z.object({
+  path: z.string().trim().min(1),
+  pinned: z.boolean(),
+});
+
 export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hono<AppHonoEnv> {
   const route = new Hono<AppHonoEnv>();
+
+  route.get("/workspaces/browse", async (c) => {
+    const pathParam = c.req.query("path") ?? undefined;
+    const showHidden = c.req.query("hidden") === "1" || c.req.query("hidden") === "true";
+    const result = await workspaceUseCases.browseWorkspaces(pathParam, { showHidden });
+    return c.json(result);
+  });
+
+  route.post("/workspaces/pins", async (c) => {
+    const user = c.get("user");
+    const raw = await c.req.json().catch(() => null);
+    const parsed = TogglePinSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: "Invalid pin payload" }, 400);
+    }
+    const result = workspaceUseCases.togglePinnedWorkspace(
+      user.id,
+      parsed.data.path,
+      parsed.data.pinned,
+    );
+    return c.json({ ok: true, ...result });
+  });
 
   route.get("/sessions/:id/files", async (c) => {
     const user = c.get("user");

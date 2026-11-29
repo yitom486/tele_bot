@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bot } from "grammy";
@@ -207,6 +207,145 @@ describe("Hono AppHttpServer endpoints", () => {
         headers: authHeaders,
       });
       expect(afterArchive.status).toBe(404);
+    } finally {
+      await container.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("browses allowed workspace directories safely, filters symlink escapes, and persists pinned/recent workspaces in SQLite", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-ws-browse-"));
+    const rootDir = join(dir, "home");
+    const outsideDir = join(dir, "outside");
+    const projA = join(rootDir, "projects", "alpha-app");
+    const projB = join(rootDir, "projects", "beta-lib");
+    const hiddenDir = join(rootDir, ".secret");
+    mkdirSync(join(projA, ".git"), { recursive: true });
+    mkdirSync(projB, { recursive: true });
+    mkdirSync(hiddenDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    symlinkSync(outsideDir, join(rootDir, "escape-link"));
+
+    const botToken = "888888:test-browse-token";
+    const config = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [77] },
+      workspaces: {
+        defaultWorkspace: projA,
+        allowedRoots: [rootDir],
+        allowCustomPaths: true,
+      },
+      webapp: { enabled: true, host: "127.0.0.1", port: 8788, publicUrl: "" },
+    });
+    config.webapp.port = 0;
+
+    const bot = new Bot(botToken);
+    const container = createAppContainer({
+      config,
+      bot,
+      dbPath: ":memory:",
+      distDir: dir,
+    });
+    container.httpServer.start();
+    const base = `http://127.0.0.1:${container.httpServer.port}`;
+    const initData = signInitData(botToken, 77);
+    const authHeaders = { "x-telegram-init-data": initData };
+    const jsonHeaders = { ...authHeaders, "content-type": "application/json" };
+
+    try {
+      // 1. Browse root -> omits hidden dirs & escaping symlinks, parentPath is null at root boundary
+      const rootRes = await fetch(`${base}/api/workspaces/browse`, { headers: authHeaders });
+      expect(rootRes.status).toBe(200);
+      const rootJson = (await rootRes.json()) as {
+        currentPath: string;
+        parentPath: string | null;
+        entries: Array<{ name: string; path: string; isGitRepo?: boolean }>;
+      };
+      expect(rootJson.currentPath).toBe(realpathSync(rootDir));
+      expect(rootJson.parentPath).toBeNull();
+      expect(rootJson.entries.map((e) => e.name)).toEqual(["projects"]);
+
+      // 2. Drill down into projects -> detects git repo and allows navigating up to parentPath
+      const subRes = await fetch(
+        `${base}/api/workspaces/browse?path=${encodeURIComponent(join(rootDir, "projects"))}`,
+        { headers: authHeaders },
+      );
+      expect(subRes.status).toBe(200);
+      const subJson = (await subRes.json()) as {
+        parentPath: string | null;
+        entries: Array<{ name: string; path: string; isGitRepo?: boolean }>;
+      };
+      expect(subJson.parentPath).toBe(realpathSync(rootDir));
+      expect(subJson.entries).toEqual([
+        { name: "alpha-app", path: realpathSync(projA), isGitRepo: true },
+        { name: "beta-lib", path: realpathSync(projB), isGitRepo: false },
+      ]);
+
+      // 3. Attempting to browse outside root or through escaping symlink returns 403
+      const escRes = await fetch(
+        `${base}/api/workspaces/browse?path=${encodeURIComponent(outsideDir)}`,
+        { headers: authHeaders },
+      );
+      expect(escRes.status).toBe(403);
+
+      const symEscRes = await fetch(
+        `${base}/api/workspaces/browse?path=${encodeURIComponent(join(rootDir, "escape-link"))}`,
+        { headers: authHeaders },
+      );
+      expect(symEscRes.status).toBe(403);
+
+      // 4. Create a session in projB (populates recentWorkspaces) and pin projA -> bootstrap reflects both
+      container.repo.createSessionRecord({
+        chatId: 77,
+        ownerUserId: 77,
+        threadId: 0,
+        runtimeId: "antigravity-cli",
+        workspaceRoot: realpathSync(projB),
+        title: "Beta Session",
+      });
+
+      const pinRes = await fetch(`${base}/api/workspaces/pins`, {
+        method: "POST",
+        headers: jsonHeaders,
+        body: JSON.stringify({ path: realpathSync(projA), pinned: true }),
+      });
+      expect(pinRes.status).toBe(200);
+      const pinJson = (await pinRes.json()) as {
+        ok: boolean;
+        pinnedWorkspaces: string[];
+        recentWorkspaces: Array<{ path: string; label: string; pinned?: boolean }>;
+      };
+      expect(pinJson.ok).toBe(true);
+      expect(pinJson.pinnedWorkspaces).toEqual([realpathSync(projA)]);
+      expect(pinJson.recentWorkspaces.map((w) => w.path)).toEqual([
+        realpathSync(projA),
+        realpathSync(projB),
+      ]);
+      expect(pinJson.recentWorkspaces[0].pinned).toBe(true);
+
+      // Verify /api/bootstrap exposes pinned + recent workspaces
+      const bootRes = await fetch(`${base}/api/bootstrap`, { headers: authHeaders });
+      expect(bootRes.status).toBe(200);
+      const bootJson = (await bootRes.json()) as {
+        workspaces: {
+          pinnedWorkspaces?: string[];
+          recentWorkspaces?: Array<{ path: string; pinned?: boolean }>;
+        };
+      };
+      expect(bootJson.workspaces.pinnedWorkspaces).toEqual([realpathSync(projA)]);
+      expect(bootJson.workspaces.recentWorkspaces?.map((w) => w.path)).toEqual([
+        realpathSync(projA),
+        realpathSync(projB),
+      ]);
+
+      // Unpin projA -> only recent projB remains
+      const unpinRes = await fetch(`${base}/api/workspaces/pins`, {
+        method: "POST",
+        headers: jsonHeaders,
+        body: JSON.stringify({ path: realpathSync(projA), pinned: false }),
+      });
+      expect(unpinRes.status).toBe(200);
+      const unpinJson = (await unpinRes.json()) as { pinnedWorkspaces: string[] };
+      expect(unpinJson.pinnedWorkspaces).toEqual([]);
     } finally {
       await container.dispose();
       rmSync(dir, { recursive: true, force: true });

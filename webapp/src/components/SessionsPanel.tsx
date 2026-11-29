@@ -1,5 +1,21 @@
 import { useMemo, useState } from "react";
-import { Archive, Edit3, Plus, Search, Terminal } from "lucide-react";
+import {
+  Archive,
+  ChevronRight,
+  Clock,
+  CornerLeftUp,
+  Edit3,
+  Eye,
+  EyeOff,
+  Folder,
+  FolderGit2,
+  Home,
+  Loader2,
+  Plus,
+  Search,
+  Star,
+  Terminal,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,9 +33,47 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useBootstrap, useSessionMutations, useSessions } from "@/hooks/use-queries";
+import {
+  useBootstrap,
+  useBrowseWorkspaces,
+  useSessionMutations,
+  useSessions,
+  useTogglePinnedWorkspace,
+} from "@/hooks/use-queries";
 import { haptic } from "@/lib/telegram";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+
+interface QuickWorkspaceChip {
+  path: string;
+  label: string;
+  kind: "pinned" | "recent" | "preset";
+}
+
+function buildBreadcrumbs(currentPath: string, homePath: string): Array<{ label: string; path: string }> {
+  const normCurrent = currentPath.replace(/\/+$/, "") || "/";
+  const normHome = homePath.replace(/\/+$/, "");
+
+  if (normHome && (normCurrent === normHome || normCurrent.startsWith(`${normHome}/`))) {
+    const rel = normCurrent.slice(normHome.length).replace(/^\/+/, "");
+    const parts = rel ? rel.split("/") : [];
+    const crumbs: Array<{ label: string; path: string }> = [{ label: "~", path: normHome }];
+    let acc = normHome;
+    for (const part of parts) {
+      acc = `${acc}/${part}`;
+      crumbs.push({ label: part, path: acc });
+    }
+    return crumbs;
+  }
+
+  const parts = normCurrent.split("/").filter(Boolean);
+  const crumbs: Array<{ label: string; path: string }> = [{ label: "/", path: "/" }];
+  let acc = "";
+  for (const part of parts) {
+    acc = `${acc}/${part}`;
+    crumbs.push({ label: part, path: acc });
+  }
+  return crumbs;
+}
 
 export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => void }) {
   const bootstrap = useBootstrap();
@@ -36,9 +90,14 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
   const [newOpen, setNewOpen] = useState(false);
   const [newRuntime, setNewRuntime] = useState("");
   const [newWorkspace, setNewWorkspace] = useState("");
+  const [browsePath, setBrowsePath] = useState<string | undefined>(undefined);
+  const [showHiddenDirs, setShowHiddenDirs] = useState(false);
+  const [dirFilter, setDirFilter] = useState("");
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameTargetId, setRenameTargetId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+
+  const togglePin = useTogglePinnedWorkspace();
 
   const sessions = useMemo(() => {
     const all = sessionsQuery.data ?? bootstrap.data?.sessions ?? [];
@@ -55,11 +114,71 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
 
   const runtimes = bootstrap.data?.runtimes ?? [];
   const workspaces = bootstrap.data?.workspaces;
+  const pinnedSet = useMemo(
+    () => new Set(workspaces?.pinnedWorkspaces ?? []),
+    [workspaces?.pinnedWorkspaces],
+  );
+
+  const quickChips = useMemo<QuickWorkspaceChip[]>(() => {
+    const out: QuickWorkspaceChip[] = [];
+    const seen = new Set<string>();
+    for (const item of workspaces?.recentWorkspaces ?? []) {
+      if (seen.has(item.path)) continue;
+      seen.add(item.path);
+      out.push({
+        path: item.path,
+        label: item.label,
+        kind: item.pinned ? "pinned" : "recent",
+      });
+    }
+    for (const [alias, dir] of Object.entries(workspaces?.presets ?? {})) {
+      if (seen.has(dir)) continue;
+      seen.add(dir);
+      out.push({ path: dir, label: alias, kind: "preset" });
+    }
+    if (workspaces?.defaultWorkspace && !seen.has(workspaces.defaultWorkspace)) {
+      const base =
+        workspaces.defaultWorkspace.split("/").filter(Boolean).pop() ??
+        workspaces.defaultWorkspace;
+      out.push({ path: workspaces.defaultWorkspace, label: base, kind: "preset" });
+    }
+    return out;
+  }, [workspaces]);
+
+  const browseQuery = useBrowseWorkspaces(browsePath, {
+    enabled: newOpen && Boolean(workspaces?.allowCustomPaths ?? true),
+    showHidden: showHiddenDirs,
+  });
+
+  const filteredBrowseEntries = useMemo(() => {
+    const entries = browseQuery.data?.entries ?? [];
+    const q = dirFilter.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((e) => e.name.toLowerCase().includes(q));
+  }, [browseQuery.data?.entries, dirFilter]);
+
+  const breadcrumbs = useMemo(() => {
+    if (!browseQuery.data) return [];
+    return buildBreadcrumbs(browseQuery.data.currentPath, browseQuery.data.homePath);
+  }, [browseQuery.data]);
 
   const openNewDialog = () => {
+    const initialWs =
+      workspaces?.recentWorkspaces?.[0]?.path ?? workspaces?.defaultWorkspace ?? "";
     setNewRuntime(runtimes.find((r) => r.isDefault)?.id ?? runtimes[0]?.id ?? "antigravity-cli");
-    setNewWorkspace(workspaces?.defaultWorkspace ?? "");
+    setNewWorkspace(initialWs);
+    setBrowsePath(workspaces?.homePath || undefined);
+    setDirFilter("");
     setNewOpen(true);
+  };
+
+  const selectDirectory = (dirPath: string, alsoBrowse = true) => {
+    haptic("light");
+    setNewWorkspace(dirPath);
+    if (alsoBrowse) {
+      setBrowsePath(dirPath);
+      setDirFilter("");
+    }
   };
 
   const handleCreate = async () => {
@@ -194,13 +313,13 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
 
       {/* New Session Dialog */}
       <Dialog open={newOpen} onOpenChange={setNewOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
+        <DialogContent className="max-w-lg max-h-[88dvh] flex flex-col overflow-hidden">
+          <DialogHeader className="shrink-0">
             <DialogTitle className="flex items-center gap-2">
               <Terminal className="h-4 w-4 text-primary" /> 新建隔离 ACP 会话
             </DialogTitle>
           </DialogHeader>
-          <div className="space-y-3 pt-2">
+          <div className="space-y-3 pt-1 overflow-y-auto min-h-0 pr-0.5">
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-muted-foreground">Agent 运行时</label>
               <Select
@@ -224,46 +343,237 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
               </Select>
             </div>
 
-            {workspaces && Object.keys(workspaces.presets).length > 0 && (
+            {quickChips.length > 0 && (
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">快速选择预设工作区</label>
+                <label className="text-xs font-medium text-muted-foreground">
+                  常用 / 最近工作区
+                </label>
                 <div className="flex flex-wrap gap-1.5">
-                  {Object.entries(workspaces.presets).map(([alias, dir]) => (
+                  {quickChips.slice(0, 10).map((chip) => {
+                    const selected = newWorkspace.trim() === chip.path;
+                    return (
+                      <Button
+                        key={chip.path}
+                        type="button"
+                        size="sm"
+                        variant={selected ? "default" : "outline"}
+                        className="h-7 gap-1 px-2 text-xs max-w-full"
+                        title={chip.path}
+                        onClick={() => selectDirectory(chip.path, true)}
+                      >
+                        {chip.kind === "pinned" ? (
+                          <Star className="size-3 shrink-0 fill-current text-amber-400" />
+                        ) : chip.kind === "recent" ? (
+                          <Clock className="size-3 shrink-0 opacity-70" />
+                        ) : (
+                          <Folder className="size-3 shrink-0 opacity-70" />
+                        )}
+                        <span className="truncate max-w-[160px]">{chip.label}</span>
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {(workspaces?.allowCustomPaths ?? true) && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    从用户目录浏览选择
+                  </label>
+                  <div className="flex items-center gap-1">
                     <Button
-                      key={alias}
                       type="button"
                       size="sm"
-                      variant={newWorkspace === dir ? "default" : "outline"}
-                      onClick={() => setNewWorkspace(dir)}
+                      variant="ghost"
+                      className="h-6 px-1.5 text-[11px] text-muted-foreground"
+                      title="回到用户根目录 (~)"
+                      onClick={() => {
+                        const home = browseQuery.data?.homePath ?? workspaces?.homePath;
+                        if (home) selectDirectory(home, true);
+                        else setBrowsePath(undefined);
+                      }}
                     >
-                      {alias}
+                      <Home className="size-3" /> ~
                     </Button>
-                  ))}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-[11px] text-muted-foreground"
+                      disabled={!browseQuery.data?.parentPath}
+                      title="返回上一级目录"
+                      onClick={() => {
+                        if (browseQuery.data?.parentPath) {
+                          selectDirectory(browseQuery.data.parentPath, true);
+                        }
+                      }}
+                    >
+                      <CornerLeftUp className="size-3" /> 上一级
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 text-[11px] text-muted-foreground"
+                      title={showHiddenDirs ? "隐藏点目录" : "显示隐藏目录"}
+                      onClick={() => setShowHiddenDirs((v) => !v)}
+                    >
+                      {showHiddenDirs ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-border bg-muted/20 overflow-hidden">
+                  {/* Breadcrumb bar */}
+                  {breadcrumbs.length > 0 && (
+                    <div className="flex items-center gap-0.5 overflow-x-auto scrollbar-hide border-b border-border/60 bg-muted/30 px-2 py-1 text-[11px]">
+                      {breadcrumbs.map((crumb, idx) => (
+                        <div key={crumb.path} className="flex items-center shrink-0">
+                          {idx > 0 && (
+                            <ChevronRight className="size-3 text-muted-foreground/60 mx-0.5" />
+                          )}
+                          <button
+                            type="button"
+                            className={`rounded px-1 py-0.5 transition-colors hover:bg-accent ${
+                              idx === breadcrumbs.length - 1
+                                ? "font-medium text-foreground"
+                                : "text-muted-foreground"
+                            }`}
+                            onClick={() => selectDirectory(crumb.path, true)}
+                          >
+                            {crumb.label}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Quick filter within current folder */}
+                  {(browseQuery.data?.entries.length ?? 0) > 6 && (
+                    <div className="border-b border-border/50 px-2 py-1">
+                      <Input
+                        value={dirFilter}
+                        onChange={(e) => setDirFilter(e.target.value)}
+                        placeholder="筛选当前目录子文件夹..."
+                        className="h-6 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0"
+                      />
+                    </div>
+                  )}
+
+                  {/* Directory listing */}
+                  <div className="max-h-44 overflow-y-auto divide-y divide-border/40">
+                    {browseQuery.isLoading && !browseQuery.data && (
+                      <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                        <Loader2 className="size-3.5 animate-spin" /> 正在读取目录...
+                      </div>
+                    )}
+                    {browseQuery.isError && (
+                      <div className="px-3 py-4 text-xs text-muted-foreground">
+                        目录浏览暂不可用（{browseQuery.error.message}），可直接点击上方常用目录或在下方输入路径。
+                      </div>
+                    )}
+                    {browseQuery.data && filteredBrowseEntries.length === 0 && (
+                      <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+                        {dirFilter ? "没有匹配的子目录" : "当前目录下没有更多子目录，可直接创建会话"}
+                      </div>
+                    )}
+                    {filteredBrowseEntries.map((entry) => {
+                      const isSelected = newWorkspace.trim() === entry.path;
+                      return (
+                        <button
+                          key={entry.path}
+                          type="button"
+                          onClick={() => selectDirectory(entry.path, true)}
+                          className={`flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-xs transition-colors hover:bg-accent/60 ${
+                            isSelected ? "bg-primary/10 text-primary" : "text-foreground"
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            {entry.isGitRepo ? (
+                              <FolderGit2 className="size-3.5 shrink-0 text-primary" />
+                            ) : (
+                              <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                            )}
+                            <span className="truncate">{entry.name}</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {entry.isGitRepo && (
+                              <Badge
+                                variant="secondary"
+                                className="h-4 px-1 text-[9px] font-normal"
+                              >
+                                git
+                              </Badge>
+                            )}
+                            {pinnedSet.has(entry.path) && (
+                              <Star className="size-3 fill-amber-400 text-amber-400" />
+                            )}
+                            <ChevronRight className="size-3.5 text-muted-foreground/70" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">工作区绝对路径</label>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-muted-foreground">已选工作区路径</label>
+                {newWorkspace.trim() && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={togglePin.isPending}
+                    className="h-6 gap-1 px-1.5 text-[11px]"
+                    onClick={() => {
+                      const target = newWorkspace.trim();
+                      const currentlyPinned = pinnedSet.has(target);
+                      haptic("light");
+                      togglePin.mutate({ path: target, pinned: !currentlyPinned });
+                    }}
+                  >
+                    <Star
+                      className={`size-3 ${
+                        pinnedSet.has(newWorkspace.trim())
+                          ? "fill-amber-400 text-amber-400"
+                          : "text-muted-foreground"
+                      }`}
+                    />
+                    {pinnedSet.has(newWorkspace.trim()) ? "已收藏" : "收藏到常用"}
+                  </Button>
+                )}
+              </div>
               <Input
                 value={newWorkspace}
                 onChange={(e) => setNewWorkspace(e.target.value)}
                 placeholder="/home/..."
+                className="font-mono text-xs"
               />
             </div>
 
+            {togglePin.error && (
+              <div className="text-xs text-destructive">{togglePin.error.message}</div>
+            )}
             {createSession.error && (
               <div className="text-xs text-destructive">{createSession.error.message}</div>
             )}
+          </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={() => setNewOpen(false)}>
-                取消
-              </Button>
-              <Button disabled={createSession.isPending} onClick={() => void handleCreate()}>
-                {createSession.isPending ? "创建中..." : "创建并连接"}
-              </Button>
-            </div>
+          <div className="flex justify-end gap-2 pt-2 shrink-0 border-t border-border/50">
+            <Button variant="ghost" onClick={() => setNewOpen(false)}>
+              取消
+            </Button>
+            <Button
+              disabled={createSession.isPending || !newWorkspace.trim()}
+              onClick={() => void handleCreate()}
+            >
+              {createSession.isPending ? "创建中..." : "创建并连接"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

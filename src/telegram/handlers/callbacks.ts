@@ -1,5 +1,7 @@
 import { formatCommandPrompt } from "@yitom/acp-client";
 import { resolveRuntimeInfo } from "../../acp/runtime-catalog";
+import { buildQuickWorkspaceEntries } from "../../domain/rules";
+import { directoryExistsSync } from "../../webapp/workspace-fs";
 import { editRichMessageSafe, sendRichMessageSafe } from "../bot-api-10";
 import {
   buildConfigMenuPanel,
@@ -69,15 +71,31 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
             payload.runtimeId,
             config.runtimes.overrides[payload.runtimeId],
           );
+          const uid = ctx.from?.id;
+          const quickWorkspaces = uid
+            ? buildQuickWorkspaceEntries(
+                (repo.getUserPrefs(uid)?.pinnedWorkspaces ?? []).filter(directoryExistsSync),
+                repo.listRecentWorkspaces(uid, 8).filter((r) => directoryExistsSync(r.workspaceRoot)),
+              )
+            : undefined;
           await sendRichMessageSafe(bot.api, {
             chatId,
             threadId,
             richMessage: {
-              markdown: formatWorkspaceListMarkdown(config, rt?.name ?? payload.runtimeId),
+              markdown: formatWorkspaceListMarkdown(
+                config,
+                rt?.name ?? payload.runtimeId,
+                quickWorkspaces,
+              ),
             },
             fallbackPlain: `已选运行时 ${rt?.name ?? payload.runtimeId}，请选择工作区目录`,
             preferRich: config.telegram.preferRichMessages,
-            replyMarkup: buildWorkspacePickerKeyboard(config, payload.runtimeId, tokens),
+            replyMarkup: buildWorkspacePickerKeyboard(
+              config,
+              payload.runtimeId,
+              tokens,
+              quickWorkspaces,
+            ),
           });
           break;
         }

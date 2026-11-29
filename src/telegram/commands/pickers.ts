@@ -4,6 +4,7 @@ import type { AcpAvailableCommand, AcpConfigOption } from "@yitom/acp-client";
 import { checkRuntimeAvailability, listAllRuntimeEntries } from "../../acp/runtime-catalog";
 import type { AppConfig } from "../../config/schema";
 import type { SessionRecord, SessionRuntimeSnapshot } from "../../domain/models";
+import type { WorkspaceQuickEntryDto } from "../../shared/contracts";
 import { formatApprovalModeBadge } from "../rich-renderer";
 
 export type ShortActionPayload =
@@ -80,11 +81,23 @@ export function buildRuntimePickerKeyboard(
   return kb;
 }
 
-export function formatWorkspaceListMarkdown(config: AppConfig, runtimeName: string): string {
+export function formatWorkspaceListMarkdown(
+  config: AppConfig,
+  runtimeName: string,
+  quickWorkspaces?: WorkspaceQuickEntryDto[],
+): string {
   const lines = [`### 📂 已选运行时：**${runtimeName}**`, `请选择工作区目录：`];
+  const shown = new Set<string>();
   lines.push(`- **默认**: \`${config.workspaces.defaultWorkspace}\``);
+  shown.add(config.workspaces.defaultWorkspace);
+  for (const item of quickWorkspaces ?? []) {
+    if (shown.has(item.path)) continue;
+    shown.add(item.path);
+    lines.push(`- ${item.pinned ? "⭐" : "🕒"} **${item.label}**: \`${item.path}\``);
+  }
   for (const [alias, dir] of Object.entries(config.workspaces.presets)) {
-    if (dir === config.workspaces.defaultWorkspace) continue;
+    if (shown.has(dir)) continue;
+    shown.add(dir);
     lines.push(`- **${alias}**: \`${dir}\``);
   }
   return lines.join("\n");
@@ -94,6 +107,7 @@ export function buildWorkspacePickerKeyboard(
   config: AppConfig,
   runtimeId: string,
   tokens: ShortTokenRegistry,
+  quickWorkspaces?: WorkspaceQuickEntryDto[],
 ): InlineKeyboard {
   const kb = new InlineKeyboard();
   const seenPaths = new Set<string>();
@@ -105,6 +119,9 @@ export function buildWorkspacePickerKeyboard(
     items.push({ label, path });
   };
 
+  for (const item of (quickWorkspaces ?? []).slice(0, 8)) {
+    pushWs(`${item.pinned ? "⭐" : "🕒"} ${item.label}`, item.path);
+  }
   pushWs("📁 默认", config.workspaces.defaultWorkspace);
   for (const [alias, dir] of Object.entries(config.workspaces.presets)) {
     pushWs(`📂 ${alias}`, dir);
