@@ -1,5 +1,6 @@
 "use client";
 
+import { MessageScroller } from "@/components/agents/message-scroller";
 import {
   ComposerAddAttachment,
   ComposerAttachments,
@@ -45,7 +46,6 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import {
-  ArrowDownIcon,
   ArrowUpIcon,
   AudioLinesIcon,
   CheckIcon,
@@ -68,6 +68,7 @@ import {
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -166,6 +167,8 @@ const taskAwareGroupBy = (
 export type ThreadProps = {
   components?: ThreadComponents | undefined;
   autoFocus?: boolean | undefined;
+  scrollerKey?: string | null | undefined;
+  scrollToBottomSignal?: number | undefined;
 };
 
 const EMPTY_COMPONENTS: ThreadComponents = {};
@@ -210,25 +213,56 @@ const ThreadHistorySkeleton: FC = () => (
 export const Thread: FC<ThreadProps> = ({
   components = EMPTY_COMPONENTS,
   autoFocus = true,
+  scrollerKey,
+  scrollToBottomSignal,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
 
   return (
     <ThreadComponentsContext.Provider value={components}>
-      <ThreadRoot isEmpty={isEmpty} autoFocus={autoFocus} />
+      <ThreadRoot
+        isEmpty={isEmpty}
+        autoFocus={autoFocus}
+        scrollerKey={scrollerKey}
+        scrollToBottomSignal={scrollToBottomSignal}
+      />
     </ThreadComponentsContext.Provider>
   );
 };
 
-const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
-  isEmpty,
-  autoFocus,
-}) => {
+const SCROLLER_LABELS = {
+  label: "对话消息",
+  jumpToLatest: "回到底部",
+  navigationLabel: "对话目录",
+  preview: "消息",
+  goToUser: "跳转到第 {index} 条提问（共 {total} 条）",
+  goToAssistant: "跳转到第 {index} 条回复（共 {total} 条）",
+  goToMessage: "跳转到第 {index} 条消息（共 {total} 条）",
+} as const;
+
+const ThreadRoot: FC<{
+  isEmpty: boolean;
+  autoFocus: boolean;
+  scrollerKey?: string | null | undefined;
+  scrollToBottomSignal?: number | undefined;
+}> = ({ isEmpty, autoFocus, scrollerKey, scrollToBottomSignal }) => {
   const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+  const viewportElRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!scrollToBottomSignal) return;
+    const frame = requestAnimationFrame(() => {
+      const el = viewportElRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scrollToBottomSignal]);
 
   return (
     <ThreadPrimitive.Root
-      className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
+      className="aui-root aui-thread-root bg-background @container flex h-full min-h-0 flex-col"
       style={{
         ["--thread-max-width" as string]: "44rem",
         ["--composer-bg" as string]:
@@ -237,51 +271,57 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
         ["--composer-padding" as string]: "8px",
       }}
     >
-      <ThreadPrimitive.Viewport
-        turnAnchor="top"
-        data-slot="aui_thread-viewport"
-        className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
+      <MessageScroller
+        key={scrollerKey ?? "default"}
+        navigation="rail"
+        railFilter="user"
+        maxRailItems={16}
+        railItemSize={10}
+        followOutput
+        followThreshold={56}
+        smooth={false}
+        busy={isRunning}
+        jumpButton
+        viewportRef={viewportElRef}
+        labels={SCROLLER_LABELS}
+        className="flex-1 min-h-0"
+        viewportClassName="px-3 sm:px-4 pt-4 pb-6"
+        contentClassName={cn(
+          "mx-auto flex w-full max-w-(--thread-max-width) min-h-full flex-col",
+          isEmpty && "justify-center",
+        )}
       >
+        <AuiIf condition={isNewChatView}>
+          <Welcome />
+        </AuiIf>
+        <AuiIf condition={isHistoryLoadingView}>
+          <ThreadHistorySkeleton />
+        </AuiIf>
+
+        <ThreadLoadEarlier />
+
         <div
-          className={cn(
-            "mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-4 pt-4",
-            isEmpty && "justify-center",
-          )}
+          data-slot="aui_message-group"
+          className="flex flex-col gap-y-6 empty:hidden"
         >
-          <AuiIf condition={isNewChatView}>
-            <Welcome />
-          </AuiIf>
-          <AuiIf condition={isHistoryLoadingView}>
-            <ThreadHistorySkeleton />
-          </AuiIf>
-
-          <ThreadLoadEarlier />
-
-          <div
-            data-slot="aui_message-group"
-            className="mb-14 flex flex-col gap-y-6 empty:hidden"
-          >
-            <ThreadPrimitive.Messages>
-              {() => <ThreadMessage />}
-            </ThreadPrimitive.Messages>
-          </div>
-
-          <ThreadPrimitive.ViewportFooter
-            className={cn(
-              "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6",
-              !isEmpty &&
-                "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
-            )}
-          >
-            <ThreadScrollToBottom />
-            <ThreadFollowupSuggestions />
-            <Composer autoFocus={autoFocus} />
-            <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
-              <ThreadSuggestions />
-            </AuiIf>
-          </ThreadPrimitive.ViewportFooter>
+          <ThreadPrimitive.Messages>
+            {() => <ThreadMessage />}
+          </ThreadPrimitive.Messages>
         </div>
-      </ThreadPrimitive.Viewport>
+      </MessageScroller>
+
+      <div
+        data-slot="aui_thread-footer"
+        className="aui-thread-viewport-footer bg-background shrink-0 px-3 sm:px-4 pt-2 pb-3 md:pb-4"
+      >
+        <div className="mx-auto flex w-full max-w-(--thread-max-width) flex-col gap-3">
+          <ThreadFollowupSuggestions />
+          <Composer autoFocus={autoFocus} />
+          <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
+            <ThreadSuggestions />
+          </AuiIf>
+        </div>
+      </div>
     </ThreadPrimitive.Root>
   );
 };
@@ -454,12 +494,6 @@ const ThreadLoadEarlier: FC = () => {
   );
 };
 
-const ThreadScrollToBottom: FC = () => {
-  return (
-    <ThreadPrimitive.ScrollToBottom render={<TooltipIconButton tooltip="Scroll to bottom" variant="outline" className="aui-thread-scroll-to-bottom dark:border-border dark:bg-background dark:hover:bg-accent absolute -top-12 z-10 self-center rounded-full p-4 disabled:invisible" />}><ArrowDownIcon /></ThreadPrimitive.ScrollToBottom>
-  );
-};
-
 const ThreadWelcome: FC = () => {
   return (
     <div className="aui-thread-welcome-root mb-6 flex flex-col px-2">
@@ -598,12 +632,13 @@ const AssistantMessage: FC = () => {
 
   return (
     <MessagePrimitive.Root
-      data-slot="aui_assistant-message-root"
+      data-slot="message"
+      data-from="assistant"
       data-role="assistant"
-      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto]"
+      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150"
     >
       <div
-        data-slot="aui_assistant-message-content"
+        data-slot="message-content"
         className="text-foreground px-2 leading-relaxed wrap-break-word"
       >
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
@@ -758,14 +793,18 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
 const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
-      data-slot="aui_user-message-root"
-      className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [contain-intrinsic-size:auto_200px] [content-visibility:auto] [&:where(>*)]:col-start-2"
+      data-slot="message"
+      data-from="user"
+      className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [&:where(>*)]:col-start-2"
       data-role="user"
     >
       <UserMessageAttachments />
 
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden">
+        <div
+          data-slot="message-bubble-content"
+          className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden"
+        >
           <MessagePrimitive.Parts
             components={{ File: UserFilePart, Image: UserImagePart }}
           />

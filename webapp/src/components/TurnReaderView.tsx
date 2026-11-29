@@ -42,6 +42,7 @@ import type {
   TurnAttachmentDto,
   TurnOutputImageDto,
   TurnRecordDto,
+  TurnSegmentDto,
 } from "@shared/contracts";
 
 type MessageContentPart = Exclude<ThreadMessageLike["content"], string>[number];
@@ -115,19 +116,98 @@ function buildAssistantContent(params: {
   tools: ToolTraceItemDto[];
   answerMarkdown: string;
   outputImages?: TurnOutputImageDto[];
+  segments?: TurnSegmentDto[];
   errorMessage?: string | null;
   isStreaming: boolean;
-  elapsedSec: number;
 }): MessageContentPart[] {
   const parts: MessageContentPart[] = [];
 
+  if (params.segments && params.segments.length > 0) {
+    const toolById = new Map(params.tools.map((t) => [t.id, t]));
+    const renderedToolIds = new Set<string>();
+    const renderedImageIds = new Set<string>();
+
+    for (const seg of params.segments) {
+      if (seg.type === "thought") {
+        if (seg.text.trim()) {
+          parts.push({
+            type: "reasoning",
+            id: seg.id,
+            text: seg.text,
+          } as MessageContentPart);
+        }
+      } else if (seg.type === "text") {
+        if (seg.text.trim()) {
+          parts.push({
+            type: "text",
+            id: seg.id,
+            text: seg.text,
+          } as MessageContentPart);
+        }
+      } else if (seg.type === "tool") {
+        const tool = toolById.get(seg.toolCallId);
+        if (tool) {
+          renderedToolIds.add(tool.id);
+          parts.push(buildToolCallPart(tool));
+        }
+      } else if (seg.type === "image") {
+        renderedImageIds.add(seg.image.id);
+        parts.push({
+          type: "image",
+          id: seg.id,
+          image: buildAttachmentUrl(params.sessionId, seg.image.id),
+          filename: seg.image.name,
+        } as MessageContentPart);
+      }
+    }
+
+    for (const t of params.tools) {
+      if (!renderedToolIds.has(t.id)) {
+        parts.push(buildToolCallPart(t));
+      }
+    }
+    for (const img of params.outputImages ?? []) {
+      if (!renderedImageIds.has(img.id)) {
+        parts.push({
+          type: "image",
+          id: `out-img-${img.id}`,
+          image: buildAttachmentUrl(params.sessionId, img.id),
+          filename: img.name,
+        } as MessageContentPart);
+      }
+    }
+
+    if (parts.length === 0) {
+      if (params.isStreaming) {
+        parts.push({
+          type: "reasoning",
+          id: "reasoning-main",
+          text: "正在思考并规划任务，请稍候…",
+        } as MessageContentPart);
+      } else {
+        parts.push({
+          type: "text",
+          id: "answer-main",
+          text: params.errorMessage ? `❌ ${params.errorMessage}` : "_（无正文内容）_",
+        } as MessageContentPart);
+      }
+    }
+    return parts;
+  }
+
+  // Legacy fallback for historical turns or older servers without chronological segments
   if (params.thoughtText) {
-    parts.push({ type: "reasoning", text: params.thoughtText });
+    parts.push({
+      type: "reasoning",
+      id: "reasoning-main",
+      text: params.thoughtText,
+    } as MessageContentPart);
   } else if (params.isStreaming && params.tools.length === 0 && !params.answerMarkdown) {
     parts.push({
       type: "reasoning",
+      id: "reasoning-main",
       text: "正在思考并规划任务，请稍候…",
-    });
+    } as MessageContentPart);
   }
 
   for (const t of params.tools) {
@@ -135,20 +215,26 @@ function buildAssistantContent(params: {
   }
 
   if (params.answerMarkdown) {
-    parts.push({ type: "text", text: params.answerMarkdown });
+    parts.push({
+      type: "text",
+      id: "answer-main",
+      text: params.answerMarkdown,
+    } as MessageContentPart);
   } else if (!params.isStreaming && !(params.outputImages?.length)) {
     parts.push({
       type: "text",
+      id: "answer-main",
       text: params.errorMessage ? `❌ ${params.errorMessage}` : "_（无正文内容）_",
-    });
+    } as MessageContentPart);
   }
 
   for (const img of params.outputImages ?? []) {
     parts.push({
       type: "image",
+      id: `out-img-${img.id}`,
       image: buildAttachmentUrl(params.sessionId, img.id),
       filename: img.name,
-    });
+    } as MessageContentPart);
   }
 
   return parts;
@@ -172,6 +258,7 @@ function turnToMessages(turn: TurnRecordDto, sessionId: string): ThreadMessageLi
   }
 
   const tools = parseJsonArray<ToolTraceItemDto>(turn.toolsJson);
+  const segments = parseJsonArray<TurnSegmentDto>(turn.segmentsJson);
   out.push({
     id: `${turn.id}-assistant`,
     role: "assistant",
@@ -185,9 +272,9 @@ function turnToMessages(turn: TurnRecordDto, sessionId: string): ThreadMessageLi
       tools,
       answerMarkdown: turn.answerMarkdown,
       outputImages,
+      segments,
       errorMessage: turn.errorMessage,
       isStreaming: false,
-      elapsedSec: turn.elapsedSec,
     }),
     createdAt: new Date(turn.createdAt),
   });
@@ -464,6 +551,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   } | null>(null);
   const [olderTurns, setOlderTurns] = useState<TurnRecordDto[]>([]);
   const [exhaustedEarlier, setExhaustedEarlier] = useState(false);
+  const [scrollToBottomSignal, setScrollToBottomSignal] = useState(0);
   const updateConfigMutateRef = useRef(updateConfig.mutate);
   updateConfigMutateRef.current = updateConfig.mutate;
 
@@ -572,14 +660,14 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
           tools: liveStream.tools ?? [],
           answerMarkdown: liveStream.answerMarkdown || liveStream.answerPreview,
           outputImages: liveStream.outputImages,
+          segments: liveStream.segments,
           isStreaming: true,
-          elapsedSec: liveElapsedSec,
         }),
       });
     }
 
     return list;
-  }, [sessionId, allTurns, liveStream, liveElapsedSec]);
+  }, [sessionId, allTurns, liveStream]);
 
   const onNew = useCallback(
     async (message: AppendMessage) => {
@@ -613,6 +701,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
 
       setSendError(null);
       haptic("light");
+      setScrollToBottomSignal((n) => n + 1);
       upsertLiveStream({
         sessionId,
         userPrompt: displayPrompt,
@@ -799,7 +888,12 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         <QuickComposerContext.Provider value={quickComposerValue}>
           <AssistantRuntimeProvider runtime={runtime}>
             <ComposerDraftBridge />
-            <Thread components={THREAD_COMPONENTS} autoFocus={false} />
+            <Thread
+              components={THREAD_COMPONENTS}
+              autoFocus={false}
+              scrollerKey={sessionId}
+              scrollToBottomSignal={scrollToBottomSignal}
+            />
           </AssistantRuntimeProvider>
         </QuickComposerContext.Provider>
       </Card>

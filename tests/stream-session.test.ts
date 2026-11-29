@@ -316,4 +316,101 @@ describe("TelegramStreamTurn heartbeat & stop cancellation", () => {
       message_id: 99,
     });
   });
+
+  test("builds append-only chronological segments with incremental segmentDelta and persists them", async () => {
+    const mockApi = {
+      sendRichMessageDraft: async () => true,
+      sendRichMessage: async () => ({ message_id: 201 }),
+      sendMessage: async () => ({ message_id: 201 }),
+      sendChatAction: async () => true,
+    } as unknown as Api<RawApi>;
+
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1], streamThrottleMs: 100 },
+    });
+    config.telegram.draftHeartbeatMs = 15_000;
+
+    const view = {
+      record: {
+        id: "sess-seg",
+        runtimeId: "antigravity-cli",
+        approvalMode: "auto_all",
+        showThinking: false,
+        showTools: false,
+      },
+      runtimeName: "Antigravity",
+      meta: { modelLabel: "Gemini 4 Neon", thinkingLabel: "High", modeLabel: "auto" },
+    } as unknown as SessionRuntimeView;
+
+    const deltas: Array<{
+      segments?: Array<{ type: string; id: string; text?: string; toolCallId?: string }>;
+      segmentDelta?: { index: number; id: string; type: string; delta: string };
+    }> = [];
+    let savedSegments: unknown = null;
+
+    const fakeRepo = {
+      saveTurnRecord(input: { segments?: unknown }) {
+        savedSegments = input.segments;
+        return { id: "turn-seg-1", ...input } as any;
+      },
+    } as any;
+
+    const turn = new TelegramStreamTurn({
+      api: mockApi,
+      config,
+      view,
+      chatId: 100,
+      threadId: 55,
+      registry: new ActiveTurnRegistry(),
+      repo: fakeRepo,
+      onCancelRequested: async () => undefined,
+      onLiveDelta: (p) => deltas.push({ segments: p.segments, segmentDelta: p.segmentDelta }),
+    });
+
+    turn.start();
+    turn.onEvent({ type: "thought_delta", sessionId: "sess-seg", text: "分析问题" });
+    turn.onEvent({ type: "message_delta", sessionId: "sess-seg", text: "我先查看" });
+    turn.onEvent({ type: "message_delta", sessionId: "sess-seg", text: "一下" });
+    turn.onEvent({
+      type: "tool_call",
+      sessionId: "sess-seg",
+      toolCallId: "tc-1",
+      title: "read_file",
+      kind: "read",
+      status: "in_progress",
+    });
+    turn.onEvent({
+      type: "tool_call_update",
+      sessionId: "sess-seg",
+      toolCallId: "tc-1",
+      status: "completed",
+    });
+    turn.onEvent({ type: "message_delta", sessionId: "sess-seg", text: "查完了" });
+
+    // deltas[0] is initial turn.start(); deltas[1] is thought; deltas[2] starts text seg; deltas[3] appends to text seg
+    expect(deltas[2].segmentDelta).toEqual({
+      index: 1,
+      id: "seg-text-2",
+      type: "text",
+      delta: "我先查看",
+    });
+    expect(deltas[3].segmentDelta).toEqual({
+      index: 1,
+      id: "seg-text-2",
+      type: "text",
+      delta: "一下",
+    });
+
+    // Final live segments preserve exact append-only chronological order without shifting earlier indices
+    const lastSegs = deltas[deltas.length - 1].segments!;
+    expect(lastSegs).toEqual([
+      { type: "thought", id: "seg-thought-1", text: "分析问题" },
+      { type: "text", id: "seg-text-2", text: "我先查看一下" },
+      { type: "tool", id: "seg-tool-tc-1", toolCallId: "tc-1" },
+      { type: "text", id: "seg-text-3", text: "查完了" },
+    ]);
+
+    await turn.finish({ ok: true });
+    expect(savedSegments).toEqual(lastSegs);
+  });
 });

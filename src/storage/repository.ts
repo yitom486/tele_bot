@@ -374,10 +374,10 @@ export class BotRepository implements SessionRepositoryPort {
       .query(
         `INSERT INTO turns (
           id, session_id, user_prompt, answer_markdown, thought_text,
-          tools_json, plan_json, attachments_json, output_images_json,
+          tools_json, plan_json, attachments_json, output_images_json, segments_json,
           model_label, thinking_label, mode_label,
           phase, elapsed_sec, error_message, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -389,6 +389,7 @@ export class BotRepository implements SessionRepositoryPort {
         JSON.stringify(input.plan ?? []),
         JSON.stringify(input.attachments ?? []),
         JSON.stringify(input.outputImages ?? []),
+        JSON.stringify(input.segments ?? []),
         input.modelLabel,
         input.thinkingLabel,
         input.modeLabel,
@@ -423,6 +424,7 @@ export class BotRepository implements SessionRepositoryPort {
         plan_json: string;
         attachments_json?: string;
         output_images_json?: string;
+        segments_json?: string;
         model_label: string;
         thinking_label: string;
         mode_label: string;
@@ -443,6 +445,7 @@ export class BotRepository implements SessionRepositoryPort {
       planJson: row.plan_json,
       attachmentsJson: row.attachments_json ?? "[]",
       outputImagesJson: row.output_images_json ?? "[]",
+      segmentsJson: row.segments_json ?? "[]",
       modelLabel: row.model_label,
       thinkingLabel: row.thinking_label,
       modeLabel: row.mode_label,
@@ -465,6 +468,7 @@ export class BotRepository implements SessionRepositoryPort {
         plan_json: string;
         attachments_json?: string;
         output_images_json?: string;
+        segments_json?: string;
         model_label: string;
         thinking_label: string;
         mode_label: string;
@@ -486,6 +490,7 @@ export class BotRepository implements SessionRepositoryPort {
       planJson: row.plan_json,
       attachmentsJson: row.attachments_json ?? "[]",
       outputImagesJson: row.output_images_json ?? "[]",
+      segmentsJson: row.segments_json ?? "[]",
       modelLabel: row.model_label,
       thinkingLabel: row.thinking_label,
       modeLabel: row.mode_label,

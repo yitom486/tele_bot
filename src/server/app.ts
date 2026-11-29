@@ -193,11 +193,14 @@ export class AppHttpServer {
         const ownerUserId = this.resolveSessionOwner(sessionId);
 
         if (ev.type === "turn.delta") {
-          const hadActive = this.activeStreams.has(ev.payload.sessionId);
+          const prevEntry = this.activeStreams.get(ev.payload.sessionId);
+          const hadActive = Boolean(prevEntry);
+          const prevSegmentCount = prevEntry?.delta.segments?.length ?? 0;
           const {
             incremental: _ignoredInc,
             thoughtDelta,
             answerDelta,
+            segmentDelta,
             ...fullSnapshot
           } = ev.payload;
           this.activeStreams.set(ev.payload.sessionId, {
@@ -205,28 +208,33 @@ export class AppHttpServer {
             ownerUserId,
           });
 
-          const wirePayload: LiveStreamDeltaDto =
-            hadActive && (thoughtDelta !== undefined || answerDelta !== undefined)
-              ? {
-                  sessionId: ev.payload.sessionId,
-                  userPrompt: ev.payload.userPrompt,
-                  ...(ev.payload.attachments ? { attachments: ev.payload.attachments } : {}),
-                  ...(ev.payload.outputImages ? { outputImages: ev.payload.outputImages } : {}),
-                  startedAt: ev.payload.startedAt,
-                  phase: ev.payload.phase,
-                  elapsedSec: ev.payload.elapsedSec,
-                  thoughtLength: ev.payload.thoughtLength,
-                  thoughtText: "",
-                  thoughtDelta,
-                  toolCount: ev.payload.toolCount,
-                  tools: ev.payload.tools,
-                  answerLength: ev.payload.answerLength,
-                  answerMarkdown: "",
-                  answerDelta,
-                  answerPreview: "",
-                  incremental: true,
-                }
-              : fullSnapshot;
+          const canSendIncremental =
+            hadActive &&
+            (thoughtDelta !== undefined || answerDelta !== undefined) &&
+            (!segmentDelta || segmentDelta.index <= prevSegmentCount);
+
+          const wirePayload: LiveStreamDeltaDto = canSendIncremental
+            ? {
+                sessionId: ev.payload.sessionId,
+                userPrompt: ev.payload.userPrompt,
+                ...(ev.payload.attachments ? { attachments: ev.payload.attachments } : {}),
+                ...(ev.payload.outputImages ? { outputImages: ev.payload.outputImages } : {}),
+                ...(segmentDelta ? { segmentDelta } : {}),
+                startedAt: ev.payload.startedAt,
+                phase: ev.payload.phase,
+                elapsedSec: ev.payload.elapsedSec,
+                thoughtLength: ev.payload.thoughtLength,
+                thoughtText: "",
+                thoughtDelta,
+                toolCount: ev.payload.toolCount,
+                tools: ev.payload.tools,
+                answerLength: ev.payload.answerLength,
+                answerMarkdown: "",
+                answerDelta,
+                answerPreview: "",
+                incremental: true,
+              }
+            : fullSnapshot;
 
           this.broadcast({ type: "turn_delta", payload: wirePayload }, ownerUserId);
           return;

@@ -34,6 +34,19 @@ export interface TurnOutputImageDto {
   relPath: string;
 }
 
+export type TurnSegmentDto =
+  | { type: "thought"; id: string; text: string }
+  | { type: "text"; id: string; text: string }
+  | { type: "tool"; id: string; toolCallId: string }
+  | { type: "image"; id: string; image: TurnOutputImageDto };
+
+export interface TurnSegmentDeltaDto {
+  index: number;
+  id: string;
+  type: "thought" | "text";
+  delta: string;
+}
+
 export interface PendingPermissionDto {
   token: string;
   sessionId: string;
@@ -182,6 +195,7 @@ export interface TurnRecordDto {
   planJson: string;
   attachmentsJson?: string;
   outputImagesJson?: string;
+  segmentsJson?: string;
   modelLabel: string;
   thinkingLabel: string;
   modeLabel: string;
@@ -243,6 +257,8 @@ export interface LiveStreamDeltaDto {
   userPrompt: string;
   attachments?: TurnAttachmentDto[];
   outputImages?: TurnOutputImageDto[];
+  segments?: TurnSegmentDto[];
+  segmentDelta?: TurnSegmentDeltaDto;
   startedAt?: number;
   phase: TurnPhaseDto;
   elapsedSec: number;

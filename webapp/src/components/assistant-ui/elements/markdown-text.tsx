@@ -1,50 +1,50 @@
 "use client";
 
-import { memo, useMemo, type FC } from "react";
-import { INTERNAL, useAuiState, type TextMessagePartProps } from "@assistant-ui/react";
+import { memo, type FC } from "react";
+import { useAuiState, type TextMessagePartProps } from "@assistant-ui/react";
 import { StreamdownRenderer } from "@/components/StreamdownRenderer";
-
-const { useSmooth, withSmoothContextProvider } = INTERNAL;
-
-const SMOOTH_STREAM_OPTIONS = {
-  drainMs: 320,
-  maxCharIntervalMs: 12,
-  maxCharsPerFrame: 6,
-  minCommitMs: 48,
-} as const;
 
 type MarkdownTextProps = Partial<TextMessagePartProps> & {
   className?: string;
 };
 
-const MarkdownTextImpl: FC<MarkdownTextProps> = ({ text: propText, status: propStatus, className }) => {
-  const part = useAuiState((s) => {
-    if (s.part.type !== "text" && s.part.type !== "reasoning") return null;
-    return s.part;
+/**
+ * Renders assistant Markdown incrementally via Streamdown without @assistant-ui's `useSmooth`
+ * wrapper (which resets `displayedText` to `""` whenever `PartByIndexProvider` shifts a part's
+ * index and creates a new `aui.part` scope, causing already-rendered text to replay on tool calls).
+ *
+ * Earlier text segments in an interleaved timeline are automatically frozen (`isStreaming = false`)
+ * as soon as a subsequent tool call or segment is appended after them.
+ */
+const MarkdownTextImpl: FC<MarkdownTextProps> = ({
+  text: propText,
+  status: propStatus,
+  className,
+}) => {
+  const text = useAuiState((s) => {
+    if (s.part.type === "text" || s.part.type === "reasoning") return s.part.text;
+    return propText ?? "";
   });
 
-  const partState = useMemo(
-    () => ({
-      type: (part?.type ?? "text") as "text" | "reasoning",
-      text: part?.text ?? propText ?? "",
-      status: part?.status ?? propStatus ?? ({ type: "complete", reason: "stop" } as const),
-    }),
-    [part?.type, part?.text, part?.status, propText, propStatus],
-  );
+  const isRunningStatus = useAuiState((s) => {
+    const status = s.part.status ?? propStatus;
+    return status?.type === "running";
+  });
 
-  const smoothState = useSmooth(
-    partState as Parameters<typeof useSmooth>[0],
-    SMOOTH_STREAM_OPTIONS,
-  );
-  const isStreaming = smoothState.status.type === "running";
+  const isLastPart = useAuiState((s) => {
+    const parts = s.message.parts;
+    return parts.length === 0 || parts[parts.length - 1] === s.part;
+  });
+
+  const isStreaming = isRunningStatus && isLastPart;
 
   return (
     <StreamdownRenderer
-      markdown={smoothState.text}
+      markdown={text}
       isStreaming={isStreaming}
       className={className}
     />
   );
 };
 
-export const MarkdownText = memo(withSmoothContextProvider(MarkdownTextImpl));
+export const MarkdownText = memo(MarkdownTextImpl);

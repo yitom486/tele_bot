@@ -7,6 +7,7 @@ import type {
   QuotaInfoDto,
   TurnAttachmentDto,
   TurnOutputImageDto,
+  TurnSegmentDto,
 } from "../shared/contracts";
 
 export type ApprovalMode = ApprovalModeDto;
@@ -100,6 +101,7 @@ export interface TurnRecord {
   planJson: string;
   attachmentsJson: string;
   outputImagesJson: string;
+  segmentsJson: string;
   modelLabel: string;
   thinkingLabel: string;
   modeLabel: string;
@@ -119,6 +121,7 @@ export interface SaveTurnInput {
   plan: unknown[];
   attachments?: TurnAttachmentDto[];
   outputImages?: TurnOutputImageDto[];
+  segments?: TurnSegmentDto[];
   modelLabel: string;
   thinkingLabel: string;
   modeLabel: string;

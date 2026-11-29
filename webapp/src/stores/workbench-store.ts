@@ -1,6 +1,27 @@
 import { create } from "zustand";
-import type { LiveStreamDeltaDto, PendingPermissionDto } from "@shared/contracts";
+import type { LiveStreamDeltaDto, PendingPermissionDto, TurnSegmentDto } from "@shared/contracts";
 import { getDeepLinkParams } from "@/lib/telegram";
+
+function reconcileSegments(
+  prev: TurnSegmentDto[] | undefined,
+  next: TurnSegmentDto[] | undefined,
+): TurnSegmentDto[] | undefined {
+  if (!next) return prev;
+  if (!prev || prev.length === 0) return next;
+  return next.map((seg, i) => {
+    const old = prev[i];
+    if (!old || old.id !== seg.id || old.type !== seg.type) return seg;
+    if (
+      (old.type === "text" && seg.type === "text" && old.text === seg.text) ||
+      (old.type === "thought" && seg.type === "thought" && old.text === seg.text) ||
+      (old.type === "tool" && seg.type === "tool" && old.toolCallId === seg.toolCallId) ||
+      (old.type === "image" && seg.type === "image" && old.image.id === seg.image.id)
+    ) {
+      return old;
+    }
+    return seg;
+  });
+}
 
 export type WorkbenchTab = "reader" | "terminal" | "controls" | "files" | "sessions";
 
@@ -75,6 +96,20 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
       if (payload.incremental) {
         const mergedThought = (prev?.thoughtText ?? "") + (payload.thoughtDelta ?? payload.thoughtText ?? "");
         const mergedAnswer = (prev?.answerMarkdown ?? "") + (payload.answerDelta ?? payload.answerMarkdown ?? "");
+        let mergedSegments = prev?.segments;
+        if (payload.segmentDelta) {
+          const { index, id, type, delta } = payload.segmentDelta;
+          const base = mergedSegments ?? [];
+          const target = base[index];
+          if (target && target.id === id && target.type === type) {
+            mergedSegments = base.slice();
+            mergedSegments[index] = { ...target, text: target.text + delta };
+          } else if (index === base.length) {
+            mergedSegments = [...base, { type, id, text: delta }];
+          } else if (payload.segments) {
+            mergedSegments = reconcileSegments(base, payload.segments);
+          }
+        }
         return {
           liveStreams: {
             ...s.liveStreams,
@@ -83,6 +118,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
               userPrompt: payload.userPrompt || prev?.userPrompt || "",
               attachments: payload.attachments ?? prev?.attachments,
               outputImages: payload.outputImages ?? prev?.outputImages,
+              segments: mergedSegments,
               startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
               phase: payload.phase,
               elapsedSec: payload.elapsedSec,
@@ -105,6 +141,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
             ...payload,
             attachments: payload.attachments ?? prev?.attachments,
             outputImages: payload.outputImages ?? prev?.outputImages,
+            segments: reconcileSegments(prev?.segments, payload.segments),
             startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
           },
         },

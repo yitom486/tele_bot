@@ -2,7 +2,13 @@ import type { Api, RawApi } from "grammy";
 import type { AppConfig } from "../config/schema";
 import type { NormalizedAgentEvent, SessionRuntimeSnapshot, TurnRecord } from "../domain/models";
 import type { SessionRepositoryPort } from "../ports/outbound";
-import type { LiveStreamDeltaDto, TurnAttachmentDto, TurnOutputImageDto } from "../shared/contracts";
+import type {
+  LiveStreamDeltaDto,
+  TurnAttachmentDto,
+  TurnOutputImageDto,
+  TurnSegmentDeltaDto,
+  TurnSegmentDto,
+} from "../shared/contracts";
 import {
   sendDocumentBufferSafe,
   sendPhotoBufferSafe,
@@ -109,6 +115,9 @@ export class TelegramStreamTurn {
   private readonly imageOutputs: Array<{ mimeType: string; data: string }> = [];
   private readonly savedOutputImages: TurnOutputImageDto[] = [];
   private readonly pendingImageSaves: Array<Promise<void>> = [];
+  private readonly segments: TurnSegmentDto[] = [];
+  private readonly segmentToolIds = new Set<string>();
+  private segmentSeq = 0;
   private phase: RichTurnSnapshot["phase"] = "thinking";
   private cancelledByUser = false;
   private finished = false;
@@ -174,6 +183,25 @@ export class TelegramStreamTurn {
     this.cancelledByUser = true;
   }
 
+  private appendTextSegment(kind: "thought" | "text", text: string): TurnSegmentDeltaDto | undefined {
+    if (!text) return undefined;
+    const last = this.segments[this.segments.length - 1];
+    if (last && last.type === kind) {
+      last.text += text;
+      return { index: this.segments.length - 1, id: last.id, type: kind, delta: text };
+    }
+    this.segmentSeq += 1;
+    const id = `seg-${kind}-${this.segmentSeq}`;
+    this.segments.push({ type: kind, id, text });
+    return { index: this.segments.length - 1, id, type: kind, delta: text };
+  }
+
+  private ensureToolSegment(toolCallId: string): void {
+    if (this.segmentToolIds.has(toolCallId)) return;
+    this.segmentToolIds.add(toolCallId);
+    this.segments.push({ type: "tool", id: `seg-tool-${toolCallId}`, toolCallId });
+  }
+
   onAutoApproved(info: { id?: string; title?: string; kind?: string; optionId: string }): void {
     if (this.finished) return;
     const id = info.id || `auto-${this.tools.length + 1}`;
@@ -190,6 +218,7 @@ export class TelegramStreamTurn {
         approvalNote: "⚡ 自动放行",
       });
     }
+    this.ensureToolSegment(id);
     this.phase = "tooling";
     this.emitLiveDelta();
     this.scheduleDraftFlush();
@@ -199,23 +228,27 @@ export class TelegramStreamTurn {
     if (this.finished) return;
 
     switch (event.type) {
-      case "thought_delta":
+      case "thought_delta": {
         this.thoughtText += event.text;
+        const segmentDelta = this.appendTextSegment("thought", event.text);
         if (!this.answerMarkdown) this.phase = "thinking";
-        this.emitLiveDelta({ thoughtDelta: event.text });
+        this.emitLiveDelta({ thoughtDelta: event.text, segmentDelta });
         this.scheduleDraftFlush();
         break;
+      }
 
-      case "message_delta":
+      case "message_delta": {
         this.answerMarkdown += event.text;
+        const segmentDelta = this.appendTextSegment("text", event.text);
         this.phase = "answering";
         if (this.thinkingTickTimer) {
           clearInterval(this.thinkingTickTimer);
           this.thinkingTickTimer = null;
         }
-        this.emitLiveDelta({ answerDelta: event.text });
+        this.emitLiveDelta({ answerDelta: event.text, segmentDelta });
         this.scheduleDraftFlush();
         break;
+      }
 
       case "image_output": {
         const index = this.imageOutputs.length + 1;
@@ -226,6 +259,7 @@ export class TelegramStreamTurn {
             .then((saved) => {
               if (saved) {
                 this.savedOutputImages.push(saved);
+                this.segments.push({ type: "image", id: `seg-img-${saved.id}`, image: saved });
                 this.emitLiveDelta();
               }
             })
@@ -250,6 +284,7 @@ export class TelegramStreamTurn {
           this.tools[idx].kind = event.kind ?? this.tools[idx].kind;
           this.tools[idx].status = event.status;
         }
+        this.ensureToolSegment(event.toolCallId);
         if (!this.answerMarkdown) this.phase = "tooling";
         this.emitLiveDelta();
         this.scheduleDraftFlush();
@@ -273,6 +308,7 @@ export class TelegramStreamTurn {
           if (event.status) this.tools[idx].status = event.status;
           if (event.detail) this.tools[idx].detail = event.detail;
         }
+        this.ensureToolSegment(event.toolCallId);
         this.emitLiveDelta();
         this.scheduleDraftFlush();
         break;
@@ -287,14 +323,19 @@ export class TelegramStreamTurn {
       case "notice": {
         const line = `\n[Notice] ${event.text}\n`;
         this.thoughtText += line;
-        this.emitLiveDelta({ thoughtDelta: line });
+        const segmentDelta = this.appendTextSegment("thought", line);
+        this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
         this.scheduleDraftFlush();
         break;
       }
     }
   }
 
-  private emitLiveDelta(delta?: { thoughtDelta?: string; answerDelta?: string }): void {
+  private emitLiveDelta(delta?: {
+    thoughtDelta?: string;
+    answerDelta?: string;
+    segmentDelta?: TurnSegmentDeltaDto;
+  }): void {
     if (this.finished || !this.deps.onLiveDelta) return;
     const elapsedSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 1000));
     this.deps.onLiveDelta({
@@ -302,6 +343,8 @@ export class TelegramStreamTurn {
       userPrompt: this.deps.userPrompt ?? "",
       ...(this.deps.attachments?.length ? { attachments: this.deps.attachments } : {}),
       ...(this.savedOutputImages.length ? { outputImages: [...this.savedOutputImages] } : {}),
+      ...(this.segments.length ? { segments: this.segments.map((s) => ({ ...s })) } : {}),
+      ...(delta?.segmentDelta ? { segmentDelta: delta.segmentDelta } : {}),
       startedAt: this.startedAt,
       phase: this.phase,
       elapsedSec,
@@ -466,6 +509,7 @@ export class TelegramStreamTurn {
           plan: snapshot.plan,
           attachments: this.deps.attachments ?? [],
           outputImages: this.savedOutputImages,
+          segments: this.segments.map((s) => ({ ...s })),
           modelLabel: snapshot.modelLabel,
           thinkingLabel: snapshot.thinkingLabel,
           modeLabel: snapshot.modeLabel,

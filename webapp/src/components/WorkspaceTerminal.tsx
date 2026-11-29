@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type TouchEvent } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { CornerDownLeft, RotateCcw, Trash2, WrapText } from "lucide-react";
+import { CornerDownLeft, Maximize2, RotateCcw, Trash2, WrapText } from "lucide-react";
 import type { TerminalClientMessage, TerminalServerMessage } from "@shared/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,18 +11,20 @@ import { Textarea } from "@/components/ui/textarea";
 import { getTelegramInitData, haptic, isDevBypassEnabled } from "@/lib/telegram";
 
 const TUI_SOFT_KEYS: Array<{ label: string; seq: string; title?: string }> = [
+  { label: "Esc", seq: "\x1b", title: "取消 / 关闭弹窗" },
+  { label: "↑", seq: "\x1b[A", title: "上方向键 / 向上滚动" },
+  { label: "↓", seq: "\x1b[B", title: "下方向键 / 向下滚动" },
+  { label: "PgUp", seq: "\x1b[5~", title: "上一页" },
+  { label: "PgDn", seq: "\x1b[6~", title: "下一页" },
   { label: "换行", seq: "\n", title: "发送换行 (Ctrl+J / LF)" },
-  { label: "↑", seq: "\x1b[A", title: "上方向键" },
-  { label: "↓", seq: "\x1b[B", title: "下方向键" },
   { label: "←", seq: "\x1b[D", title: "左方向键" },
   { label: "→", seq: "\x1b[C", title: "右方向键" },
   { label: "Tab", seq: "\t", title: "Tab 补全 / 切换" },
   { label: "Space", seq: " ", title: "空格确认 / 勾选" },
-  { label: "Esc", seq: "\x1b", title: "取消 / 返回" },
   { label: "⌫", seq: "\x7f", title: "退格" },
   { label: "Ctrl+C", seq: "\x03", title: "中断 (SIGINT)" },
   { label: "Ctrl+D", seq: "\x04", title: "EOF / 退出" },
-  { label: "Ctrl+L", seq: "\x0c", title: "清屏" },
+  { label: "Ctrl+L", seq: "\x0c", title: "清屏 / 重绘" },
 ];
 
 export function WorkspaceTerminal({
@@ -38,10 +40,67 @@ export function WorkspaceTerminal({
   const fitAddonRef = useRef<FitAddon | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
+  const isComposerFocusedRef = useRef(false);
+  const peakHeightRef = useRef(0);
+  const touchStateRef = useRef<{ lastY: number; accumY: number; moved: boolean } | null>(null);
+
   const [status, setStatus] = useState<"connecting" | "ready" | "exited" | "error">("connecting");
   const [cwd, setCwd] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [dims, setDims] = useState<{ cols: number; rows: number }>({ cols: 80, rows: 24 });
+
+  const fitAndSync = useCallback((options?: { forceSigwinch?: boolean; allowShrink?: boolean }) => {
+    const host = hostRef.current;
+    const fitAddon = fitAddonRef.current;
+    const term = termRef.current;
+    const ws = wsRef.current;
+    if (!host || !fitAddon || !term) return;
+
+    const width = host.clientWidth;
+    const height = host.clientHeight;
+    if (width <= 0 || height <= 0) return;
+
+    // On mobile, opening the soft keyboard while typing in the bottom command input temporarily
+    // collapses viewport height by ~45-65%. Avoid squashing the PTY rows (which breaks full-screen
+    // TUIs like `agy /usage` into 5-line slices) while the composer textarea is actively focused.
+    if (
+      !options?.allowShrink &&
+      isComposerFocusedRef.current &&
+      peakHeightRef.current > 0 &&
+      height < peakHeightRef.current * 0.72
+    ) {
+      return;
+    }
+
+    if (height > peakHeightRef.current) {
+      peakHeightRef.current = height;
+    }
+
+    try {
+      fitAddon.fit();
+    } catch {
+      return;
+    }
+
+    const cols = term.cols || 80;
+    const rows = term.rows || 24;
+    setDims({ cols, rows });
+
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+    if (options?.forceSigwinch && rows > 6) {
+      // Nudge rows-1 -> rows so Linux PTY reliably delivers SIGWINCH and TUIs repaint full height
+      ws.send(JSON.stringify({ type: "resize", cols, rows: rows - 1 } satisfies TerminalClientMessage));
+      window.setTimeout(() => {
+        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "resize", cols, rows } satisfies TerminalClientMessage));
+        }
+      }, 45);
+    } else {
+      ws.send(JSON.stringify({ type: "resize", cols, rows } satisfies TerminalClientMessage));
+    }
+  }, []);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -49,11 +108,13 @@ export function WorkspaceTerminal({
 
     setStatus("connecting");
     setErrorMsg(null);
+    peakHeightRef.current = host.clientHeight;
 
+    const isNarrow = typeof window !== "undefined" && window.innerWidth < 640;
     const term = new XTerm({
       cursorBlink: true,
-      fontSize: 13,
-      lineHeight: 1.3,
+      fontSize: isNarrow ? 12 : 13,
+      lineHeight: 1.25,
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
       theme: {
         background: "#0d1117",
@@ -66,10 +127,15 @@ export function WorkspaceTerminal({
     term.loadAddon(fitAddon);
     term.open(host);
     if (host.clientWidth > 0 && host.clientHeight > 0) {
-      fitAddon.fit();
+      try {
+        fitAddon.fit();
+      } catch {
+        // ignore initial layout transition
+      }
     }
     termRef.current = term;
     fitAddonRef.current = fitAddon;
+    setDims({ cols: term.cols || 80, rows: term.rows || 24 });
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams({
@@ -95,6 +161,7 @@ export function WorkspaceTerminal({
     });
 
     const resizeDisp = term.onResize(({ cols, rows }) => {
+      setDims({ cols, rows });
       sendMsg({ type: "resize", cols, rows });
     });
 
@@ -104,15 +171,14 @@ export function WorkspaceTerminal({
         if (msg.type === "ready") {
           setStatus("ready");
           setCwd(msg.cwd);
-          if (host.clientWidth > 0 && host.clientHeight > 0) {
-            fitAddon.fit();
-          }
-          sendMsg({ type: "resize", cols: term.cols, rows: term.rows });
+          window.requestAnimationFrame(() => fitAndSync({ allowShrink: true }));
         } else if (msg.type === "output") {
           term.write(msg.data);
         } else if (msg.type === "exit") {
           setStatus("exited");
-          term.writeln(`\r\n\x1b[33m[进程已退出 code=${msg.code ?? "null"}，可点击「重启」重建终端]\x1b[0m`);
+          term.writeln(
+            `\r\n\x1b[33m[进程已退出 code=${msg.code ?? "null"}，可点击「重启」重建终端]\x1b[0m`,
+          );
         } else if (msg.type === "error") {
           setStatus("error");
           setErrorMsg(msg.message);
@@ -134,18 +200,23 @@ export function WorkspaceTerminal({
       setStatus((prev) => (prev === "error" ? prev : "exited"));
     };
 
-    const ro = new ResizeObserver(() => {
-      if (host.clientWidth <= 0 || host.clientHeight <= 0) return;
-      try {
-        fitAddon.fit();
-      } catch {
-        // ignore layout transition
-      }
-    });
+    let resizeTimer: number | null = null;
+    const scheduleFit = () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        fitAndSync();
+      }, 100);
+    };
+
+    const ro = new ResizeObserver(scheduleFit);
     ro.observe(host);
+    window.visualViewport?.addEventListener("resize", scheduleFit);
 
     return () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       ro.disconnect();
+      window.visualViewport?.removeEventListener("resize", scheduleFit);
       dataDisp.dispose();
       resizeDisp.dispose();
       ws.close(1000);
@@ -154,30 +225,17 @@ export function WorkspaceTerminal({
       fitAddonRef.current = null;
       term.dispose();
     };
-  }, [sessionId]);
+  }, [sessionId, fitAndSync]);
 
   useEffect(() => {
     if (!isActive) return;
     const raf = window.requestAnimationFrame(() => {
-      const host = hostRef.current;
-      const fitAddon = fitAddonRef.current;
-      const term = termRef.current;
-      const ws = wsRef.current;
-      if (host && fitAddon && host.clientWidth > 0 && host.clientHeight > 0) {
-        try {
-          fitAddon.fit();
-        } catch {
-          // ignore
-        }
-      }
-      if (term && ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows } satisfies TerminalClientMessage));
-      }
+      fitAndSync({ allowShrink: true });
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [isActive]);
+  }, [isActive, fitAndSync]);
 
-  const sendRawKey = (seq: string, focusTerm = true) => {
+  const sendRawKey = (seq: string, focusTerm = false) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       haptic("light");
@@ -194,7 +252,6 @@ export function WorkspaceTerminal({
       haptic("medium");
       termRef.current?.clear();
       ws.send(JSON.stringify({ type: "restart" } satisfies TerminalClientMessage));
-      termRef.current?.focus();
     }
   };
 
@@ -204,6 +261,10 @@ export function WorkspaceTerminal({
       setDraft("");
     } else {
       sendRawKey("\r", false);
+    }
+    // Dismiss keyboard on mobile after submitting a command so full-height TUI is immediately visible
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      textareaRef.current?.blur();
     }
   };
 
@@ -227,13 +288,63 @@ export function WorkspaceTerminal({
     }
   };
 
+  // Native-feeling mobile vertical touch scrolling:
+  // - In normal shell buffer: scrolls xterm scrollback lines
+  // - In alternate-screen TUIs (e.g. agy /usage, vim, less): sends Up/Down arrow keys smoothly
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) return;
+    touchStateRef.current = {
+      lastY: e.touches[0].clientY,
+      accumY: 0,
+      moved: false,
+    };
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    const st = touchStateRef.current;
+    const term = termRef.current;
+    if (!st || !term || e.touches.length !== 1) return;
+
+    const currentY = e.touches[0].clientY;
+    const dy = st.lastY - currentY; // finger moves up => dy > 0 => scroll down
+    st.lastY = currentY;
+    st.accumY += dy;
+
+    const stepPx = 22;
+    if (Math.abs(st.accumY) >= stepPx) {
+      st.moved = true;
+      const steps = Math.trunc(st.accumY / stepPx);
+      st.accumY -= steps * stepPx;
+
+      if (term.buffer.active.type === "alternate") {
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          const seq = steps > 0 ? "\x1b[B" : "\x1b[A";
+          const count = Math.min(8, Math.abs(steps));
+          ws.send(
+            JSON.stringify({
+              type: "input",
+              data: seq.repeat(count),
+            } satisfies TerminalClientMessage),
+          );
+        }
+      } else {
+        term.scrollLines(steps);
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    touchStateRef.current = null;
+  };
+
   const shortCwd = cwd ? cwd.split("/").filter(Boolean).slice(-2).join("/") || cwd : "";
 
   return (
-    <Card className="h-full flex flex-col overflow-hidden py-0">
+    <Card className="h-full flex flex-col gap-0 overflow-hidden py-0">
       {/* Compact Header bar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/70 px-3 py-1.5">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="shrink-0 flex items-center justify-between gap-2 border-b border-border bg-card/70 px-2.5 sm:px-3 py-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
           <Badge
             variant="outline"
             className={`text-[10px] shrink-0 ${
@@ -259,7 +370,20 @@ export function WorkspaceTerminal({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1 shrink-0">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-1.5 text-[11px] font-mono text-muted-foreground"
+            title="强制按当前窗口重新适配并重绘 TUI"
+            onClick={() => {
+              haptic("light");
+              peakHeightRef.current = hostRef.current?.clientHeight ?? 0;
+              fitAndSync({ forceSigwinch: true, allowShrink: true });
+            }}
+          >
+            <Maximize2 className="size-3" /> {dims.cols}×{dims.rows}
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -285,16 +409,19 @@ export function WorkspaceTerminal({
         </div>
       )}
 
-      {/* Terminal viewport */}
+      {/* Terminal viewport (outer padding + padding-free inner mount so FitAddon rows are pixel-exact) */}
       <div
-        ref={hostRef}
-        className="flex-1 min-h-0 bg-[#0d1117] p-1.5 overflow-hidden"
-        onClick={() => termRef.current?.focus()}
-      />
+        className="flex-1 min-h-0 bg-[#0d1117] p-1.5 overflow-hidden touch-none"
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+      >
+        <div ref={hostRef} className="h-full w-full" />
+      </div>
 
       {/* Embedded TUI quick keys + mobile/IME Enter & Newline bar */}
       <div className="shrink-0 border-t border-border bg-card/80 px-2.5 py-2 space-y-1.5">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <Button
             size="sm"
             variant="default"
@@ -326,6 +453,13 @@ export function WorkspaceTerminal({
             rows={1}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onFocus={() => {
+              isComposerFocusedRef.current = true;
+            }}
+            onBlur={() => {
+              isComposerFocusedRef.current = false;
+              window.setTimeout(() => fitAndSync({ allowShrink: true }), 180);
+            }}
             onCompositionStart={() => {
               isComposingRef.current = true;
             }}
