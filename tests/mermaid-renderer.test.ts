@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { detectChromeExecutable, extractMermaidBlocks, MermaidRenderer } from "../src/telegram/mermaid-renderer";
+import { render as renderPele } from "pele";
+import {
+  extractMermaidBlocks,
+  MermaidRenderer,
+  prepareSvgForRaster,
+} from "../src/telegram/mermaid-renderer";
 
 const SAMPLE_CN_DIAGRAM = `flowchart LR
   subgraph Clients["客户端"]
@@ -12,7 +17,7 @@ const SAMPLE_CN_DIAGRAM = `flowchart LR
   SIP <-->|"SIP/TLS"| FS
   FS <-->|"回环 RTP"| GW`;
 
-describe("Mermaid headless Chrome renderer", () => {
+describe("Mermaid native Pele + Resvg renderer", () => {
   test("extracts top-level mermaid blocks while skipping non-mermaid fences", () => {
     const md = [
       "Intro text",
@@ -30,10 +35,23 @@ describe("Mermaid headless Chrome renderer", () => {
     expect(blocks[0].source).toContain("Linphone / 桌面 Tauri");
   });
 
-  test("renders Chinese + <br/> subgraph diagram to valid PNG and caches result, degrading gracefully on invalid syntax", async () => {
-    const chrome = detectChromeExecutable();
-    expect(chrome).not.toBeNull();
+  test("prepareSvgForRaster resolves CSS vars, color-mix, currentColor, rect rx, and padded bg", () => {
+    const { svg } = renderPele(SAMPLE_CN_DIAGRAM, { links: false, images: false });
+    const prepared = prepareSvgForRaster(svg, {
+      theme: "dark",
+      backgroundColor: "#17212b",
+    });
 
+    expect(prepared.width).toBeGreaterThan(200);
+    expect(prepared.height).toBeGreaterThan(100);
+    expect(prepared.svg).not.toContain("var(");
+    expect(prepared.svg).not.toContain("color-mix(");
+    expect(prepared.svg).not.toContain("currentColor");
+    expect(prepared.svg).toContain('fill="#17212b"/>');
+    expect(prepared.svg).toMatch(/<rect\b[^>]*\srx="6"/);
+  });
+
+  test("renders Chinese + <br/> subgraph diagram to valid PNG and caches result, degrading gracefully on invalid syntax", async () => {
     const renderer = new MermaidRenderer({ theme: "dark" });
     try {
       const res1 = await renderer.renderToPng(SAMPLE_CN_DIAGRAM);
@@ -56,9 +74,13 @@ describe("Mermaid headless Chrome renderer", () => {
       const invalid = await renderer.renderToPng("not valid %%% mermaid ??? syntax");
       expect(invalid.ok).toBe(false);
 
-      const xssLike = await renderer.renderToPng(
-        `flowchart LR\n  A["<img src='http://127.0.0.1:1/x' onerror='window.__xss=1'>Safe"] --> B["End"]\n  click A "javascript:alert(1)"`,
-      );
+      const xssSource = `flowchart LR\n  A["<img src='http://127.0.0.1:1/x' onerror='window.__xss=1'>Safe"] --> B["End"]\n  click A "javascript:alert(1)"`;
+      const { svg: safeSvg } = renderPele(xssSource, { links: false, images: false });
+      expect(safeSvg).not.toContain("<script");
+      expect(safeSvg).not.toContain("onerror=");
+      expect(safeSvg).not.toContain("javascript:");
+
+      const xssLike = await renderer.renderToPng(xssSource);
       expect(xssLike.ok).toBe(true);
       if (xssLike.ok) {
         expect(xssLike.png.byteLength).toBeGreaterThan(1000);

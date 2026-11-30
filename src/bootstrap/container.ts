@@ -4,8 +4,8 @@ import { Bot } from "grammy";
 import { SessionManager, type AcpClientFactory } from "../acp/session-manager";
 import { AcpRuntimeAdapter } from "../adapters/acp-runtime.adapter";
 import { BunTerminalAdapter } from "../adapters/bun-terminal.adapter";
-import { ChromeMermaidAdapter } from "../adapters/chrome-mermaid.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
+import { PeleMermaidAdapter } from "../adapters/pele-mermaid.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
 import { TelegramChannelAdapter } from "../adapters/telegram-channel.adapter";
 import { AppEventBus } from "../application/event-bus";
@@ -91,7 +91,6 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
       ? options.mermaidRenderer
       : config.telegram.renderMermaidDiagrams
         ? new MermaidRenderer({
-            executablePath: config.telegram.chromeExecutablePath,
             theme: config.telegram.mermaidTheme,
           })
         : null;
@@ -170,7 +169,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     bridge: permissionUi,
   });
 
-  const mermaidAdapter = new ChromeMermaidAdapter(mermaidRenderer);
+  const mermaidAdapter = new PeleMermaidAdapter(mermaidRenderer);
   const mediaExportService = new MediaExportService({
     repo,
     mermaid: mermaidAdapter,

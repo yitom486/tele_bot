@@ -1,25 +1,36 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import puppeteer, { type Browser } from "puppeteer-core";
-
-const DEFAULT_CHROME_PATHS = [
-  "/usr/bin/google-chrome",
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-];
+import { Resvg } from "@resvg/resvg-js";
+import { render as renderPele } from "pele";
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
 const MAX_SVG_CAPTURE_BYTES = 4 * 1024 * 1024;
 const SAFE_CSS_COLOR_REGEX =
   /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|oklch|oklab)\([0-9a-zA-Z.,%\s/+-]+\))$/i;
+
+const SANS_FONT_CANDIDATES: Array<{ file: string; family: string }> = [
+  { file: "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", family: "Noto Sans CJK SC" },
+  { file: "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", family: "Noto Sans CJK SC" },
+  { file: "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", family: "Droid Sans Fallback" },
+  { file: "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", family: "WenQuanYi Zen Hei" },
+  { file: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", family: "DejaVu Sans" },
+];
+
+const MONO_FONT_CANDIDATES: Array<{ file: string; family: string }> = [
+  { file: "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", family: "Noto Sans Mono CJK SC" },
+  { file: "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", family: "Noto Sans Mono CJK SC" },
+  { file: "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", family: "DejaVu Sans Mono" },
+];
+
+function detectDefaultFont(
+  candidates: Array<{ file: string; family: string }>,
+  fallback: string,
+): string {
+  for (const item of candidates) {
+    if (existsSync(item.file)) return item.family;
+  }
+  return fallback;
+}
 
 export function sanitizeCssBackground(raw?: string, theme: "dark" | "light" = "dark"): string {
   const fallback = theme === "light" ? "#ffffff" : "#17212b";
@@ -40,11 +51,11 @@ export function sanitizeSvgForHeadlessCapture(svg: string): string {
       attrs += ' xmlns="http://www.w3.org/2000/svg"';
     }
     const vbMatch = attrs.match(
-      /\bviewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i,
+      /\bviewBox\s*=\s*["']\s*([-\d.]+)\s+([-\d.]+)\s+([\d.]+)\s+([\d.]+)\s*["']/i,
     );
     if (vbMatch) {
-      const vbW = Math.ceil(Number(vbMatch[1]));
-      const vbH = Math.ceil(Number(vbMatch[2]));
+      const vbW = Math.ceil(Number(vbMatch[3]));
+      const vbH = Math.ceil(Number(vbMatch[4]));
       if (Number.isFinite(vbW) && Number.isFinite(vbH) && vbW > 0 && vbH > 0) {
         const hasPercentWidth = /\bwidth\s*=\s*["'][^"']*%[^"']*["']/i.test(attrs);
         const hasWidth = /\bwidth\s*=/i.test(attrs);
@@ -67,6 +78,430 @@ export function sanitizeSvgForHeadlessCapture(svg: string): string {
   return clean;
 }
 
+function splitCssDeclarations(styleText: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < styleText.length; i++) {
+    const ch = styleText[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === quote && styleText[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+      continue;
+    }
+    if (ch === ";" && depth === 0) {
+      if (current.trim()) parts.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+function findMatchingParen(text: string, openIdx: number): number {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = openIdx; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === quote && text[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelComma(inner: string): [string, string | undefined] {
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (quote) {
+      if (ch === quote && inner[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      return [inner.slice(0, i).trim(), inner.slice(i + 1).trim()];
+    }
+  }
+  return [inner.trim(), undefined];
+}
+
+function resolveCssVarsOnce(input: string, varMap: Map<string, string>): string {
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const idx = input.indexOf("var(", i);
+    if (idx === -1) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, idx);
+    const closeIdx = findMatchingParen(input, idx + 3);
+    if (closeIdx === -1) {
+      out += input.slice(idx);
+      break;
+    }
+    const inner = input.slice(idx + 4, closeIdx);
+    const [rawName, fallback] = splitTopLevelComma(inner);
+    const name = rawName.trim();
+    const resolved = varMap.get(name);
+    if (resolved !== undefined) {
+      out += resolved;
+    } else if (fallback !== undefined) {
+      out += resolveCssVarsOnce(fallback, varMap);
+    } else {
+      out += `var(${inner})`;
+    }
+    i = closeIdx + 1;
+  }
+  return out;
+}
+
+function resolveCssVars(input: string, varMap: Map<string, string>): string {
+  let cur = input;
+  for (let pass = 0; pass < 6; pass++) {
+    const next = resolveCssVarsOnce(cur, varMap);
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function parseRgbColor(raw: string): [number, number, number] | null {
+  const v = raw.trim().toLowerCase();
+  if (/^#[0-9a-f]{3}$/.test(v)) {
+    return [
+      parseInt(v[1]! + v[1]!, 16),
+      parseInt(v[2]! + v[2]!, 16),
+      parseInt(v[3]! + v[3]!, 16),
+    ];
+  }
+  if (/^#[0-9a-f]{6}$/.test(v)) {
+    return [
+      parseInt(v.slice(1, 3), 16),
+      parseInt(v.slice(3, 5), 16),
+      parseInt(v.slice(5, 7), 16),
+    ];
+  }
+  if (/^#[0-9a-f]{8}$/.test(v)) {
+    return [
+      parseInt(v.slice(1, 3), 16),
+      parseInt(v.slice(3, 5), 16),
+      parseInt(v.slice(5, 7), 16),
+    ];
+  }
+  const m = v.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/);
+  if (m) {
+    return [
+      Math.max(0, Math.min(255, Math.round(Number(m[1])))),
+      Math.max(0, Math.min(255, Math.round(Number(m[2])))),
+      Math.max(0, Math.min(255, Math.round(Number(m[3])))),
+    ];
+  }
+  return null;
+}
+
+function resolveColorMix(input: string): string {
+  return input.replace(
+    /color-mix\(\s*in\s+srgb\s*,\s*([^,()]+(?:\([^()]*\))?)\s+([\d.]+)%\s*,\s*([^,()]+(?:\([^()]*\))?)\s*\)/gi,
+    (_m, c1Raw: string, pctRaw: string, c2Raw: string) => {
+      const c1 = parseRgbColor(c1Raw);
+      const c2 = parseRgbColor(c2Raw);
+      const pct = Math.max(0, Math.min(100, Number(pctRaw))) / 100;
+      if (!c1 || !c2 || !Number.isFinite(pct)) return c1Raw.trim();
+      const mix = (a: number, b: number) =>
+        Math.max(0, Math.min(255, Math.round(a * pct + b * (1 - pct))))
+          .toString(16)
+          .padStart(2, "0");
+      return `#${mix(c1[0], c2[0])}${mix(c1[1], c2[1])}${mix(c1[2], c2[2])}`;
+    },
+  );
+}
+
+function buildThemeVarMap(options: {
+  theme: "dark" | "light";
+  backgroundColor: string;
+  fontFamily: string;
+  monoFontFamily: string;
+}): Map<string, string> {
+  const isDark = options.theme === "dark";
+  const entries: Array<[string, string]> = isDark
+    ? [
+        ["--pele-bg", options.backgroundColor],
+        ["--pele-fg", "#e6edf3"],
+        ["--pele-fg-on-light", "#1f2328"],
+        ["--pele-fg-on-dark", "#ffffff"],
+        ["--pele-muted", "#8b949e"],
+        ["--pele-line", "#7d8fa3"],
+        ["--pele-surface", "#22303e"],
+        ["--pele-surface-alt", "#1c2834"],
+        ["--pele-border", "#4a6178"],
+        ["--pele-accent", "#58a6ff"],
+        ["--pele-critical", "#f85149"],
+        ["--pele-radius", "6px"],
+        ["--pele-title-weight", "bold"],
+        ["--pele-heading-weight", "bold"],
+        ["--pele-bold-weight", "bold"],
+        ["--pele-font", options.fontFamily],
+        ["--pele-font-mono", options.monoFontFamily],
+        ["--pele-series-1", "#58a6ff"],
+        ["--pele-series-2", "#f0883e"],
+        ["--pele-series-3", "#3fb950"],
+        ["--pele-series-4", "#f85149"],
+        ["--pele-series-5", "#56d4dd"],
+        ["--pele-series-6", "#d29922"],
+        ["--pele-series-7", "#bc8cff"],
+        ["--pele-series-8", "#a5d6ff"],
+      ]
+    : [
+        ["--pele-bg", options.backgroundColor],
+        ["--pele-fg", "#1f2328"],
+        ["--pele-fg-on-light", "#1f2328"],
+        ["--pele-fg-on-dark", "#ffffff"],
+        ["--pele-muted", "#656d76"],
+        ["--pele-line", "#334155"],
+        ["--pele-surface", "#f6f8fa"],
+        ["--pele-surface-alt", "#eaeef2"],
+        ["--pele-border", "#94a3b8"],
+        ["--pele-accent", "#2563eb"],
+        ["--pele-critical", "#dc2626"],
+        ["--pele-radius", "6px"],
+        ["--pele-title-weight", "bold"],
+        ["--pele-heading-weight", "bold"],
+        ["--pele-bold-weight", "bold"],
+        ["--pele-font", options.fontFamily],
+        ["--pele-font-mono", options.monoFontFamily],
+        ["--pele-series-1", "#4c78a8"],
+        ["--pele-series-2", "#f58518"],
+        ["--pele-series-3", "#54a24b"],
+        ["--pele-series-4", "#e45756"],
+        ["--pele-series-5", "#72b7b2"],
+        ["--pele-series-6", "#eeca3b"],
+        ["--pele-series-7", "#b279a2"],
+        ["--pele-series-8", "#9d755d"],
+      ];
+
+  const map = new Map<string, string>(entries);
+  map.set("--_bg", options.backgroundColor);
+  map.set("--_fg", map.get("--pele-fg")!);
+  map.set("--_m", map.get("--pele-muted")!);
+  map.set("--_l", map.get("--pele-line")!);
+  map.set("--_s", map.get("--pele-surface")!);
+  map.set("--_a", map.get("--pele-surface-alt")!);
+  map.set("--_b", map.get("--pele-border")!);
+  map.set("--_c", map.get("--pele-accent")!);
+  map.set("--_r", map.get("--pele-radius")!);
+  map.set("--_tw", map.get("--pele-title-weight")!);
+  map.set("--_hw", map.get("--pele-heading-weight")!);
+  map.set("--_w", map.get("--pele-bold-weight")!);
+  map.set("--_fm", options.monoFontFamily);
+  return map;
+}
+
+function cleanStyleAttribute(rawStyle: string): { style: string; extractedRx?: string } {
+  const decls = splitCssDeclarations(rawStyle);
+  let hasFontFamily = false;
+  for (const d of decls) {
+    const colon = d.indexOf(":");
+    if (colon > 0 && d.slice(0, colon).trim().toLowerCase() === "font-family") {
+      hasFontFamily = true;
+      break;
+    }
+  }
+
+  let extractedRx: string | undefined;
+  const kept: string[] = [];
+
+  for (const decl of decls) {
+    const colon = decl.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const val = decl.slice(colon + 1).trim();
+
+    if (prop.startsWith("--")) continue;
+    if (prop === "max-width" || (prop === "height" && val === "auto")) continue;
+    if (prop === "rx") {
+      const m = val.match(/^([\d.]+)(?:px)?$/i);
+      if (m) extractedRx = m[1];
+      continue;
+    }
+    if (prop === "font") {
+      const fm = val.match(/^([\d.]+px)\s+(.+)$/i);
+      if (fm) {
+        kept.push(`font-size:${fm[1]}`);
+        if (!hasFontFamily) {
+          kept.push(`font-family:${fm[2]}`);
+        }
+        continue;
+      }
+    }
+    kept.push(`${prop}:${val}`);
+  }
+
+  return { style: kept.join(";"), extractedRx };
+}
+
+/**
+ * Resolve Pele CSS custom properties, `color-mix()`, `currentColor`, CSS `font:` shorthands,
+ * `<rect rx>` styles, and outer padding/background into standalone SVG safe for Resvg rasterization.
+ */
+export function prepareSvgForRaster(
+  svg: string,
+  options: {
+    theme: "dark" | "light";
+    backgroundColor: string;
+    fontFamily?: string;
+    monoFontFamily?: string;
+    padding?: number;
+  },
+): { svg: string; width: number; height: number } {
+  const sansFont =
+    options.fontFamily?.trim() || detectDefaultFont(SANS_FONT_CANDIDATES, "DejaVu Sans");
+  const monoFont =
+    options.monoFontFamily?.trim() || detectDefaultFont(MONO_FONT_CANDIDATES, "DejaVu Sans Mono");
+  const padding = options.padding ?? 24;
+
+  const varMap = buildThemeVarMap({
+    theme: options.theme,
+    backgroundColor: options.backgroundColor,
+    fontFamily: sansFont,
+    monoFontFamily: monoFont,
+  });
+
+  // Harvest diagram-specific custom properties emitted on root <svg style="..."> (e.g. --_s0..--_s7)
+  const rootMatch = svg.match(/<svg\b([^>]*)>/i);
+  const rootAttrs = rootMatch?.[1] ?? "";
+  const rootStyleMatch = rootAttrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const rootStyle = rootStyleMatch?.[1] ?? rootStyleMatch?.[2] ?? "";
+  for (const decl of splitCssDeclarations(rootStyle)) {
+    const colon = decl.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = decl.slice(0, colon).trim();
+    const val = decl.slice(colon + 1).trim();
+    if (prop.startsWith("--") && val && !varMap.has(prop)) {
+      varMap.set(prop, val);
+    }
+  }
+
+  // First expand varMap entries among themselves
+  for (const [k, v] of varMap.entries()) {
+    varMap.set(k, resolveCssVars(v, varMap));
+  }
+
+  const fgColor = varMap.get("--pele-fg") ?? (options.theme === "dark" ? "#e6edf3" : "#1f2328");
+
+  let processed = resolveCssVars(svg, varMap);
+  processed = resolveColorMix(processed);
+
+  // Clean tags: resolve currentColor, clean style strings, and promote <rect rx>
+  processed = processed.replace(/<([a-zA-Z0-9:-]+)\b([^>]*)>/g, (_m, tag: string, rawAttrs: string) => {
+    let attrs = rawAttrs.replace(/\bcurrentColor\b/gi, fgColor);
+    const isSelfClosing = attrs.trimEnd().endsWith("/");
+    if (isSelfClosing) {
+      attrs = attrs.slice(0, attrs.lastIndexOf("/"));
+    }
+
+    let extractedRx: string | undefined;
+    attrs = attrs.replace(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i, (_sm, d1: string, d2: string) => {
+      const cleaned = cleanStyleAttribute(d1 ?? d2 ?? "");
+      extractedRx = cleaned.extractedRx;
+      return cleaned.style ? `style="${cleaned.style}"` : "";
+    });
+
+    if (tag.toLowerCase() === "rect" && extractedRx && !/\brx\s*=/i.test(attrs)) {
+      attrs += ` rx="${extractedRx}" ry="${extractedRx}"`;
+    }
+
+    return `<${tag}${attrs}${isSelfClosing ? " /" : ""}>`;
+  });
+
+  // Determine geometry and add padded viewBox + solid background rect
+  let minX = 0;
+  let minY = 0;
+  let vbW = 600;
+  let vbH = 400;
+
+  const updatedRootMatch = processed.match(/<svg\b([^>]*)>/i);
+  const updatedAttrs = updatedRootMatch?.[1] ?? "";
+  const vbMatch = updatedAttrs.match(
+    /\bviewBox\s*=\s*["']\s*([-\d.]+)\s+([-\d.]+)\s+([\d.]+)\s+([\d.]+)\s*["']/i,
+  );
+  if (vbMatch) {
+    minX = Number(vbMatch[1]);
+    minY = Number(vbMatch[2]);
+    vbW = Math.max(1, Number(vbMatch[3]));
+    vbH = Math.max(1, Number(vbMatch[4]));
+  } else {
+    const wMatch = updatedAttrs.match(/\bwidth\s*=\s*["']\s*([\d.]+)(?:px)?\s*["']/i);
+    const hMatch = updatedAttrs.match(/\bheight\s*=\s*["']\s*([\d.]+)(?:px)?\s*["']/i);
+    if (wMatch) vbW = Math.max(1, Number(wMatch[1]));
+    if (hMatch) vbH = Math.max(1, Number(hMatch[1]));
+  }
+
+  const outMinX = minX - padding;
+  const outMinY = minY - padding;
+  const outW = vbW + padding * 2;
+  const outH = vbH + padding * 2;
+  const pxW = Math.ceil(outW);
+  const pxH = Math.ceil(outH);
+
+  processed = processed.replace(/<svg\b([^>]*)>/i, (_m, attrs: string) => {
+    let next = attrs;
+    const vbAttr = `viewBox="${outMinX} ${outMinY} ${outW} ${outH}"`;
+    next = /\bviewBox\s*=/i.test(next)
+      ? next.replace(/\bviewBox\s*=\s*["'][^"']*["']/i, vbAttr)
+      : `${next} ${vbAttr}`;
+
+    next = /\bwidth\s*=/i.test(next)
+      ? next.replace(/\bwidth\s*=\s*["'][^"']*["']/i, `width="${pxW}"`)
+      : `${next} width="${pxW}"`;
+
+    next = /\bheight\s*=/i.test(next)
+      ? next.replace(/\bheight\s*=\s*["'][^"']*["']/i, `height="${pxH}"`)
+      : `${next} height="${pxH}"`;
+
+    const bgRect = `<rect x="${outMinX}" y="${outMinY}" width="${outW}" height="${outH}" fill="${options.backgroundColor}"/>`;
+    return `<svg${next}>${bgRect}`;
+  });
+
+  return { svg: processed, width: pxW, height: pxH };
+}
+
 export interface MermaidBlock {
   startOffset: number;
   endOffset: number;
@@ -74,6 +509,7 @@ export interface MermaidBlock {
 }
 
 export interface MermaidRendererOptions {
+  /** @deprecated Unused now that Mermaid rendering runs natively via Pele + Resvg without Chrome. */
   executablePath?: string;
   theme?: "dark" | "light";
   idleCloseMs?: number;
@@ -84,16 +520,6 @@ export interface MermaidRendererOptions {
 export type MermaidRenderResult =
   | { ok: true; png: Buffer; cached: boolean }
   | { ok: false; error: string };
-
-export function detectChromeExecutable(explicitPath?: string): string | null {
-  const candidates = [explicitPath, process.env.CHROME_PATH, ...DEFAULT_CHROME_PATHS].filter(
-    (p): p is string => Boolean(p && p.trim()),
-  );
-  for (const path of candidates) {
-    if (existsSync(path)) return path;
-  }
-  return null;
-}
 
 /** Extract top-level ```mermaid / ~~~mermaid fenced blocks with exact UTF-16 string offsets. */
 export function extractMermaidBlocks(markdown: string): MermaidBlock[] {
@@ -160,29 +586,17 @@ export function extractMermaidBlocks(markdown: string): MermaidBlock[] {
 
 export class MermaidRenderer {
   private readonly theme: "dark" | "light";
-  private readonly idleCloseMs: number;
-  private readonly timeoutMs: number;
   private readonly maxCacheEntries: number;
-  private readonly explicitExecutablePath?: string;
   private readonly cache = new Map<string, Buffer>();
-  private browser: Browser | null = null;
-  private browserLaunchPromise: Promise<Browser> | null = null;
-  private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private activeCount = 0;
-  private readonly waiters: Array<() => void> = [];
+  private readonly sansFont: string;
+  private readonly monoFont: string;
   private disposed = false;
 
   constructor(options: MermaidRendererOptions = {}) {
-    this.explicitExecutablePath = options.executablePath;
     this.theme = options.theme ?? "dark";
-    this.idleCloseMs = options.idleCloseMs ?? 5 * 60_000;
-    this.timeoutMs = options.timeoutMs ?? 12_000;
     this.maxCacheEntries = options.maxCacheEntries ?? 64;
-  }
-
-  private resolveMermaidScriptPath(): string {
-    const req = createRequire(import.meta.url);
-    return req.resolve("mermaid/dist/mermaid.min.js");
+    this.sansFont = detectDefaultFont(SANS_FONT_CANDIDATES, "DejaVu Sans");
+    this.monoFont = detectDefaultFont(MONO_FONT_CANDIDATES, "DejaVu Sans Mono");
   }
 
   private cacheKey(source: string): string {
@@ -198,71 +612,33 @@ export class MermaidRenderer {
     }
   }
 
-  private async acquireSlot(): Promise<void> {
-    if (this.activeCount < 2) {
-      this.activeCount += 1;
-      return;
-    }
-    await new Promise<void>((resolve) => this.waiters.push(resolve));
-    this.activeCount += 1;
-  }
-
-  private releaseSlot(): void {
-    this.activeCount = Math.max(0, this.activeCount - 1);
-    const next = this.waiters.shift();
-    if (next) next();
-  }
-
-  private resetIdleTimer(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    if (this.idleCloseMs <= 0 || this.disposed) return;
-    this.idleTimer = setTimeout(() => {
-      void this.closeBrowser();
-    }, this.idleCloseMs);
-    this.idleTimer.unref?.();
-  }
-
-  private async getBrowser(executablePath: string): Promise<Browser> {
-    if (this.browser && this.browser.connected) {
-      return this.browser;
-    }
-    if (this.browserLaunchPromise) {
-      return this.browserLaunchPromise;
-    }
-    this.browserLaunchPromise = puppeteer
-      .launch({
-        executablePath,
-        headless: true,
-        args: [
-          "--no-sandbox",
-          "--disable-setuid-sandbox",
-          "--disable-dev-shm-usage",
-          "--disable-gpu",
-        ],
-      })
-      .then((b) => {
-        this.browser = b;
-        b.on("disconnected", () => {
-          if (this.browser === b) this.browser = null;
-        });
-        return b;
-      })
-      .finally(() => {
-        this.browserLaunchPromise = null;
-      });
-    return this.browserLaunchPromise;
-  }
-
-  private async closeBrowser(): Promise<void> {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
-    const b = this.browser;
-    this.browser = null;
-    if (b) {
-      await b.close().catch(() => undefined);
-    }
+  private rasterizeSvg(
+    svg: string,
+    theme: "dark" | "light",
+    backgroundColor: string,
+  ): Buffer {
+    const prepared = prepareSvgForRaster(svg, {
+      theme,
+      backgroundColor,
+      fontFamily: this.sansFont,
+      monoFontFamily: this.monoFont,
+      padding: 24,
+    });
+    const zoom = Math.max(
+      0.5,
+      Math.min(2, 3200 / Math.max(1, prepared.width), 4000 / Math.max(1, prepared.height)),
+    );
+    const resvg = new Resvg(prepared.svg, {
+      fitTo: { mode: "zoom", value: zoom },
+      background: backgroundColor,
+      font: {
+        loadSystemFonts: true,
+        defaultFontFamily: this.sansFont,
+        sansSerifFamily: this.sansFont,
+        monospaceFamily: this.monoFont,
+      },
+    });
+    return Buffer.from(resvg.render().asPng());
   }
 
   async renderToPng(source: string): Promise<MermaidRenderResult> {
@@ -272,7 +648,6 @@ export class MermaidRenderer {
     const key = this.cacheKey(clean);
     const hit = this.cache.get(key);
     if (hit) {
-      // refresh LRU order
       this.putCache(key, hit);
       return { ok: true, png: hit, cached: true };
     }
@@ -281,19 +656,16 @@ export class MermaidRenderer {
       return { ok: false, error: "MermaidRenderer disposed" };
     }
 
-    const executablePath = detectChromeExecutable(this.explicitExecutablePath);
-    if (!executablePath) {
-      return { ok: false, error: "Chrome/Chromium executable not found" };
-    }
-
-    await this.acquireSlot();
     try {
-      const renderTask = this.renderInternal(executablePath, clean);
-      const timeoutTask = new Promise<never>((_, reject) => {
-        const t = setTimeout(() => reject(new Error("Mermaid render timed out")), this.timeoutMs);
-        t.unref?.();
+      const bg = sanitizeCssBackground(undefined, this.theme);
+      const { svg } = renderPele(clean, {
+        links: false,
+        images: false,
+        responsive: false,
+        fontFamily: this.sansFont,
+        fontFamilyMono: this.monoFont,
       });
-      const png = await Promise.race([renderTask, timeoutTask]);
+      const png = this.rasterizeSvg(svg, this.theme, bg);
       if (
         png.length < 8 ||
         png[0] !== PNG_MAGIC[0] ||
@@ -301,7 +673,7 @@ export class MermaidRenderer {
         png[2] !== PNG_MAGIC[2] ||
         png[3] !== PNG_MAGIC[3]
       ) {
-        return { ok: false, error: "Invalid PNG output from Chrome" };
+        return { ok: false, error: "Invalid PNG output from Resvg" };
       }
       this.putCache(key, png);
       return { ok: true, png, cached: false };
@@ -310,76 +682,6 @@ export class MermaidRenderer {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       };
-    } finally {
-      this.releaseSlot();
-      this.resetIdleTimer();
-    }
-  }
-
-  private async renderInternal(executablePath: string, source: string): Promise<Buffer> {
-    const browser = await this.getBrowser(executablePath);
-    const page = await browser.newPage();
-    try {
-      await page.setRequestInterception(true);
-      page.on("request", (req) => {
-        const u = req.url();
-        if (u.startsWith("about:") || u.startsWith("data:")) {
-          void req.continue();
-        } else {
-          void req.abort();
-        }
-      });
-
-      await page.setViewport({ width: 1400, height: 900, deviceScaleFactor: 2 });
-      const bg = this.theme === "dark" ? "#17212b" : "#ffffff";
-      const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;padding:0;background:${bg};font-family:"Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;}
-#wrap{display:inline-block;padding:24px;background:${bg};min-width:240px;}
-#wrap svg{display:block;max-width:none !important;}
-</style></head><body><div id="wrap"><div id="target"></div></div></body></html>`;
-      await page.setContent(html, { waitUntil: "domcontentloaded" });
-      await page.addScriptTag({ path: this.resolveMermaidScriptPath() });
-
-      const mermaidTheme = this.theme === "dark" ? "dark" : "default";
-      const box = await page.evaluate(
-        async (diagramSource: string, themeName: string) => {
-          const w = window as unknown as {
-            mermaid: {
-              initialize: (cfg: Record<string, unknown>) => void;
-              render: (id: string, text: string) => Promise<{ svg: string }>;
-            };
-          };
-          w.mermaid.initialize({
-            startOnLoad: false,
-            theme: themeName,
-            securityLevel: "strict",
-            flowchart: { htmlLabels: true, useMaxWidth: false },
-            sequence: { useMaxWidth: false },
-          });
-          const res = await w.mermaid.render("mermaid-svg", diagramSource);
-          const target = document.getElementById("target")!;
-          target.innerHTML = res.svg;
-          const wrap = document.getElementById("wrap")!;
-          const rect = wrap.getBoundingClientRect();
-          return {
-            width: Math.ceil(rect.width),
-            height: Math.ceil(rect.height),
-          };
-        },
-        source,
-        mermaidTheme,
-      );
-
-      const width = Math.max(320, Math.min(2000, box.width + 8));
-      const height = Math.max(200, Math.min(2600, box.height + 8));
-      await page.setViewport({ width, height, deviceScaleFactor: 2 });
-
-      const wrapEl = await page.$("#wrap");
-      if (!wrapEl) throw new Error("Missing #wrap element");
-      const raw = await wrapEl.screenshot({ type: "png" });
-      return Buffer.from(raw);
-    } finally {
-      await page.close().catch(() => undefined);
     }
   }
 
@@ -410,19 +712,8 @@ html,body{margin:0;padding:0;background:${bg};font-family:"Noto Sans CJK SC","No
       return { ok: false, error: "MermaidRenderer disposed" };
     }
 
-    const executablePath = detectChromeExecutable(this.explicitExecutablePath);
-    if (!executablePath) {
-      return { ok: false, error: "Chrome/Chromium executable not found" };
-    }
-
-    await this.acquireSlot();
     try {
-      const renderTask = this.renderSvgInternal(executablePath, sanitizedSvg, resolvedTheme, bg);
-      const timeoutTask = new Promise<never>((_, reject) => {
-        const t = setTimeout(() => reject(new Error("Mermaid SVG render timed out")), this.timeoutMs);
-        t.unref?.();
-      });
-      const png = await Promise.race([renderTask, timeoutTask]);
+      const png = this.rasterizeSvg(sanitizedSvg, resolvedTheme, bg);
       if (
         png.length < 8 ||
         png[0] !== PNG_MAGIC[0] ||
@@ -430,7 +721,7 @@ html,body{margin:0;padding:0;background:${bg};font-family:"Noto Sans CJK SC","No
         png[2] !== PNG_MAGIC[2] ||
         png[3] !== PNG_MAGIC[3]
       ) {
-        return { ok: false, error: "Invalid PNG output from Chrome" };
+        return { ok: false, error: "Invalid PNG output from Resvg" };
       }
       this.putCache(key, png);
       return { ok: true, png, cached: false };
@@ -439,57 +730,11 @@ html,body{margin:0;padding:0;background:${bg};font-family:"Noto Sans CJK SC","No
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       };
-    } finally {
-      this.releaseSlot();
-      this.resetIdleTimer();
-    }
-  }
-
-  private async renderSvgInternal(
-    executablePath: string,
-    sanitizedSvg: string,
-    theme: "dark" | "light",
-    bg: string,
-  ): Promise<Buffer> {
-    const browser = await this.getBrowser(executablePath);
-    const page = await browser.newPage();
-    try {
-      await page.setJavaScriptEnabled(false);
-      await page.setRequestInterception(true);
-      page.on("request", (req) => {
-        const u = req.url();
-        if (u.startsWith("about:") || u.startsWith("data:")) {
-          void req.continue();
-        } else {
-          void req.abort();
-        }
-      });
-
-      await page.setViewport({ width: 1400, height: 900, deviceScaleFactor: 2 });
-      const fg = theme === "light" ? "#0f172a" : "#f1f5f9";
-      const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;padding:0;background:${bg};color:${fg};font-family:"Geist Variable","Noto Sans CJK SC","Noto Sans SC","PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif;}
-#wrap{display:inline-block;padding:24px;background:${bg};min-width:120px;}
-#wrap svg{display:block;max-width:none !important;}
-</style></head><body><div id="wrap">${sanitizedSvg}</div></body></html>`;
-      await page.setContent(html, { waitUntil: "domcontentloaded" });
-
-      const wrapEl = await page.$("#wrap");
-      if (!wrapEl) throw new Error("Missing #wrap element");
-      const box = await wrapEl.boundingBox();
-      const width = Math.max(320, Math.min(2400, Math.ceil((box?.width ?? 600) + 16)));
-      const height = Math.max(200, Math.min(3200, Math.ceil((box?.height ?? 400) + 16)));
-      await page.setViewport({ width, height, deviceScaleFactor: 2 });
-
-      const raw = await wrapEl.screenshot({ type: "png" });
-      return Buffer.from(raw);
-    } finally {
-      await page.close().catch(() => undefined);
     }
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    await this.closeBrowser();
+    this.cache.clear();
   }
 }

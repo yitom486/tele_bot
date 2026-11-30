@@ -16,7 +16,10 @@ import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema } from "../src/config/schema";
 import { resolveDefaultBrowsePath } from "../src/domain/rules";
 import { promoteWebappRelease } from "../src/scripts/build-webapp";
-import { createStreamdownMermaidConfig } from "../webapp/src/lib/mermaid-config";
+import {
+  createPeleMermaidPlugin,
+  createStreamdownMermaidConfig,
+} from "../webapp/src/lib/mermaid-config";
 import {
   buildWorkspaceBreadcrumbs,
   isInsideAnyRoot,
@@ -42,6 +45,30 @@ describe("Zero-downtime hot update & Mermaid strict security", () => {
     );
     expect(rendererSrc).not.toMatch(/securityLevel\s*:\s*["']loose["']/);
     expect(backendSrc).not.toMatch(/securityLevel\s*:\s*["']loose["']/);
+  });
+
+  test("createPeleMermaidPlugin renders SVG via pele/lazy with links and images disabled", async () => {
+    const { renderAsync } = await import("pele/lazy");
+    const calls: Array<Record<string, unknown>> = [];
+    const plugin = createPeleMermaidPlugin(async (src, opts) => {
+      calls.push({ src, opts });
+      return renderAsync(src, opts);
+    });
+
+    expect(plugin.name).toBe("mermaid");
+    expect(plugin.type).toBe("diagram");
+    expect(plugin.language).toBe("mermaid");
+
+    const instance = plugin.getMermaid({ fontFamily: "Noto Sans CJK SC" });
+    const res = await instance.render("test-id", 'flowchart LR\n  A["开始"] --> B["结束"]');
+    expect(res.svg).toContain("<svg");
+    expect(res.svg).toContain("开始");
+    expect(calls[0]?.opts).toMatchObject({
+      links: false,
+      images: false,
+      responsive: true,
+      fontFamily: "Noto Sans CJK SC",
+    });
   });
 
   test("atomic webapp release retains old hashed assets, migrates legacy dist, prunes stale releases, and returns 404 for missing assets", async () => {

@@ -111,7 +111,7 @@ describe("Mermaid signed HTTPS export & Telegram document delivery", () => {
       expect(svgDl.status).toBe(200);
       expect(svgDl.headers.get("content-type")).toContain("image/svg+xml");
 
-      // 3. Export PNG via headless Chrome + deliver to Telegram topic
+      // 3. Export PNG via Pele + Resvg + deliver to Telegram topic
       const pngRes = await fetch(`${base}/api/export/mermaid`, {
         method: "POST",
         headers: ownerHeaders,

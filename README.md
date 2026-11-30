@@ -24,7 +24,7 @@
 - **Telegram 富文本流式渲染 + Mermaid 原位成图 + 心跳保活**
   - 使用 `sendRichMessageDraft` 实时推流（支持 `can_stop: true` 原生停止按钮与 `stopped_message_generation` 立即取消）。
   - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@^0.2.1` 原生按事件重置静默超时，长任务不误杀。
-  - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**本机无头 Chrome 自动将 ` ```mermaid ` 架构图渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
+  - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**原生零 Chrome 依赖的 `pele` + `@resvg/resvg-js` 引擎将 ` ```mermaid ` 架构图极速渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
   - 前端按需分包加载（首屏直出聊天线程，控制台 / 工作区 / PTY 终端 / Streamdown Mermaid-Code-KaTeX 插件全部懒加载），支持**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
@@ -41,7 +41,7 @@ flowchart LR
     WEB["Mini App + Webhook · Hono HTTP/WS"] --> CORE
     CORE --> SQL["SQLite WAL · sessions / turns / prefs"]
     CORE --> ACP["隔离 ACP 子进程 · @yitom/acp-client"]
-    CORE --> RENDER["Telegram 输出 · Draft / Rich / Chrome Mermaid / Widget"]
+    CORE --> RENDER["Telegram 输出 · Draft / Rich / Pele Mermaid PNG / Widget"]
     CORE --> FS["只读工作区与 Git Diff 沙箱"]
 ```
 
@@ -59,6 +59,15 @@ flowchart LR
   - `bunx` + `~/.claude.json` 或 `ANTHROPIC_API_KEY`（用于 `@agentclientprotocol/claude-agent-acp`）
   - `agent`（Cursor CLI，支持 `agent acp`，复用本机 Cursor 登录态或 `CURSOR_API_KEY`）
 - 一个 Telegram Bot Token（通过 `@BotFather` 获取）及你自己的 Telegram 数字 User ID
+
+### 🌟 推荐可选扩展：出版级图表 Agent Skill（[`cathrynlavery/diagram-design`](https://github.com/cathrynlavery/diagram-design)）
+
+- **日常聊天默认内联图**：继续使用内置的 **Mermaid**（由轻量极速的 `obsidianmd/pele` 渲染），几行文本即可在 Telegram 对话与 Mini App 中实时内联出图，Token 开销极低；
+- **正式架构图 / 汇报海报 / 精细排版**：推荐为各 ACP Agent 全局安装 `diagram-design` Skill，需要时直接提示 Agent 使用即可生成独立的出版级自包含 HTML + SVG 图表：
+
+```bash
+npx skills add cathrynlavery/diagram-design -g -a antigravity claude-code codex cursor opencode -y
+```
 
 ---
 
@@ -131,7 +140,7 @@ bun run dev
 
 配置模板见 [config.example.yaml](./config.example.yaml)，支持 `${ENV_VAR}` 与 `${ENV_VAR:-default}` 插值，完整校验规则见 [src/config/schema.ts](./src/config/schema.ts)：
 
-1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `250`，仅控制 Telegram HTTP Draft 频率；Mini App WebSocket 为 0ms 增量直推）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
+1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `250`，仅控制 Telegram HTTP Draft 频率；Mini App WebSocket 为 0ms 增量直推）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`，使用零 Chrome 的 `pele` + `@resvg/resvg-js`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`（已废弃兼容项，不再需要 Chrome）、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
 2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录。未配置时 Mini App 浏览回退到 `$HOME`；若配置了根但全部无效则浏览/绑定均拒绝，不会静默回退到整个家目录。自定义路径绑定会 `realpath`，阻止白名单根下的外逃 symlink）。
 3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`、`claude`、`cursor-cli`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
 4. **`session`**：`defaultApprovalMode`（有意默认为 `auto_all`：工具调用含写文件、执行命令会自动放行，面向个人本机网关并依赖 `telegram.allowedUserIds` 白名单；同一会话随时可用 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
@@ -267,7 +276,7 @@ tele_bot/
 │   ├── config/                  # Zod 配置契约与 YAML/Env 加载器
 │   ├── storage/                 # bun:sqlite WAL 数据库迁移与仓库实现（sessions / turns / user_prefs / event_log）
 │   ├── acp/                     # 运行时目录、跨 Agent 兼容层、事件归一化、隔离会话管理器
-│   ├── telegram/                # Bot API 10.5、Chrome Mermaid、心跳推流、Widget、handlers/*
+│   ├── telegram/                # Bot API 10.5、Pele/Resvg Mermaid PNG、心跳推流、Widget、handlers/*
 │   ├── webapp/                  # Telegram initData HMAC 鉴权与只读工作区沙箱探测
 │   ├── notifications/           # 可选独立 Webhook 告警封装
 │   └── scripts/smoke-runtimes.ts# 只读运行时与 Widget 体积检查脚本

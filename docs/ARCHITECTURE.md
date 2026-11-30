@@ -21,7 +21,7 @@
 
 ## 2. 六边形架构总览（Ports & Adapters）
 
-项目采用**六边形架构（Hexagonal Architecture）**：业务编排与领域规则处于中心，完全不依赖 `grammy`、`hono`、`bun:sqlite`、`@yitom/acp-client` 或 `puppeteer-core`；所有外部协议、存储和 CLI 运行时通过**入站驱动适配器（Driving Adapters）**与**出站端口/适配器（Outbound Ports & Driven Adapters）**接入，最终由组合根 `src/bootstrap/container.ts` 完成依赖装配。
+项目采用**六边形架构（Hexagonal Architecture）**：业务编排与领域规则处于中心，完全不依赖 `grammy`、`hono`、`bun:sqlite`、`@yitom/acp-client`、`pele` 或 `@resvg/resvg-js`；所有外部协议、存储和 CLI 运行时通过**入站驱动适配器（Driving Adapters）**与**出站端口/适配器（Outbound Ports & Driven Adapters）**接入，最终由组合根 `src/bootstrap/container.ts` 完成依赖装配。
 
 ```mermaid
 flowchart LR
@@ -60,7 +60,7 @@ flowchart LR
         A_SQL["SqliteRepositoryAdapter · src/storage/db.ts + repository.ts"]
         A_ACP["AcpRuntimeAdapter · src/acp/session-manager.ts + compatibility.ts"]
         A_TG["TelegramChannelAdapter · rich-renderer / widget-panel / sendDocument"]
-        A_MER["ChromeMermaidAdapter · src/telegram/mermaid-renderer.ts"]
+        A_MER["PeleMermaidAdapter · src/telegram/mermaid-renderer.ts"]
         A_TERM["BunTerminalAdapter · Bun.Terminal POSIX PTY"]
         A_FS["LocalWorkspaceFsAdapter · src/config/loader.ts + src/webapp/workspace-fs.ts"]
     end
@@ -126,10 +126,10 @@ flowchart LR
 
 | 目录层级 | 允许依赖 | 明确禁止导入（由测试强制校验） |
 | :--- | :--- | :--- |
-| `src/domain/*` | `src/shared/contracts.ts` | `grammy`、`hono`、`bun:sqlite`、`@yitom/acp-client`、`puppeteer-core`、`ports`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
-| `src/ports/*` | `src/domain/*`、`src/shared/contracts.ts`、`src/config/*`（类型） | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
-| `src/application/*` | `src/domain/*`、`src/ports/*`、`src/shared/*`、`src/config/*` | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
-| `src/server/*` | `src/ports/inbound.ts`、`src/ports/outbound.ts`、`src/domain/models.ts`、`src/shared/contracts.ts`、`src/webapp/auth.ts`、`hono`、`zod` | `grammy`、`bun:sqlite`、`puppeteer-core`、`telegram`、`storage`、`acp`、`notifications`、`adapters`、`bootstrap` |
+| `src/domain/*` | `src/shared/contracts.ts` | `grammy`、`hono`、`bun:sqlite`、`@yitom/acp-client`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`ports`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
+| `src/ports/*` | `src/domain/*`、`src/shared/contracts.ts`、`src/config/*`（类型） | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
+| `src/application/*` | `src/domain/*`、`src/ports/*`、`src/shared/*`、`src/config/*` | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
+| `src/server/*` | `src/ports/inbound.ts`、`src/ports/outbound.ts`、`src/domain/models.ts`、`src/shared/contracts.ts`、`src/webapp/auth.ts`、`hono`、`zod` | `grammy`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`telegram`、`storage`、`acp`、`notifications`、`adapters`、`bootstrap` |
 | `src/adapters/*` | 对应 outbound port + 下游基础设施（`storage` / `acp` / `telegram` / `webapp`） | `hono`、`src/server`、`src/bootstrap` |
 | `src/bootstrap/*` | 所有层（唯一允许交叉装配的组合根） | 禁止在 `bootstrap` 之外再次构建全局单例 |
 
@@ -171,7 +171,7 @@ sequenceDiagram
     ACP-->>TurnSvc: Prompt 回合结束 (done / stopped / error)
     TurnSvc->>TGStream: finish(outcome)
     opt 正文含 ```mermaid 代码块且开启 renderMermaidDiagrams
-        TGStream->>TGStream: Chrome 无头浏览器渲染 2x PNG (SHA-256 LRU 缓存)
+        TGStream->>TGStream: Pele + Resvg 渲染 2x PNG (SHA-256 LRU 缓存)
     end
     TGStream->>User: sendRichMessageSafe (<= 32,768 chars 分片 / 超长附 .md / HTML 降级)
     TGStream->>DB: onTurnFinished -> saveTurnRecord(turns 表)
@@ -214,7 +214,7 @@ flowchart TD
 - **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
 - **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话仍可通过 `/approval`、Widget 或 Mini App 改为 `auto_readonly` / `ask`。
 - **入站适配器的务实折中**：Telegram handlers / `PanelManager` 会直接调用 `SessionManager`（打开会话、改配置、鉴权、取运行时视图），而不全部经由入站端口；HTTP 路径则走用例端口。`AcpRuntimeAdapter` 本身仍将 `SessionManager` 适配为 `AgentRuntimePort`。
-- **优雅关闭保障**：进程收到 `SIGINT` / `SIGTERM` 时，`container.dispose()` 会依次停止 HTTP/WS 服务、释放无头 Chrome 渲染池、调用 `sessionManager.disposeAll()` 终止所有子进程并关闭 SQLite 连接。
+- **优雅关闭保障**：进程收到 `SIGINT` / `SIGTERM` 时，`container.dispose()` 会依次停止 HTTP/WS 服务、清理 Mermaid 缓存资源、调用 `sessionManager.disposeAll()` 终止所有子进程并关闭 SQLite 连接。
 
 ---
 
@@ -223,7 +223,7 @@ flowchart TD
 `webapp/` 采用完全社区优先（Community-First）的技术栈：严禁基于 `@radix-ui/*` 手写基础组件，全部底座组件均由官方 `shadcn` CLI 生成为 **Base UI（`base-nova`）** 变体，结合 `@assistant-ui/react`、`Streamdown` 与 `xterm.js` 并按路由/内容实现**按需懒加载与分包**：
 
 - **非首屏 Tab 懒加载**：`ControlsPanel`、`WorkspaceExplorer` 与 `WorkspaceTerminal`（含 `@xterm/xterm`）仅在切换对应页签时按需加载；
-- **Streamdown 插件按需加载**：`@streamdown/{mermaid,code,math,cjk}` 与 `katex.min.css` 仅当正文命中对应语法时动态加载；
+- **Streamdown 插件按需加载**：`@streamdown/{code,math,cjk}`、`pele/lazy`（Mermaid）与 `katex.min.css` 仅当正文命中对应语法时动态加载；
 - **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()` / 回落直发当前对话。
 
 ```mermaid
@@ -236,7 +236,7 @@ flowchart LR
 
     STORE --> VIEWS["工作台懒加载视图 · 阅读器 / 控制台 / 工作区(文件+Git+xterm终端) / 会话"]
     VIEWS --> AUI["@assistant-ui/react · useExternalStoreRuntime + Base UI @assistant-ui/thread"]
-    AUI --> SD["Streamdown 按需加载 · @streamdown/code + math + cjk + mermaid"]
+    AUI --> SD["Streamdown 按需加载 · @streamdown/code + math + cjk + pele/lazy"]
     SD --> MERMAID["Mermaid 交互与导出 · 缩放 / 全屏 / PNG+SVG+MMD 签名下载与直发对话"]
     VIEWS --> SHADCN["shadcn CLI Base UI · @base-ui/react (零 @radix-ui/*)"]
     SDK["Telegram WebApp SDK · viewportStableHeight + downloadFile"] --> VIEWS

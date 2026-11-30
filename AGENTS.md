@@ -17,9 +17,9 @@ This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, st
   - `@agentclientprotocol/sdk`
   - `grammy` (`^1.48.0`, shipping Bot API 10.5 types in `@grammyjs/types`)
   - `hono` (`^4.13.x`, Mini App REST, Webhook & static SPA server)
-  - `puppeteer-core` + `mermaid`, `zod`, `yaml`
+  - `pele` + `@resvg/resvg-js` (zero-Chrome synchronous Mermaid → SVG + Rust PNG rasterizer), `zod`, `yaml`
 - **Mini App Frontend (`webapp/`)**:
-  - React 19 + Vite + Tailwind v4 + **official `shadcn` CLI Base UI (`@base-ui/react`, `"style": "base-nova"`)** + **`@assistant-ui/react`** + **`streamdown`** (`@streamdown/{mermaid,code,math,cjk}`) + Zustand + TanStack Query.
+  - React 19 + Vite + Tailwind v4 + **official `shadcn` CLI Base UI (`@base-ui/react`, `"style": "base-nova"`)** + **`@assistant-ui/react`** + **`streamdown`** (`@streamdown/{code,math,cjk}` + `pele/lazy` DiagramPlugin) + Zustand + TanStack Query.
 
 Run after any code changes:
 
@@ -49,10 +49,10 @@ bun run start           # bun src/index.ts
 | Layer | Allowed Imports | Forbidden Imports (Test-Enforced) |
 | :--- | :--- | :--- |
 | `src/shared/*` | Pure TypeScript only | Zero Node/Bun/framework/domain/adapter imports |
-| `src/domain/*` | `src/shared/*` | `grammy`, `hono`, `bun:sqlite`, `@yitom/acp-client`, `puppeteer-core`, `ports`, `application`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
-| `src/ports/*` | `src/domain/*`, `src/shared/*`, `src/config/*` (types) | `grammy`, `hono`, `bun:sqlite`, `puppeteer-core`, `application`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
-| `src/application/*` | `src/domain/*`, `src/ports/*`, `src/shared/*`, `src/config/*` | `grammy`, `hono`, `bun:sqlite`, `puppeteer-core`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
-| `src/server/*` | `src/ports/*`, `src/domain/models.ts`, `src/shared/*`, `src/webapp/auth.ts`, `hono`, `zod` | `grammy`, `bun:sqlite`, `puppeteer-core`, `telegram`, `storage`, `acp`, `notifications`, `adapters`, `bootstrap` |
+| `src/domain/*` | `src/shared/*` | `grammy`, `hono`, `bun:sqlite`, `@yitom/acp-client`, `puppeteer-core`, `pele`, `@resvg/resvg-js`, `ports`, `application`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
+| `src/ports/*` | `src/domain/*`, `src/shared/*`, `src/config/*` (types) | `grammy`, `hono`, `bun:sqlite`, `puppeteer-core`, `pele`, `@resvg/resvg-js`, `application`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
+| `src/application/*` | `src/domain/*`, `src/ports/*`, `src/shared/*`, `src/config/*` | `grammy`, `hono`, `bun:sqlite`, `puppeteer-core`, `pele`, `@resvg/resvg-js`, `adapters`, `telegram`, `server`, `storage`, `acp`, `bootstrap` |
+| `src/server/*` | `src/ports/*`, `src/domain/models.ts`, `src/shared/*`, `src/webapp/auth.ts`, `hono`, `zod` | `grammy`, `bun:sqlite`, `puppeteer-core`, `pele`, `@resvg/resvg-js`, `telegram`, `storage`, `acp`, `notifications`, `adapters`, `bootstrap` |
 | `src/adapters/*` | `src/ports/outbound.ts`, `src/domain/*`, `src/shared/*`, concrete infra (`storage` / `acp` / `telegram` / `webapp`) | `hono`, `src/server`, `src/bootstrap` |
 | `src/bootstrap/*` | Composition root (`createAppContainer`) — wires all layers together | Do not duplicate wiring singletons outside `container.ts` |
 
@@ -63,11 +63,11 @@ bun run start           # bun src/index.ts
 - `src/domain/models.ts`, `src/domain/rules.ts`: Pure framework-free domain entities, events, errors, and business rules.
 - `src/ports/inbound.ts`, `src/ports/outbound.ts`: Hexagonal inbound use-case interfaces (`SessionUseCases`, `TurnUseCases`, `WorkspaceUseCases`, `PermissionUseCases`, `MediaExportUseCases`, `TerminalUseCases`, `NotificationUseCases`) and outbound port interfaces (`SessionRepositoryPort`, `AgentRuntimePort`, `ChannelPresenterPort`, `TurnStreamHandlePort`, `PermissionBridgePort`, `MermaidRenderPort`, `TerminalPort`, `WorkspaceFsPort`, `EventBusPort`).
 - `src/application/*.ts`: Use-case services (`AppEventBus`, `SessionService`, `TurnService`, `WorkspaceService`, `PermissionService`, `MediaExportService`, `TerminalService`, `NotificationService`) depending strictly on domain & port interfaces.
-- `src/adapters/*.ts`: Driven adapters (`sqlite-repository.adapter.ts`, `acp-runtime.adapter.ts`, `chrome-mermaid.adapter.ts`, `bun-terminal.adapter.ts`, `local-workspace.adapter.ts`, `telegram-channel.adapter.ts`).
+- `src/adapters/*.ts`: Driven adapters (`sqlite-repository.adapter.ts`, `acp-runtime.adapter.ts`, `pele-mermaid.adapter.ts`, `bun-terminal.adapter.ts`, `local-workspace.adapter.ts`, `telegram-channel.adapter.ts`).
 - `src/bootstrap/container.ts`, `src/index.ts`: Hexagonal composition root (`createAppContainer`) and slim entrypoint supporting clean dependency injection for black-box integration testing.
 - `src/config/schema.ts`, `src/config/loader.ts`: Zod config schema (defaulting to 5 primary runtimes: `antigravity-cli`, `opencode`, `codex-acp`, `claude`, `cursor-cli`), `${VAR}` / `${VAR:-default}` env interpolation, path normalization, `validateWorkspacePath`, and `formatRedactedConfigSummary`.
 - `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions` including `title`/`config_snapshot_json`/`capabilities_json`, `turns` with `attachments_json`/`output_images_json`/`segments_json`, `user_prefs` with `pinned_workspaces_json`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`). Recent workspaces are derived from session history, not a dedicated table.
-- `src/telegram/mermaid-renderer.ts`: Headless Chrome + offline `mermaid` renderer turning ` ```mermaid ` blocks into 2x PNGs cached by SHA-256 LRU and embedded via `InputRichMessage.media`.
+- `src/telegram/mermaid-renderer.ts`: Native zero-Chrome `pele` (Mermaid → SVG) + `@resvg/resvg-js` (SVG → 2x PNG) renderer with CSS variable/theme expansion, SHA-256 LRU cache, and `InputRichMessage.media` embedding.
 - `src/webapp/auth.ts`, `src/webapp/workspace-fs.ts`: Telegram `initData` HMAC-SHA256 + `allowedUserIds` auth guard (blocking `devBypass` behind Cloudflare Tunnel / proxy headers), symlink-safe read-only workspace/Git diff explorer, and isolated `.tele_bot_uploads/` attachment storage.
 - `src/server/app.ts`, `src/server/middleware/auth.ts`, `src/server/routes/*.ts`: Hono HTTP server + `Bun.serve` WebSocket (`/ws` & `/ws/terminal`) bridge (`AppHttpServer`) driving inbound ports with per-user `ownerUserId` scoping, serving `/health`, `/webhook/notify`, `/dl/:token/:fileName`, `/api/{bootstrap,sessions,turns,workspace,attachments,permissions,export}`, and static `webapp/dist/`.
 - `tests/architecture-boundaries.test.ts`, `tests/integration/*.ts`: Automated hexagonal layer import checks and mock-adapter black-box integration tests (`FakeAcpController` + mock grammY `Bot`).

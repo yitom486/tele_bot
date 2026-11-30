@@ -6,7 +6,11 @@ import { Streamdown, type MermaidErrorComponentProps, type PluginConfig } from "
 import type { MermaidExportFormat } from "@shared/contracts";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
-import { createStreamdownMermaidConfig } from "@/lib/mermaid-config";
+import {
+  createPeleMermaidPlugin,
+  createStreamdownMermaidConfig,
+  formatPeleCssVars,
+} from "@/lib/mermaid-config";
 import { haptic, triggerPlatformDownload } from "@/lib/telegram";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
@@ -33,10 +37,8 @@ async function loadStreamdownPlugin(key: PluginKey): Promise<void> {
         ]);
         cachedPlugins.math = mod.createMathPlugin({ singleDollarTextMath: true });
       } else if (key === "mermaid") {
-        const mod = await import("@streamdown/mermaid");
-        cachedPlugins.mermaid = mod.createMermaidPlugin({
-          config: createStreamdownMermaidConfig(),
-        });
+        const mod = await import("pele/lazy");
+        cachedPlugins.mermaid = createPeleMermaidPlugin(mod.renderAsync);
       }
     })();
   }
@@ -54,15 +56,6 @@ const streamdownControls = {
   },
 };
 
-function cleanupOrphanedMermaidDom(): void {
-  if (typeof document === "undefined") return;
-  const orphans = document.querySelectorAll('body > div[id^="dmermaid"], body > svg[id^="mermaid"]');
-  for (const el of orphans) {
-    el.remove();
-  }
-}
-
-/** Extract Mermaid fenced block sources in exact document order. */
 function extractMermaidSources(md: string): string[] {
   const sources: string[] = [];
   const regex = /^[ \t]*(`{3,}|~{3,})mermaid\b[^\n]*\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm;
@@ -90,10 +83,6 @@ function normalizeLatexOutsideFences(md: string): string {
 
 function makeMermaidErrorComponent(isStreaming: boolean): FC<MermaidErrorComponentProps> {
   return function StreamdownMermaidFallback({ error, chart, retry }: MermaidErrorComponentProps) {
-    useEffect(() => {
-      cleanupOrphanedMermaidDom();
-    }, [chart, error]);
-
     if (isStreaming) {
       return (
         <div className="my-2 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -127,7 +116,7 @@ interface MermaidMountTarget {
   index: number;
 }
 
-function serializeRenderedSvg(blockEl: HTMLElement): string | undefined {
+function serializeRenderedSvg(blockEl: HTMLElement, isDark: boolean): string | undefined {
   const svg = blockEl.querySelector("svg");
   if (!svg) return undefined;
   const clone = svg.cloneNode(true) as SVGSVGElement;
@@ -144,6 +133,12 @@ function serializeRenderedSvg(blockEl: HTMLElement): string | undefined {
     if (pxH > 0) clone.setAttribute("height", String(pxH));
   }
   clone.style.maxWidth = "";
+  const existingStyle = clone.getAttribute("style")?.trim() ?? "";
+  const themeVars = formatPeleCssVars(isDark ? "dark" : "light");
+  clone.setAttribute(
+    "style",
+    existingStyle ? `${themeVars};${existingStyle}` : themeVars,
+  );
   try {
     return new XMLSerializer().serializeToString(clone);
   } catch {
@@ -202,7 +197,7 @@ const MermaidExportControl: FC<{
 
       try {
         const svg =
-          format === "svg" || format === "png" ? serializeRenderedSvg(blockEl) : undefined;
+          format === "svg" || format === "png" ? serializeRenderedSvg(blockEl, isDark) : undefined;
         const theme = format === "png" ? (isDark ? "dark" : "light") : undefined;
         const backgroundColor =
           format === "png" ? resolveMermaidExportBg(blockEl, isDark) : undefined;
@@ -348,7 +343,6 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     return () => {
       obs.disconnect();
-      cleanupOrphanedMermaidDom();
     };
   }, []);
 

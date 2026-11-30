@@ -19,10 +19,10 @@ telegram:
   # Notify with sound when a turn takes >= N seconds
   longTaskNotifyAfterSec: 45
   quietShortReplies: false
-  # Render ```mermaid code blocks into HD PNGs embedded inline via Bot API 10.1+ Rich Media
+  # Render ```mermaid code blocks into HD PNGs embedded inline via Bot API 10.1+ Rich Media (native Pele + Resvg; no Chrome needed)
   renderMermaidDiagrams: true
   mermaidTheme: "dark"
-  # Optional explicit Chrome/Chromium path (auto-detected if omitted)
+  # Deprecated: Headless Chrome is no longer needed (kept only for backward-compatible config loading)
   # chromeExecutablePath: "/usr/bin/google-chrome"
   # Optional persistent bottom quick bar keyboard for mobile
   replyKeyboardQuickBar: false
