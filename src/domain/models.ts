@@ -304,6 +304,7 @@ export type ChannelAlertKind =
   | "error"
   | "quota_warning"
   | "auth_required"
+  | "session_restore_fallback"
   | "external";
 
 export interface ChannelAlert {
@@ -340,6 +341,9 @@ export interface SessionRuntimeSnapshot {
     protocolVersion?: number;
     supportsResume: boolean;
     supportsLoad: boolean;
+    supportsClose?: boolean;
+    supportsDelete?: boolean;
+    supportsListSessions?: boolean;
     supportsImages: boolean;
     supportsAudio?: boolean;
     supportsEmbeddedContext?: boolean;

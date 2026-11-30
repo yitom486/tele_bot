@@ -13,7 +13,7 @@ This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, st
 
 - **Runtime / Package Manager**: Bun (`package.json` uses `"type": "module"` and `"bun:sqlite"`).
 - **Backend Core Dependencies**:
-  - `@yitom/acp-client` (`^0.2.1` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
+  - `@yitom/acp-client` (`^0.2.2` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
   - `@agentclientprotocol/sdk`
   - `grammy` (`^1.48.0`, shipping Bot API 10.5 types in `@grammyjs/types`)
   - `hono` (`^4.13.x`, Mini App REST, Webhook & static SPA server)
@@ -76,7 +76,7 @@ bun run start           # bun src/index.ts
 - `tests/architecture-boundaries.test.ts`, `tests/integration/*.ts`: Automated hexagonal layer import checks and mock-adapter black-box integration tests (`FakeAcpController` + mock grammY `Bot`).
 - `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + Zustand + TanStack Query Mini App workbench frontend.
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
-- `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities`), config option normalization (`model`, `thinking`/`effort`, `mode`, booleans), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), and legacy pre-0.2 compatibility helpers (supported baseline is `@yitom/acp-client@^0.2.1`).
+- `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities` including `hasSessionCapability` for `resume`/`close`/`delete`/`list`), config option normalization (`model`, `thinking`/`effort`, `mode`, booleans), structured `AppError.nextAction` guidance (`formatAcpErrorWithGuidance`), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), and legacy compatibility helpers (supported baseline is `@yitom/acp-client@^0.2.2`).
 - `src/acp/event-normalizer.ts`: Maps raw ACP `session/update` payloads into the `NormalizedAgentEvent` discriminated union.
 - `src/acp/session-manager.ts`: Manages per-session isolated `AcpClient` connections, `openOrRestoreSession` (`resume → load → new`), approval mode routing (`auto_all` / `auto_readonly` / `ask`), health check & idle reaping loop, and `disposeAll()`.
 - `src/telegram/bot-api-10.ts`: Safe wrappers around Bot API 10.1–10.5 (`setMySettings`, `createForumTopic`, `editForumTopic`, `sendRichMessage`, `sendRichMessageDraft`, `sendWidget`, `editMessageWidgetData`, `answerWidgetQuery`) with HTML/plain fallbacks.
@@ -106,8 +106,8 @@ bun run start           # bun src/index.ts
 
 ## 4. Architectural Invariants & Pitfalls (Do Not Break)
 
-1. **`@yitom/acp-client` (supported baseline `^0.2.1`)**:
-   - Depend on the published npm package. `0.2.1` freezes the default runtime registry as `ReadonlyRuntimeRegistryPort` and is API-compatible with the current `new AcpClient(...)` / `getRuntimePlugin()` usage. Do not mutate `DEFAULT_RUNTIME_REGISTRY`; clone or use `createBuiltinRuntimeRegistry()` if a custom plugin must be registered.
+1. **`@yitom/acp-client` (supported baseline `^0.2.2`)**:
+   - Depend on the published npm package. `0.2.1+` freezes the default runtime registry as `ReadonlyRuntimeRegistryPort` (do not mutate `DEFAULT_RUNTIME_REGISTRY`; clone or use `createBuiltinRuntimeRegistry()` if a custom plugin must be registered), and `0.2.2` adds `openReport` restore observability, `hasSessionCapability`/`handle.close()`, `hostCapabilities`, and structured `AppError.nextAction`.
    - Keep `createAntigravityCliRuntimeInfo()`, `authenticateCompat()`, `probeQuotaCompat()`, and `SessionManager`'s explicit `pendingPermissions` abort tracking in `src/acp/runtime-catalog.ts`, `src/acp/compatibility.ts`, and `src/acp/session-manager.ts`.
 2. **Strict Session & Process Isolation**:
    - Every active `(channel, external_chat_id, external_thread_id)` record owns its own `ManagedSession` and dedicated `AcpClient` instance (`workspaceRoot`, env, proxy, resources, `acpSessionId`).

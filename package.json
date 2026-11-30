@@ -21,7 +21,7 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.9.1",
     "@resvg/resvg-js": "^2.6.2",
-    "@yitom/acp-client": "^0.2.1",
+    "@yitom/acp-client": "^0.2.2",
     "grammy": "^1.48.0",
     "hono": "^4.13.23",
     "pele": "^1.13.0",

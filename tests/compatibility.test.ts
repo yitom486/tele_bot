@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   extractSessionMeta,
+  formatAcpErrorWithGuidance,
   isReadOnlyToolCall,
   pickAutoApproveOptionId,
   probeRuntimeCapabilities,
@@ -87,5 +88,45 @@ describe("ACP compatibility & normalizer", () => {
       },
     });
     expect(ev).toEqual({ type: "thought_delta", sessionId: "s1", text: "analyzing..." });
+  });
+
+  test("probes 0.2.2 sessionCapabilities (resume/close/delete/list) and formats AppError guidance", () => {
+    const caps = probeRuntimeCapabilities({
+      runtimeId: "codex-acp",
+      initResponse: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          sessionCapabilities: {
+            resume: {},
+            close: {},
+            delete: false,
+            list: true,
+          },
+        },
+      } as any,
+      configOptions: [],
+      availableCommands: [],
+      quotaSupportedHint: false,
+    });
+
+    expect(caps.supportsResume).toBe(true);
+    expect(caps.supportsClose).toBe(true);
+    expect(caps.supportsDelete).toBe(false);
+    expect(caps.supportsListSessions).toBe(true);
+
+    const guided = formatAcpErrorWithGuidance({
+      code: "ACP_SESSION_RESTORE_FAILED",
+      message: "Session expired",
+      stage: "open_session",
+      nextAction: "open_new_session",
+    });
+    expect(guided).toContain("Session expired");
+    expect(guided).toContain("/new");
+
+    const plain = formatAcpErrorWithGuidance({
+      code: "UNKNOWN",
+      message: "Plain failure",
+    });
+    expect(plain).toBe("Plain failure");
   });
 });

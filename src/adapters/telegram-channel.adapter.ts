@@ -162,9 +162,11 @@ export class TelegramChannelAdapter implements ChannelPresenterPort {
           ? "⚠️"
           : alert.kind === "auth_required"
             ? "🔐"
-            : alert.kind === "external"
-              ? "📣"
-              : "🔴";
+            : alert.kind === "session_restore_fallback"
+              ? "🔄"
+              : alert.kind === "external"
+                ? "📣"
+                : "🔴";
 
     const heading =
       alert.title ??
@@ -174,9 +176,11 @@ export class TelegramChannelAdapter implements ChannelPresenterPort {
           ? "配额预警"
           : alert.kind === "auth_required"
             ? "需要登录认证"
-            : alert.kind === "external"
-              ? "外部事件通知"
-              : "运行时告警");
+            : alert.kind === "session_restore_fallback"
+              ? "上下文未能恢复，已开启新会话"
+              : alert.kind === "external"
+                ? "外部事件通知"
+                : "运行时告警");
 
     let extra = "";
     if (alert.kind === "auth_required" && alert.authMethods?.length) {

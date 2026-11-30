@@ -51,12 +51,17 @@ runtimes:
     - "codex-acp"
     - "claude"
     - "cursor-cli"
-  # Optional per-runtime overrides (env, args, resources, default model/effort, MCP servers)
+  # Optional per-runtime overrides (env, args, resources, hostCapabilities, default model/effort, MCP servers)
   overrides:
     antigravity-cli:
       name: "Antigravity"
       # Example: pass --process-per-session or custom flags if needed
       # args: ["acp", "--process-per-session"]
+      # Optional ACP host capability sandbox (omit or leave true for full access)
+      # hostCapabilities:
+      #   readTextFile: true
+      #   writeTextFile: false
+      #   terminal: false
       defaultConfigOptions: {}
     opencode:
       name: "OpenCode"

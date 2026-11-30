@@ -450,4 +450,205 @@ describe("SessionManager isolation & approval routing", () => {
       db.close();
     }
   });
+
+  test("forwards hostCapabilities, emits restore-fallback alert via openReport, and closes supported sessions on archive", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+      runtimes: {
+        defaultRuntime: "antigravity-cli",
+        enabled: ["antigravity-cli"],
+        overrides: {
+          "antigravity-cli": {
+            hostCapabilities: {
+              readTextFile: true,
+              writeTextFile: false,
+              terminal: false,
+            },
+          },
+        },
+      },
+    });
+
+    const alerts: Array<{ sessionId: string; kind: string; message: string }> = [];
+    const spawnedOptions: AcpClientOptions[] = [];
+    const closedSessions: string[] = [];
+    const disconnectedReasons: string[] = [];
+
+    const manager = new SessionManager(
+      config,
+      repo,
+      {
+        onAsyncAlert: (alert) => {
+          alerts.push({ sessionId: alert.sessionId, kind: alert.kind, message: alert.message });
+        },
+      },
+      (opts) => {
+        spawnedOptions.push(opts);
+        let connected = false;
+        const initResponse = {
+          protocolVersion: 1,
+          agentCapabilities: {
+            sessionCapabilities: { resume: {}, close: {} },
+          },
+        } as any;
+
+        return {
+          get isConnected() {
+            return connected;
+          },
+          get currentStatus() {
+            return connected ? "connected" : "disconnected";
+          },
+          initializeResponse: initResponse,
+          resourceReport: null,
+          async connect() {
+            connected = true;
+            return { ok: true, value: { status: "connected", init: initResponse } };
+          },
+          async createSession(createOpts) {
+            const requested = createOpts?.resumeSessionId ?? null;
+            const handle = {
+              sessionId: "acp-fresh-2",
+              restoreMethod: "new",
+              openReport: {
+                sessionId: "acp-fresh-2",
+                requestedSessionId: requested,
+                restoreMethod: "new",
+                sessionRestored: false,
+                restoreAttempts: requested
+                  ? [{ method: "resume", ok: false, tries: 1, error: "session not found" }]
+                  : [],
+                mcpStatus: "none",
+              },
+              configOptions: [],
+              availableCommands: [],
+              prompt: async () => ({ ok: true, value: {} }),
+              cancel: async () => ({ ok: true, value: undefined }),
+              close: async () => {
+                closedSessions.push("acp-fresh-2");
+                return { ok: true, value: undefined };
+              },
+              setConfigOption: async () => ({ ok: true, value: {} }),
+              getQuota: async () => null,
+            } as unknown as AcpSessionHandle;
+            return { ok: true, value: handle };
+          },
+          getQuota: async () => null,
+          getAvailableCommands: () => [],
+          async disconnect(reason) {
+            connected = false;
+            disconnectedReasons.push(reason ?? "none");
+          },
+        };
+      },
+    );
+
+    const session = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 99,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: process.cwd(),
+      acpSessionId: "acp-old-1",
+      title: "restore-fallback",
+    });
+
+    const opened = await manager.openOrRestoreSession(session.id);
+    expect(opened.ok).toBe(true);
+    if (opened.ok) {
+      expect(opened.value.capabilities.supportsClose).toBe(true);
+      expect(opened.value.lastOpenReport?.sessionRestored).toBe(false);
+      expect(opened.value.lastOpenReport?.requestedSessionId).toBe("acp-old-1");
+    }
+
+    expect(spawnedOptions[0]?.hostCapabilities).toEqual({
+      readTextFile: true,
+      writeTextFile: false,
+      terminal: false,
+    });
+
+    expect(
+      alerts.some(
+        (a) =>
+          a.kind === "session_restore_fallback" &&
+          a.message.includes("session not found") &&
+          a.sessionId === session.id,
+      ),
+    ).toBe(true);
+
+    const events = repo.listEventLogs(session.id, 10);
+    expect(events.some((e) => e.kind === "session_restore_fallback")).toBe(true);
+
+    await manager.archiveSession(session.id);
+    expect(closedSessions).toEqual(["acp-fresh-2"]);
+    expect(disconnectedReasons).toContain("archived");
+
+    await manager.disposeAll();
+    db.close();
+  });
+
+  test("triggers auth_required alert with guidance when nextAction is authenticate", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+    });
+    const alerts: Array<{ kind: string; message: string }> = [];
+
+    const manager = new SessionManager(
+      config,
+      repo,
+      {
+        onAsyncAlert: (alert) => {
+          alerts.push({ kind: alert.kind, message: alert.message });
+        },
+      },
+      () => ({
+        isConnected: true,
+        currentStatus: "connected",
+        initializeResponse: { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: "oauth", name: "OAuth" }] } as any,
+        resourceReport: null,
+        connect: async () => ({
+          ok: true,
+          value: {
+            status: "connected",
+            init: { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: "oauth", name: "OAuth" }] } as any,
+          },
+        }),
+        createSession: async () => ({
+          ok: false,
+          error: {
+            code: "ACP_PROTOCOL_ERROR",
+            message: "Token expired",
+            stage: "open_session",
+            nextAction: "authenticate",
+          },
+        }),
+        getQuota: async () => null,
+        getAvailableCommands: () => [],
+        disconnect: async () => undefined,
+      }),
+    );
+
+    const session = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 100,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: process.cwd(),
+      title: "auth-next-action",
+    });
+
+    const res = await manager.openOrRestoreSession(session.id);
+    expect(res.ok).toBe(false);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.kind).toBe("auth_required");
+    expect(alerts[0]?.message).toContain("/auth");
+    expect(manager.getRuntimeView(session.id)?.lastError).toContain("/auth");
+
+    await manager.disposeAll();
+    db.close();
+  });
 });

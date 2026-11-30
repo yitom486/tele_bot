@@ -23,6 +23,13 @@ export const ResourcesConfigSchema = z.object({
 
 export const McpServerConfigSchema = z.record(z.unknown());
 
+export const HostCapabilitiesSchema = z.object({
+  readTextFile: z.boolean().optional(),
+  writeTextFile: z.boolean().optional(),
+  terminal: z.boolean().optional(),
+});
+export type HostCapabilitiesConfig = z.infer<typeof HostCapabilitiesSchema>;
+
 export const RuntimeOverrideSchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),
@@ -33,6 +40,7 @@ export const RuntimeOverrideSchema = z.object({
   env: z.record(z.string()).default({}),
   proxy: ProxySettingsSchema.partial().optional(),
   resources: ResourcesConfigSchema.optional(),
+  hostCapabilities: HostCapabilitiesSchema.optional(),
   mcpServers: z.array(McpServerConfigSchema).default([]),
   codeMode: CodeModeSchema.optional(),
   defaultConfigOptions: z.record(z.union([z.string(), z.boolean()])).default({}),

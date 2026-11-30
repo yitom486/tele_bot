@@ -9,7 +9,9 @@ import {
   type AcpConfigOption,
   type AcpConnectionStatus,
   type AcpPermissionOutcome,
+  type AcpSessionOpenReport,
   type AcpSessionRestoreMethod,
+  type AcpSessionRestorePolicy,
   type AgentInitializeResponse,
   type AppError,
   type AppResourceReport,
@@ -22,6 +24,7 @@ import { acpClientEnvWithGatewaySecretsRemoved } from "../shared/gateway-env";
 import {
   authenticateCompat,
   extractSessionMeta,
+  formatAcpErrorWithGuidance,
   isReadOnlyToolCall,
   pickAutoApproveOptionId,
   probeQuotaCompat,
@@ -41,9 +44,11 @@ export interface AcpClientLike {
   connect(): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>>;
   createSession(options?: {
     resumeSessionId?: string | null;
+    restorePolicy?: AcpSessionRestorePolicy;
     mcpServers?: unknown[];
     codeMode?: "on" | "off";
   }): Promise<Result<AcpSessionHandle, AppError>>;
+  closeSession?(sessionId: string): Promise<Result<void, AppError>>;
   getQuota(sessionId?: string): Promise<AcpAgentQuota | null>;
   getAvailableCommands(sessionId: string): AcpAvailableCommand[] | undefined;
   disconnect(reason?: string): Promise<void>;
@@ -62,7 +67,7 @@ export interface SessionLifecycleListener {
   onPermissionPrompt?: (req: PermissionPromptRequest) => Promise<AcpPermissionOutcome>;
   onAsyncAlert?: (alert: {
     sessionId: string;
-    kind: "disconnected" | "error" | "quota_warning" | "auth_required";
+    kind: "disconnected" | "error" | "quota_warning" | "auth_required" | "session_restore_fallback";
     message: string;
     authMethods?: RuntimeCapabilities["authMethods"];
   }) => void | Promise<void>;
@@ -92,6 +97,7 @@ export interface SessionRuntimeView {
   contextUsage: ContextUsageInfo | null;
   resourceReport: AppResourceReport | null;
   lastRestoreMethod?: AcpSessionRestoreMethod;
+  lastOpenReport?: AcpSessionOpenReport;
   lastActivityAt: number;
   lastError?: string;
 }
@@ -107,6 +113,7 @@ interface ManagedSession {
   contextUsage: ContextUsageInfo | null;
   resourceReport: AppResourceReport | null;
   lastRestoreMethod?: AcpSessionRestoreMethod;
+  lastOpenReport?: AcpSessionOpenReport;
   lastActivityAt: number;
   lastError?: string;
   activeTurnSink: TurnEventSink | null;
@@ -229,6 +236,7 @@ export class SessionManager {
       contextUsage: entry.contextUsage,
       resourceReport: entry.resourceReport,
       lastRestoreMethod: entry.lastRestoreMethod,
+      lastOpenReport: entry.lastOpenReport,
       lastActivityAt: entry.lastActivityAt,
       lastError: entry.lastError,
     };
@@ -289,6 +297,7 @@ export class SessionManager {
       promptIdleTimeoutMs: this.config.session.promptIdleTimeoutMs,
       promptMaxDurationMs: this.config.session.promptMaxDurationMs,
       resources: override?.resources,
+      ...(override?.hostCapabilities ? { hostCapabilities: override.hostCapabilities } : {}),
       callbacks: {
         onStatusChange: (status, detail) => {
           if (status === "error" && detail) {
@@ -336,7 +345,7 @@ export class SessionManager {
     entry.client = client;
     const connectRes = await client.connect();
     if (!connectRes.ok) {
-      entry.lastError = connectRes.error.message;
+      entry.lastError = formatAcpErrorWithGuidance(connectRes.error);
       await client.disconnect("connect failed").catch(() => undefined);
       entry.client = null;
       return { ok: false, error: connectRes.error };
@@ -351,15 +360,20 @@ export class SessionManager {
           : "off"
         : undefined;
 
+    const requestedAcpSessionId = record.acpSessionId;
     const sessionRes = await client.createSession({
-      resumeSessionId: record.acpSessionId,
+      resumeSessionId: requestedAcpSessionId,
       mcpServers: override?.mcpServers,
       codeMode: desiredCodeMode,
     });
 
     if (!sessionRes.ok) {
-      entry.lastError = sessionRes.error.message;
-      if (sessionRes.error.code === "UNAUTHORIZED") {
+      const formattedError = formatAcpErrorWithGuidance(sessionRes.error);
+      entry.lastError = formattedError;
+      if (
+        sessionRes.error.code === "UNAUTHORIZED" ||
+        sessionRes.error.nextAction === "authenticate"
+      ) {
         const preCaps = probeRuntimeCapabilities({
           runtimeId: record.runtimeId,
           initResponse: init,
@@ -369,7 +383,7 @@ export class SessionManager {
         void this.listener.onAsyncAlert?.({
           sessionId: record.id,
           kind: "auth_required",
-          message: sessionRes.error.message,
+          message: formattedError,
           authMethods: preCaps.authMethods,
         });
       }
@@ -377,8 +391,10 @@ export class SessionManager {
     }
 
     const handle = sessionRes.value;
+    const openReport = handle.openReport;
     entry.handle = handle;
     entry.lastRestoreMethod = handle.restoreMethod;
+    entry.lastOpenReport = openReport;
     entry.resourceReport = handle.resourceReport ?? client.resourceReport;
     entry.configOptions = parseAcpConfigOptions(handle.configOptions);
     entry.availableCommands = handle.availableCommands ?? client.getAvailableCommands(handle.sessionId) ?? [];
@@ -429,6 +445,33 @@ export class SessionManager {
       kind: "session_opened",
       summary: `${record.runtimeId} (${handle.restoreMethod}) -> ${handle.sessionId}`,
     });
+
+    const restoreFellBack = openReport
+      ? Boolean(openReport.requestedSessionId && !openReport.sessionRestored)
+      : Boolean(requestedAcpSessionId && handle.restoreMethod === "new");
+
+    if (restoreFellBack) {
+      const attemptsSummary = openReport?.restoreAttempts?.length
+        ? openReport.restoreAttempts
+            .map((a) => `${a.method}${a.error ? `: ${a.error}` : ""}`)
+            .join("；")
+        : undefined;
+      const fallbackMessage = attemptsSummary
+        ? `未能恢复原会话上下文（${attemptsSummary}），已自动开启全新 ACP 会话，之前未落盘的对话记忆不会延续。`
+        : "未能恢复原会话上下文，已自动开启全新 ACP 会话，之前未落盘的对话记忆不会延续。";
+
+      this.repo.appendEventLog({
+        sessionId: record.id,
+        kind: "session_restore_fallback",
+        summary: fallbackMessage.slice(0, 400),
+        payload: openReport,
+      });
+      void this.listener.onAsyncAlert?.({
+        sessionId: record.id,
+        kind: "session_restore_fallback",
+        message: fallbackMessage,
+      });
+    }
 
     return { ok: true, value: this.getRuntimeView(record.id)! };
   }
@@ -588,7 +631,7 @@ export class SessionManager {
       const res = await entry.handle.prompt(promptText, promptOptions);
       entry.lastActivityAt = Date.now();
       if (!res.ok) {
-        entry.lastError = res.error.message;
+        entry.lastError = formatAcpErrorWithGuidance(res.error);
       } else {
         entry.lastError = undefined;
       }
@@ -745,6 +788,15 @@ export class SessionManager {
   }
 
   async archiveSession(sessionId: string): Promise<void> {
+    const entry = this.managed.get(sessionId);
+    if (entry?.client?.isConnected && entry.handle && entry.capabilities?.supportsClose) {
+      this.abortPendingPermissions(entry);
+      if (typeof entry.handle.close === "function") {
+        await entry.handle.close().catch(() => undefined);
+      } else if (typeof entry.client.closeSession === "function") {
+        await entry.client.closeSession(entry.handle.sessionId).catch(() => undefined);
+      }
+    }
     await this.disconnectSession(sessionId, "archived");
     this.repo.archiveSessionRecord(sessionId);
     this.managed.delete(sessionId);

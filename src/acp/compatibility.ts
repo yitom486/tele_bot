@@ -4,6 +4,7 @@ import {
   AcpSessionHandle,
   findModelConfigOption,
   getRuntimePlugin,
+  hasSessionCapability,
   parseAcpConfigOptions,
   parseLoadSessionSupported,
   parsePromptCapabilities,
@@ -28,6 +29,9 @@ export interface RuntimeCapabilities {
   protocolVersion: number;
   supportsResume: boolean;
   supportsLoad: boolean;
+  supportsClose?: boolean;
+  supportsDelete?: boolean;
+  supportsListSessions?: boolean;
   supportsImages: boolean;
   supportsAudio: boolean;
   supportsEmbeddedContext: boolean;
@@ -125,8 +129,11 @@ export function probeRuntimeCapabilities(params: {
     agentName: agentInfo?.name,
     agentVersion: agentInfo?.version,
     protocolVersion: initResponse?.protocolVersion ?? 1,
-    supportsResume: parseResumeSessionSupported(caps),
+    supportsResume: hasSessionCapability(caps, "resume") || parseResumeSessionSupported(caps),
     supportsLoad: parseLoadSessionSupported(caps),
+    supportsClose: hasSessionCapability(caps, "close"),
+    supportsDelete: hasSessionCapability(caps, "delete"),
+    supportsListSessions: hasSessionCapability(caps, "list"),
     supportsImages: Boolean(promptCaps.image),
     supportsAudio: Boolean(promptCaps.audio),
     supportsEmbeddedContext: Boolean(promptCaps.embeddedContext),
@@ -307,4 +314,24 @@ export function extractTextFromContent(content: unknown): string {
     if (rec.content !== undefined) return extractTextFromContent(rec.content);
   }
   return "";
+}
+
+const NEXT_ACTION_HINTS: Partial<Record<NonNullable<AppError["nextAction"]>, string>> = {
+  authenticate: "请执行 /auth 重新认证后重试",
+  check_runtime: "请检查对应运行时 CLI 安装、登录状态或配置",
+  check_mcp: "请检查该运行时配置的 MCP 服务状态",
+  check_session: "请检查当前会话状态或尝试重连",
+  open_new_session: "原会话无法继续，可发送 /new 开启新会话",
+  connect: "会话尚未连接，请重连后重试",
+  wait: "服务暂时繁忙，请稍后重试",
+};
+
+/**
+ * Append concise actionable guidance from `@yitom/acp-client@0.2.2` structured `AppError.nextAction`.
+ */
+export function formatAcpErrorWithGuidance(error: AppError): string {
+  const base = error.message?.trim() || error.code;
+  const hint = error.nextAction ? NEXT_ACTION_HINTS[error.nextAction] : undefined;
+  if (!hint || base.includes(hint)) return base;
+  return `${base}（${hint}）`;
 }
