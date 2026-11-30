@@ -5,6 +5,33 @@ import { computeReconnectInvalidations } from "../../webapp/src/lib/realtime-syn
 import { createIntegrationHarness } from "./harness";
 
 describe("Hexagonal black-box end-to-end integration tests", () => {
+  test("Mini App bootstrap restores the last chosen conversation and honors explicit links", async () => {
+    const h = await createIntegrationHarness();
+    try {
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+      const [first] = h.container.repo.listSessions({ chatId: h.ownerId });
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsB}`);
+      const second = h.container.repo.listSessions({ chatId: h.ownerId }).find((s) => s.id !== first.id);
+      if (!second) throw new Error("Second session was not created");
+
+      const saved = await h.apiFetch(`/api/sessions/${first.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ setActive: true }),
+      });
+      expect(saved.status).toBe(200);
+
+      const linked = await h.apiFetch(`/api/bootstrap?sessionId=${second.id}`);
+      expect(linked.status).toBe(200);
+      expect(((await linked.json()) as BootstrapResponseDto).initialSessionId).toBe(second.id);
+
+      const reopened = await h.apiFetch("/api/bootstrap");
+      expect(reopened.status).toBe(200);
+      expect(((await reopened.json()) as BootstrapResponseDto).initialSessionId).toBe(first.id);
+    } finally {
+      await h.dispose();
+    }
+  });
+
   test("1. Telegram /new creates isolated Topic -> streaming turn persists SQLite turns and syncs to Mini App & WS", async () => {
     const h = await createIntegrationHarness();
     try {

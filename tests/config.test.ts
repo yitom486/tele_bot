@@ -170,4 +170,53 @@ webapp:
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("validateWorkspacePath allows defaultWorkspace and preset paths even when allowCustomPaths is false", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-cfg-restricted-"));
+    try {
+      const defaultWs = join(dir, "default-ws");
+      const presetWs = join(dir, "preset-ws");
+      const otherWs = join(dir, "other-ws");
+      mkdirSync(defaultWs);
+      mkdirSync(presetWs);
+      mkdirSync(otherWs);
+
+      const sandboxOnlyCfg = AppConfigSchema.parse({
+        telegram: { enabled: false },
+        workspaces: {
+          defaultWorkspace: defaultWs,
+          presets: {},
+          allowCustomPaths: false,
+          allowedRoots: [defaultWs],
+        },
+      });
+      expect(validateWorkspacePath(defaultWs, sandboxOnlyCfg)).toEqual({
+        ok: true,
+        path: realpathSync(defaultWs),
+      });
+      const rejected = validateWorkspacePath(otherWs, sandboxOnlyCfg);
+      expect(rejected.ok).toBe(false);
+
+      const presetCfg = AppConfigSchema.parse({
+        telegram: { enabled: false },
+        workspaces: {
+          defaultWorkspace: defaultWs,
+          presets: { app: presetWs },
+          allowCustomPaths: false,
+          allowedRoots: [defaultWs],
+        },
+      });
+      expect(validateWorkspacePath("app", presetCfg)).toEqual({
+        ok: true,
+        path: realpathSync(presetWs),
+      });
+      expect(validateWorkspacePath(presetWs, presetCfg)).toEqual({
+        ok: true,
+        path: realpathSync(presetWs),
+      });
+      expect(validateWorkspacePath(otherWs, presetCfg).ok).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

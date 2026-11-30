@@ -68,7 +68,8 @@ export function App() {
   }, [activeTab, selectedSessionId]);
 
   useEffect(() => {
-    if (!selectedSessionId && sessions.length > 0) {
+    // Wait for the saved active session instead of selecting from an older bootstrap cache.
+    if (!selectedSessionId && bootstrap.isFetchedAfterMount && sessions.length > 0) {
       const def =
         (bootstrap.data?.initialSessionId
           ? sessions.find((s) => s.id === bootstrap.data?.initialSessionId)
@@ -77,7 +78,13 @@ export function App() {
         sessions[0];
       selectSession(def.id);
     }
-  }, [selectedSessionId, sessions, bootstrap.data?.initialSessionId, selectSession]);
+  }, [
+    selectedSessionId,
+    sessions,
+    bootstrap.data?.initialSessionId,
+    bootstrap.isFetchedAfterMount,
+    selectSession,
+  ]);
 
   const currentSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
 

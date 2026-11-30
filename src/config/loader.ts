@@ -2,7 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { isPathInsideRoot, realpathExistingDirectory, resolveValidAllowedRoots } from "./fs-paths";
+import {
+  isPathInsideRoot,
+  realpathExistingDirectory,
+  resolveValidAllowedRoots,
+  safeRealpath,
+} from "./fs-paths";
 import { AppConfigSchema, type AppConfig } from "./schema";
 
 /** Expand `${VAR}` or `${VAR:-default}` references from env. */
@@ -192,15 +197,30 @@ export function validateWorkspacePath(
   inputPath: string,
   config: AppConfig,
 ): { ok: true; path: string } | { ok: false; reason: string } {
-  const presetMatch = config.workspaces.presets[inputPath.trim()];
-  const rawPath = presetMatch ?? inputPath.trim();
+  const trimmedInput = inputPath.trim();
+  const presetAliasMatch = config.workspaces.presets[trimmedInput];
+  const rawPath = presetAliasMatch ?? trimmedInput;
   if (!rawPath) {
     return { ok: false, reason: "工作区路径不能为空" };
   }
 
   const resolved = resolveConfiguredPath(rawPath, config.workspaces.defaultWorkspace);
+  const resolvedReal = realpathExistingDirectory(resolved) ?? safeRealpath(resolved);
+  const resolvedDefault = resolveConfiguredPath(
+    config.workspaces.defaultWorkspace,
+    config.workspaces.defaultWorkspace,
+  );
+  const defaultReal = realpathExistingDirectory(resolvedDefault) ?? safeRealpath(resolvedDefault);
 
-  if (!presetMatch && !config.workspaces.allowCustomPaths) {
+  const isPresetValueMatch = Object.values(config.workspaces.presets).some((presetDir) => {
+    const resPreset = resolveConfiguredPath(presetDir, config.workspaces.defaultWorkspace);
+    const presetReal = realpathExistingDirectory(resPreset) ?? safeRealpath(resPreset);
+    return resolved === resPreset || resolvedReal === presetReal;
+  });
+  const isPreset = Boolean(presetAliasMatch) || isPresetValueMatch;
+  const isDefaultWorkspace = resolved === resolvedDefault || resolvedReal === defaultReal;
+
+  if (!isPreset && !isDefaultWorkspace && !config.workspaces.allowCustomPaths) {
     return { ok: false, reason: "当前配置禁止自定义工作区路径，请从预设工作区选择" };
   }
 
@@ -213,10 +233,10 @@ export function validateWorkspacePath(
     return { ok: false, reason: `目标路径不是目录: ${resolved}` };
   }
 
-  // Custom paths are checked against realpath'd allowed roots (symlink-escape safe).
-  // Presets remain an explicit admin exception and may sit outside allowedRoots,
-  // but are still persisted as their real path.
-  if (!presetMatch && config.workspaces.allowedRoots.length > 0) {
+  // Custom paths (and defaultWorkspace when allowedRoots is configured) are checked against
+  // realpath'd allowed roots (symlink-escape safe). Presets remain an explicit admin exception
+  // and may sit outside allowedRoots, but are still persisted as their real path.
+  if (!isPreset && config.workspaces.allowedRoots.length > 0) {
     const validRoots = resolveValidAllowedRoots(config.workspaces.allowedRoots);
     if (validRoots.length === 0) {
       return {

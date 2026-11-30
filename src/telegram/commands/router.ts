@@ -18,6 +18,9 @@ export function registerBotHandlers(deps: RouterDeps): void {
   deps.bot.use(async (ctx, next) => {
     const userId = hctx.getUserId(ctx);
     if (!userId || !allowedSet.has(userId)) {
+      console.warn(
+        `[tele_bot] Rejected unauthorized Telegram update from userId=${userId ?? "unknown"}`,
+      );
       if (ctx.callbackQuery) {
         await ctx.answerCallbackQuery({ text: "⛔ 未授权访问", show_alert: true }).catch(() => undefined);
       } else if (ctx.update.widget_query) {

@@ -90,6 +90,7 @@ export const api = {
     apiFetch<{ ok: boolean; view: SessionRuntimeView }>(`/api/sessions/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
+      keepalive: payload.setActive === true,
     }),
   archiveSession: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, {
