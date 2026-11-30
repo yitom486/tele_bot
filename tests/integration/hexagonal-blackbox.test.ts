@@ -429,21 +429,22 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       await h.acp.waitUntilGateEntered();
       expect(h.container.turnService.isSessionTurnRunning(session.id)).toBe(true);
 
-      // Duplicate prompt while running must NOT spawn a 2nd prompt and must warn the user
+      // Duplicate prompt while running queues durably without spawning a 2nd concurrent prompt
       await h.sendTelegramMessage(h.ownerId, "Overlapping prompt", session.threadId);
       expect(h.acp.spawned[0].prompts).toHaveLength(2);
       expect(
         h.apiCalls.some((c) => JSON.stringify(c.payload).includes("正在执行上一轮任务")),
       ).toBe(true);
+      expect(h.container.turnService.listQueuedPrompts(session.id)).toHaveLength(1);
 
-      // Mini App POST /prompt while running must return 409
+      // Mini App POST /prompt with whenBusy=reject while running must return 409
       const conflictRes = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
         method: "POST",
-        body: JSON.stringify({ prompt: "Overlapping from Mini App" }),
+        body: JSON.stringify({ prompt: "Overlapping from Mini App", whenBusy: "reject" }),
       });
       expect(conflictRes.status).toBe(409);
 
-      // /stop handled immediately while ACP gate is still held
+      // /stop handled immediately while ACP gate is still held (manual stop leaves queued item paused)
       await h.sendTelegramMessage(h.ownerId, "/stop", session.threadId);
       await ws.waitForEvent((e) => e.type === "turn_finished");
       await h.waitForSessionIdle(session.id);
@@ -451,6 +452,7 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
 
       expect(h.acp.spawned[0].cancelledCount).toBe(1);
       expect(h.container.repo.listTurnsBySession(session.id)[0].phase).toBe("stopped");
+      expect(h.container.turnService.listQueuedPrompts(session.id)).toHaveLength(1);
     } finally {
       await h.dispose();
     }
@@ -662,6 +664,116 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       await h.waitForSessionIdle(session.id);
 
       ws2.close();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test("11. Durable follow-up queue, idempotent requestId, steer interruption, and queue management API/WS", async () => {
+    const h = await createIntegrationHarness();
+    try {
+      const created = await h.container.sessionService.createIsolatedSession({
+        chatId: h.ownerId,
+        userId: h.ownerId,
+        currentThreadId: 0,
+        isPrivateChat: true,
+        runtimeId: "antigravity-cli",
+        workspacePath: h.wsA,
+        notifyTelegram: false,
+      });
+      expect(created.ok).toBe(true);
+      if (!created.ok) throw new Error(created.error);
+      const session = created.record;
+
+      const ws = await h.connectWs();
+
+      // Start gated Turn #1
+      h.acp.resetGate();
+      h.acp.nextScript = { answerChunks: ["Turn 1 done"], waitForGate: true };
+      const r1 = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Turn 1", requestId: "req-turn-1" }),
+      });
+      expect(r1.status).toBe(202);
+      await h.acp.waitUntilGateEntered();
+
+      // Retry same running requestId -> idempotent deduplication, NOT queued
+      const r1Dup = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Turn 1", requestId: "req-turn-1" }),
+      });
+      expect(r1Dup.status).toBe(202);
+      const r1DupJson = (await r1Dup.json()) as { status: string; deduplicated: boolean };
+      expect(r1DupJson.status).toBe("started");
+      expect(r1DupJson.deduplicated).toBe(true);
+
+      // Enqueue Follow-up #2 and #3 while Turn #1 is running
+      const r2 = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Follow-up A", requestId: "req-a", whenBusy: "follow_up" }),
+      });
+      expect(r2.status).toBe(202);
+      const r2Json = (await r2.json()) as { queued: boolean; item: { id: string }; position: number };
+      expect(r2Json.queued).toBe(true);
+      expect(r2Json.position).toBe(1);
+
+      // Deduplicate queued requestId
+      const r2Dup = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Follow-up A", requestId: "req-a", whenBusy: "follow_up" }),
+      });
+      const r2DupJson = (await r2Dup.json()) as { deduplicated: boolean; item: { id: string } };
+      expect(r2DupJson.deduplicated).toBe(true);
+      expect(r2DupJson.item.id).toBe(r2Json.item.id);
+
+      const r3 = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Follow-up B (will be cancelled)", whenBusy: "follow_up" }),
+      });
+      const r3Json = (await r3.json()) as { item: { id: string } };
+
+      // Verify GET /queue + DELETE /queue/:id
+      const listRes = await h.apiFetch(`/api/sessions/${session.id}/queue`);
+      const listJson = (await listRes.json()) as { items: Array<{ id: string }> };
+      expect(listJson.items).toHaveLength(2);
+
+      const delRes = await h.apiFetch(`/api/sessions/${session.id}/queue/${r3Json.item.id}`, {
+        method: "DELETE",
+      });
+      expect(delRes.status).toBe(200);
+      expect(((await delRes.json()) as { items: unknown[] }).items).toHaveLength(1);
+
+      // Now send a STEER prompt: must interrupt Turn #1 immediately, run Steer first, then drain Follow-up A!
+      h.acp.nextScript = { answerChunks: ["Steered & followed up"] };
+      const steerRes = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "URGENT STEER", whenBusy: "steer" }),
+      });
+      expect(steerRes.status).toBe(202);
+      const steerJson = (await steerRes.json()) as { interruptedCurrent: boolean };
+      expect(steerJson.interruptedCurrent).toBe(true);
+
+      // Wait until all queued turns finish
+      for (let i = 0; i < 120; i++) {
+        if (
+          !h.container.turnService.isSessionTurnRunning(session.id) &&
+          h.container.turnService.listQueuedPrompts(session.id).length === 0 &&
+          h.acp.spawned[0].prompts.length >= 3
+        ) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      await h.waitForSessionIdle(session.id);
+
+      expect(h.acp.spawned[0].cancelledCount).toBe(1);
+      expect(h.acp.spawned[0].prompts).toEqual(["Turn 1", "URGENT STEER", "Follow-up A"]);
+
+      // Queue WS events were emitted
+      expect(ws.events.some((e) => e.type === "queue_updated" && e.sessionId === session.id)).toBe(
+        true,
+      );
+      ws.close();
     } finally {
       await h.dispose();
     }

@@ -11,12 +11,16 @@ import {
 import {
   AlertCircle,
   Check,
+  Clock,
   Copy,
   ImageOff,
+  ListPlus,
   Loader2,
+  Paperclip,
   ShieldAlert,
   Sparkles,
   X,
+  Zap,
 } from "lucide-react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import { Badge } from "@/components/ui/badge";
@@ -37,6 +41,8 @@ import { useWorkbenchStore } from "@/stores/workbench-store";
 import type {
   ApprovalModeDto,
   PendingPermissionDto,
+  PromptBusyModeDto,
+  QueuedPromptDto,
   SessionRuntimeViewDto,
   ToolTraceItemDto,
   TurnAttachmentDto,
@@ -259,23 +265,31 @@ function turnToMessages(turn: TurnRecordDto, sessionId: string): ThreadMessageLi
 
   const tools = parseJsonArray<ToolTraceItemDto>(turn.toolsJson);
   const segments = parseJsonArray<TurnSegmentDto>(turn.segmentsJson);
+  const assistantParts = buildAssistantContent({
+    sessionId,
+    thoughtText: turn.thoughtText,
+    tools,
+    answerMarkdown: turn.answerMarkdown,
+    outputImages,
+    segments,
+    errorMessage: turn.errorMessage,
+    isStreaming: false,
+  });
+  if (turn.phase === "interrupted") {
+    assistantParts.push({
+      type: "text",
+      id: `${turn.id}-interrupted-note`,
+      text: `\n\n> ⚠️ ${turn.errorMessage || "服务意外中断，已保留中断前落盘的部分进度"}`,
+    } as MessageContentPart);
+  }
   out.push({
     id: `${turn.id}-assistant`,
     role: "assistant",
     status:
-      turn.phase === "stopped"
+      turn.phase === "stopped" || turn.phase === "interrupted"
         ? { type: "incomplete", reason: "cancelled" }
         : { type: "complete", reason: "stop" },
-    content: buildAssistantContent({
-      sessionId,
-      thoughtText: turn.thoughtText,
-      tools,
-      answerMarkdown: turn.answerMarkdown,
-      outputImages,
-      segments,
-      errorMessage: turn.errorMessage,
-      isStreaming: false,
-    }),
+    content: assistantParts,
     createdAt: new Date(turn.createdAt),
   });
   return out;
@@ -302,22 +316,75 @@ const TeleBotWelcome: FC = () => (
   </div>
 );
 
-/** Consumes queued draft snippets (e.g. from WorkspaceExplorer "引用到对话") into the composer input. */
-const ComposerDraftBridge: FC = () => {
+/**
+ * Keeps each session's unsent composer draft durably persisted in Zustand (`localStorage`)
+ * so refreshes, restarts, or sudden WebView evictions restore the exact text in the input box,
+ * and consumes one-shot draft snippets (e.g. from WorkspaceExplorer "引用到对话").
+ */
+const ComposerDraftBridge: FC<{ sessionId: string }> = ({ sessionId }) => {
   const aui = useAui();
+  const composerText = useAuiState((s) => s.composer.text);
   const pendingDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
   const setPendingDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
+  const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
 
+  const hydratedSessionRef = useRef<string | null>(null);
+  const latestTextRef = useRef<string>(composerText);
+  latestTextRef.current = composerText;
+
+  // Hydrate saved draft whenever the active session changes
+  useEffect(() => {
+    const saved = useWorkbenchStore.getState().composerDrafts[sessionId] ?? "";
+    hydratedSessionRef.current = sessionId;
+    if (aui.composer().getState().text !== saved) {
+      aui.composer().setText(saved);
+    }
+    return () => {
+      // Flush latest text synchronously when leaving this session
+      const current = latestTextRef.current;
+      setComposerDraft(sessionId, current);
+    };
+  }, [aui, sessionId, setComposerDraft]);
+
+  // Debounced auto-save while typing (reads live composer state on fire to avoid stale-session races)
+  useEffect(() => {
+    if (hydratedSessionRef.current !== sessionId) return;
+    const timer = window.setTimeout(() => {
+      if (hydratedSessionRef.current !== sessionId) return;
+      setComposerDraft(sessionId, aui.composer().getState().text);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [aui, sessionId, composerText, setComposerDraft]);
+
+  // Immediate flush on page hide / tab background / app exit so sudden kills keep the last word
+  useEffect(() => {
+    const flushNow = () => {
+      if (hydratedSessionRef.current !== sessionId) return;
+      setComposerDraft(sessionId, latestTextRef.current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushNow();
+    };
+    window.addEventListener("pagehide", flushNow);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", flushNow);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [sessionId, setComposerDraft]);
+
+  // Consume external snippet drafts (e.g. "引用到对话")
   useEffect(() => {
     if (!pendingDraft) return;
     try {
       const current = aui.composer().getState().text;
       const merged = current.trim() ? `${current.trimEnd()}\n${pendingDraft}` : pendingDraft;
       aui.composer().setText(merged);
+      setComposerDraft(sessionId, merged);
     } finally {
       setPendingDraft(null);
     }
-  }, [aui, pendingDraft, setPendingDraft]);
+  }, [aui, pendingDraft, sessionId, setComposerDraft, setPendingDraft]);
 
   return null;
 };
@@ -325,19 +392,35 @@ const ComposerDraftBridge: FC = () => {
 interface QuickComposerContextValue {
   view: SessionRuntimeViewDto | undefined;
   isUpdating: boolean;
+  isSubmittingBusy: boolean;
+  isMutatingQueue: boolean;
   uploadStatus: { state: "uploading" | "done" | "error"; label?: string } | null;
+  queuedItems: QueuedPromptDto[];
   onUpdateConfig: (payload: {
     configId?: string;
     value?: string | boolean;
     approvalMode?: ApprovalModeDto;
   }) => void;
+  onBusySubmit: (
+    mode: PromptBusyModeDto,
+    text: string,
+    attachmentIds: string[],
+  ) => Promise<boolean>;
+  onSteerQueued: (queueId: string) => void;
+  onCancelQueued: (queueId: string) => void;
 }
 
 const QuickComposerContext = createContext<QuickComposerContextValue>({
   view: undefined,
   isUpdating: false,
+  isSubmittingBusy: false,
+  isMutatingQueue: false,
   uploadStatus: null,
+  queuedItems: [],
   onUpdateConfig: () => undefined,
+  onBusySubmit: async () => false,
+  onSteerQueued: () => undefined,
+  onCancelQueued: () => undefined,
 });
 
 const StableComposerExtra: FC = () => {
@@ -451,9 +534,139 @@ const StableComposerExtra: FC = () => {
   );
 };
 
+const StableComposerTop: FC = () => {
+  const { queuedItems, isMutatingQueue, onSteerQueued, onCancelQueued } =
+    useContext(QuickComposerContext);
+
+  if (queuedItems.length === 0) return null;
+
+  return (
+    <div className="rounded-xl border border-border/80 bg-card/85 px-2.5 py-2 text-xs shadow-xs space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <span className="flex items-center gap-1.5 font-medium text-foreground/90">
+          <Clock className="size-3.5 text-primary" />
+          <span>持久化排队队列（{queuedItems.length}）</span>
+        </span>
+        <span className="hidden sm:inline text-[10px]">本轮结束后自动按序执行，支持立即插队</span>
+      </div>
+
+      <div className="space-y-1 max-h-32 overflow-y-auto">
+        {queuedItems.map((item, idx) => (
+          <div
+            key={item.id}
+            className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/60 px-2 py-1"
+          >
+            <Badge
+              variant="outline"
+              className={
+                item.mode === "steer"
+                  ? "h-5 shrink-0 px-1.5 text-[10px] border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  : "h-5 shrink-0 px-1.5 text-[10px] border-border text-muted-foreground"
+              }
+            >
+              {item.mode === "steer" ? "⚡ 插队" : `#${idx + 1}`}
+            </Badge>
+            <span className="min-w-0 flex-1 truncate text-foreground/90">
+              {item.displayPrompt || item.promptText}
+            </span>
+            {item.attachmentCount > 0 && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-muted-foreground">
+                <Paperclip className="size-3" />
+                {item.attachmentCount}
+              </span>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={isMutatingQueue}
+              title="立即中断当前回复并插队执行本条"
+              className="h-6 shrink-0 px-1.5 text-[11px] text-amber-400 hover:bg-amber-500/15 hover:text-amber-300"
+              onClick={() => {
+                haptic("medium");
+                onSteerQueued(item.id);
+              }}
+            >
+              <Zap className="size-3" />
+              <span className="hidden sm:inline">插队</span>
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              disabled={isMutatingQueue}
+              title="撤回本条排队指令"
+              className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+              onClick={() => {
+                haptic("light");
+                onCancelQueued(item.id);
+              }}
+            >
+              <X className="size-3" />
+            </Button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const StableComposerBusyActions: FC = () => {
+  const aui = useAui();
+  const { isSubmittingBusy, onBusySubmit } = useContext(QuickComposerContext);
+  const canQueue = useAuiState(
+    (s) => s.composer.text.trim().length > 0 || s.composer.attachments.length > 0,
+  );
+
+  if (!canQueue) return null;
+
+  const submitWithMode = async (mode: "follow_up" | "steer") => {
+    const state = aui.composer().getState();
+    const text = state.text.trim();
+    const attachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
+    if (!text && attachmentIds.length === 0) return;
+    haptic(mode === "steer" ? "medium" : "light");
+    const ok = await onBusySubmit(mode, text, attachmentIds);
+    if (ok) {
+      aui.composer().reset();
+    }
+  };
+
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        disabled={isSubmittingBusy}
+        title="加入排队：本轮回复完成后自动执行"
+        className="h-7 shrink-0 gap-1 rounded-full px-2 text-[11px]"
+        onClick={() => void submitWithMode("follow_up")}
+      >
+        <ListPlus className="size-3.5" />
+        <span>排队</span>
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={isSubmittingBusy}
+        title="立即中断当前任务并插队优先执行（ACP cancel + 队头优先）"
+        className="h-7 shrink-0 gap-1 rounded-full border-amber-500/40 bg-amber-500/15 px-2 text-[11px] text-amber-300 hover:bg-amber-500/25 hover:text-amber-200"
+        onClick={() => void submitWithMode("steer")}
+      >
+        <Zap className="size-3.5" />
+        <span>插队</span>
+      </Button>
+    </>
+  );
+};
+
 const THREAD_COMPONENTS = {
   Welcome: TeleBotWelcome,
   ComposerExtra: StableComposerExtra,
+  ComposerTop: StableComposerTop,
+  ComposerBusyActions: StableComposerBusyActions,
 };
 
 interface PermissionApprovalBannerProps {
@@ -537,10 +750,20 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const pendingPermissionsMap = useWorkbenchStore((s) => s.pendingPermissions);
   const upsertPendingPermission = useWorkbenchStore((s) => s.upsertPendingPermission);
   const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
+  const queuedPromptsMap = useWorkbenchStore((s) => s.queuedPrompts);
+  const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
+  const clearComposerDraft = useWorkbenchStore((s) => s.clearComposerDraft);
 
   const turnsQuery = useSessionTurns(sessionId);
   const stateQuery = useSessionState(sessionId, false);
-  const { sendPrompt, stopTurn, updateConfig, respondPermission } = useSessionMutations(sessionId);
+  const {
+    sendPrompt,
+    stopTurn,
+    updateConfig,
+    respondPermission,
+    cancelQueuedPrompt,
+    steerQueuedPrompt,
+  } = useSessionMutations(sessionId);
 
   const [copiedLatest, setCopiedLatest] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -563,7 +786,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     setUploadStatus(null);
   }, [sessionId]);
 
-  // Sync any pending permissions on session mount / switch (in case WS missed an event)
+  // Sync any pending permissions & queued prompts on session mount / switch (in case WS missed an event)
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
@@ -576,10 +799,17 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         }
       })
       .catch(() => undefined);
+    void api
+      .listQueue(sessionId)
+      .then((res) => {
+        if (cancelled) return;
+        setSessionQueuedPrompts(sessionId, res.items);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [sessionId, upsertPendingPermission]);
+  }, [sessionId, upsertPendingPermission, setSessionQueuedPrompts]);
 
   useEffect(() => {
     if (!liveStream) return;
@@ -629,10 +859,17 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     [sessionId],
   );
 
+  const queuedItems = useMemo(
+    () => (sessionId ? queuedPromptsMap[sessionId] ?? [] : []),
+    [queuedPromptsMap, sessionId],
+  );
+
   const messages = useMemo<ThreadMessageLike[]>(() => {
     if (!sessionId) return [];
     // listTurns returns newest first; render chronological oldest -> newest
-    const ordered = [...allTurns].reverse();
+    const ordered = [...allTurns]
+      .filter((t) => !(liveStream?.turnId && t.id === liveStream.turnId))
+      .reverse();
     const list: ThreadMessageLike[] = [];
     for (const t of ordered) {
       list.push(...turnToMessages(t, sessionId));
@@ -699,37 +936,120 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         text ||
         (attachmentDtos.some((a) => a.kind === "image") ? "请查看附图" : "请查看附件");
 
+      const wasRunning = Boolean(useWorkbenchStore.getState().liveStreams[sessionId]);
+      const requestId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
       setSendError(null);
       haptic("light");
-      setScrollToBottomSignal((n) => n + 1);
-      upsertLiveStream({
-        sessionId,
-        userPrompt: displayPrompt,
-        attachments: attachmentDtos.length > 0 ? attachmentDtos : undefined,
-        startedAt: Date.now(),
-        phase: "thinking",
-        elapsedSec: 0,
-        thoughtLength: 0,
-        thoughtText: "",
-        toolCount: 0,
-        tools: [],
-        answerLength: 0,
-        answerMarkdown: "",
-        answerPreview: "",
-      });
+      clearComposerDraft(sessionId);
+
+      if (!wasRunning) {
+        setScrollToBottomSignal((n) => n + 1);
+        upsertLiveStream({
+          sessionId,
+          userPrompt: displayPrompt,
+          attachments: attachmentDtos.length > 0 ? attachmentDtos : undefined,
+          startedAt: Date.now(),
+          phase: "thinking",
+          elapsedSec: 0,
+          thoughtLength: 0,
+          thoughtText: "",
+          toolCount: 0,
+          tools: [],
+          answerLength: 0,
+          answerMarkdown: "",
+          answerPreview: "",
+        });
+      }
 
       try {
-        await sendPrompt.mutateAsync({
+        const res = await sendPrompt.mutateAsync({
           prompt: text,
           attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+          requestId,
+          whenBusy: "follow_up",
         });
+        if (res.queued && !wasRunning) {
+          clearLiveStream(sessionId);
+        }
       } catch (err) {
-        clearLiveStream(sessionId);
+        if (!wasRunning) {
+          clearLiveStream(sessionId);
+        }
         const msg = err instanceof Error ? err.message : "发送失败，请重试";
         setSendError(msg);
       }
     },
-    [sessionId, attachmentHandle, upsertLiveStream, clearLiveStream, sendPrompt],
+    [sessionId, attachmentHandle, upsertLiveStream, clearLiveStream, clearComposerDraft, sendPrompt],
+  );
+
+  const handleBusySubmit = useCallback(
+    async (mode: PromptBusyModeDto, text: string, attachmentIds: string[]): Promise<boolean> => {
+      if (!sessionId) return false;
+      const requestId =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setSendError(null);
+      try {
+        const res = await sendPrompt.mutateAsync({
+          prompt: text,
+          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+          requestId,
+          whenBusy: mode,
+        });
+        clearComposerDraft(sessionId);
+        if (res.queued && res.item) {
+          const prev = useWorkbenchStore.getState().queuedPrompts[sessionId] ?? [];
+          if (!prev.some((i) => i.id === res.item!.id)) {
+            setSessionQueuedPrompts(
+              sessionId,
+              mode === "steer" ? [res.item, ...prev] : [...prev, res.item],
+            );
+          }
+        }
+        return true;
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : "加入队列失败，请重试");
+        return false;
+      }
+    },
+    [sessionId, sendPrompt, clearComposerDraft, setSessionQueuedPrompts],
+  );
+
+  const handleSteerQueued = useCallback(
+    (queueId: string) => {
+      if (!sessionId) return;
+      setSendError(null);
+      void steerQueuedPrompt
+        .mutateAsync(queueId)
+        .then((res) => {
+          setSessionQueuedPrompts(sessionId, res.items);
+        })
+        .catch((err) => {
+          setSendError(err instanceof Error ? err.message : "插队失败，请重试");
+        });
+    },
+    [sessionId, steerQueuedPrompt, setSessionQueuedPrompts],
+  );
+
+  const handleCancelQueued = useCallback(
+    (queueId: string) => {
+      if (!sessionId) return;
+      setSendError(null);
+      void cancelQueuedPrompt
+        .mutateAsync(queueId)
+        .then((res) => {
+          setSessionQueuedPrompts(sessionId, res.items);
+        })
+        .catch((err) => {
+          setSendError(err instanceof Error ? err.message : "撤回排队指令失败");
+        });
+    },
+    [sessionId, cancelQueuedPrompt, setSessionQueuedPrompts],
   );
 
   const onCancel = useCallback(async () => {
@@ -783,10 +1103,28 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     () => ({
       view,
       isUpdating: updateConfig.isPending,
+      isSubmittingBusy: sendPrompt.isPending,
+      isMutatingQueue: cancelQueuedPrompt.isPending || steerQueuedPrompt.isPending,
       uploadStatus,
+      queuedItems,
       onUpdateConfig: handleQuickUpdateConfig,
+      onBusySubmit: handleBusySubmit,
+      onSteerQueued: handleSteerQueued,
+      onCancelQueued: handleCancelQueued,
     }),
-    [view, updateConfig.isPending, uploadStatus, handleQuickUpdateConfig],
+    [
+      view,
+      updateConfig.isPending,
+      sendPrompt.isPending,
+      cancelQueuedPrompt.isPending,
+      steerQueuedPrompt.isPending,
+      uploadStatus,
+      queuedItems,
+      handleQuickUpdateConfig,
+      handleBusySubmit,
+      handleSteerQueued,
+      handleCancelQueued,
+    ],
   );
 
   if (!sessionId) {
@@ -887,7 +1225,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       <Card className="flex-1 min-h-0 overflow-hidden py-0">
         <QuickComposerContext.Provider value={quickComposerValue}>
           <AssistantRuntimeProvider runtime={runtime}>
-            <ComposerDraftBridge />
+            <ComposerDraftBridge sessionId={sessionId} />
             <Thread
               components={THREAD_COMPONENTS}
               autoFocus={false}

@@ -289,6 +289,12 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   };
 
   const start = async (): Promise<void> => {
+    const recovered = turnService.recoverOnStartup();
+    if (recovered.interruptedTurns > 0 || recovered.pendingSessions.length > 0) {
+      console.info(
+        `[tele_bot] Startup durable recovery: interruptedTurns=${recovered.interruptedTurns}, resumingQueuedSessions=${recovered.pendingSessions.length}`,
+      );
+    }
     sessionManager.startHealthLoop();
     notificationBus.startWebhook();
     httpServer.start();

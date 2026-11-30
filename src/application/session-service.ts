@@ -541,12 +541,14 @@ export class SessionService implements SessionUseCases {
 
   async archiveSession(sessionId: string): Promise<SessionRecord | null> {
     const session = this.deps.repo.getSessionById(sessionId);
+    this.deps.repo.clearPendingPrompts(sessionId);
     this.deps.terminal?.disposeSession(sessionId);
     await this.deps.runtime.archiveSession(sessionId);
     const channel = session ? this.deps.channels?.get(session.channel) : undefined;
     if (channel?.closeThread && session && (session.externalThreadId || session.threadId > 0)) {
       await channel.closeThread(sessionToChannelTarget(session)).catch(() => undefined);
     }
+    this.deps.eventBus.emit({ type: "queue.updated", sessionId, items: [] });
     this.deps.eventBus.emit({ type: "session.updated", sessionId });
     return session;
   }

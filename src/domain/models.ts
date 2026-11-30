@@ -230,6 +230,45 @@ export interface SaveTurnInput {
   errorMessage?: string | null;
 }
 
+export interface PendingPromptRecord {
+  id: string;
+  sessionId: string;
+  requestId: string | null;
+  mode: "follow_up" | "steer";
+  priority: number;
+  promptText: string;
+  displayPrompt: string;
+  attachmentsJson: string;
+  attachmentIdsJson: string;
+  imagesJson: string;
+  channel: ChannelId;
+  externalChatId: ExternalChatId;
+  inboundExternalThreadId: ExternalThreadId;
+  chatId: number | null;
+  inboundThreadId: number | null;
+  replyToMessageId: string | null;
+  createdAt: number;
+}
+
+export interface EnqueuePendingPromptInput {
+  id?: string;
+  sessionId: string;
+  requestId?: string | null;
+  mode: "follow_up" | "steer";
+  priority?: number;
+  promptText: string;
+  displayPrompt: string;
+  attachments?: TurnAttachmentDto[];
+  attachmentIds?: string[];
+  images?: PromptImageInput[];
+  channel?: ChannelId;
+  externalChatId?: ExternalChatId;
+  inboundExternalThreadId?: ExternalThreadId;
+  chatId?: number;
+  inboundThreadId?: number;
+  replyToMessageId?: string | number;
+}
+
 export interface StoredAttachmentFile extends TurnAttachmentDto {
   absPath: string;
 }

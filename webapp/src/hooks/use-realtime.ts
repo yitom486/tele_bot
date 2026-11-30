@@ -16,6 +16,8 @@ export function useRealtimeSocket(): void {
   const hydratePendingPermissions = useWorkbenchStore((s) => s.hydratePendingPermissions);
   const upsertPendingPermission = useWorkbenchStore((s) => s.upsertPendingPermission);
   const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
+  const hydrateQueuedPrompts = useWorkbenchStore((s) => s.hydrateQueuedPrompts);
+  const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
   const selectTurn = useWorkbenchStore((s) => s.selectTurn);
 
   useEffect(() => {
@@ -53,6 +55,7 @@ export function useRealtimeSocket(): void {
             const activeStreams = data.activeStreams ?? [];
             hydrateLiveStreams(activeStreams);
             hydratePendingPermissions(data.pendingPermissions ?? []);
+            hydrateQueuedPrompts(data.queuedPrompts ?? []);
             const sync = computeReconnectInvalidations({
               isReconnect: hasConnectedOnce,
               prevLiveStreamSessionIds,
@@ -68,6 +71,8 @@ export function useRealtimeSocket(): void {
                 void qc.invalidateQueries({ queryKey: ["session-state", sid] });
               }
             }
+          } else if (data.type === "queue_updated") {
+            setSessionQueuedPrompts(data.sessionId, data.items);
           } else if (data.type === "permission_requested") {
             upsertPendingPermission(data.payload);
           } else if (data.type === "permission_resolved") {
@@ -127,6 +132,8 @@ export function useRealtimeSocket(): void {
     hydratePendingPermissions,
     upsertPendingPermission,
     removePendingPermission,
+    hydrateQueuedPrompts,
+    setSessionQueuedPrompts,
     selectTurn,
   ]);
 }

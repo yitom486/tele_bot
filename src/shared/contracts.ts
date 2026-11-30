@@ -18,7 +18,28 @@ export type ConnectionStatusDto =
   | "disconnected"
   | "error";
 
-export type TurnPhaseDto = "thinking" | "tooling" | "answering" | "done" | "stopped" | "error";
+export type TurnPhaseDto =
+  | "thinking"
+  | "tooling"
+  | "answering"
+  | "done"
+  | "stopped"
+  | "interrupted"
+  | "error";
+
+export type PromptBusyModeDto = "follow_up" | "steer" | "reject";
+
+export interface QueuedPromptDto {
+  id: string;
+  sessionId: string;
+  requestId?: string | null;
+  mode: "follow_up" | "steer";
+  priority: number;
+  promptText: string;
+  displayPrompt: string;
+  attachmentCount: number;
+  createdAt: number;
+}
 
 export type AttachmentKindDto = "image" | "file";
 
@@ -299,6 +320,7 @@ export interface ToolTraceItemDto {
 }
 
 export interface LiveStreamDeltaDto {
+  turnId?: string;
   sessionId: string;
   userPrompt: string;
   attachments?: TurnAttachmentDto[];
@@ -326,11 +348,13 @@ export type WebAppRealtimeEvent =
       ok: boolean;
       activeStreams?: LiveStreamDeltaDto[];
       pendingPermissions?: PendingPermissionDto[];
+      queuedPrompts?: QueuedPromptDto[];
     }
   | { type: "session_updated"; sessionId?: string }
   | { type: "quota_updated"; sessionId: string }
   | { type: "turn_delta"; payload: LiveStreamDeltaDto }
   | { type: "turn_finished"; turnId: string; sessionId: string; turn?: TurnRecordDto }
+  | { type: "queue_updated"; sessionId: string; items: QueuedPromptDto[] }
   | { type: "permission_requested"; payload: PendingPermissionDto }
   | { type: "permission_resolved"; token: string; sessionId: string; statusText: string };
 

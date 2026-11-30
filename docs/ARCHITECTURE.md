@@ -242,7 +242,7 @@ flowchart LR
     CONTRACT["src/shared/contracts.ts · 前后端共享 DTO 与 WS 事件"] --> API["webapp/src/lib/api.ts · X-Telegram-Init-Data 自动注入"]
     API --> QUERY["TanStack Query · use-queries.ts 缓存与局部失效"]
     API --> WS["WebSocket · /ws + /ws/terminal 实时推流与终端桥接"]
-    QUERY --> STORE["Zustand · workbench-store.ts 管理选中会话与当前 Tab"]
+    QUERY --> STORE["Zustand · workbench-store.ts (含 persist 按会话草稿持久化与实时队列)"]
     WS --> STORE
 
     STORE --> VIEWS["工作台懒加载视图 · 阅读器 / 控制台 / 工作区(文件+Git+xterm终端) / 会话"]

@@ -37,7 +37,7 @@ export interface RichTurnSnapshot {
   modeLabel: string;
   approvalMode: ApprovalMode;
   contextUsage?: { used: number; size?: number } | null;
-  phase: "thinking" | "tooling" | "answering" | "done" | "stopped" | "error";
+  phase: "thinking" | "tooling" | "answering" | "done" | "stopped" | "interrupted" | "error";
   elapsedSec: number;
   thoughtText: string;
   answerMarkdown: string;

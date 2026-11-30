@@ -8,9 +8,11 @@ import type {
   CodeModeSetting,
   CreateSessionInput,
   DomainResult,
+  EnqueuePendingPromptInput,
   EventLogRecord,
   ExternalChatId,
   ExternalThreadId,
+  PendingPromptRecord,
   PermissionPromptPayload,
   PrincipalId,
   PromptImageInput,
@@ -30,6 +32,7 @@ import type {
 import type {
   LiveStreamDeltaDto,
   PendingPermissionDto,
+  QueuedPromptDto,
   QuotaInfoDto,
   RuntimeEntryDto,
   WorkspaceBrowseResponseDto,
@@ -43,6 +46,7 @@ export type AppEvent =
   | { type: "session.quota_updated"; sessionId: string }
   | { type: "turn.delta"; payload: LiveStreamDeltaDto }
   | { type: "turn.finished"; turnId: string; sessionId: string; turn?: TurnRecord | null }
+  | { type: "queue.updated"; sessionId: string; items: QueuedPromptDto[] }
   | { type: "permission.requested"; payload: PendingPermissionDto }
   | { type: "permission.resolved"; token: string; sessionId: string; statusText: string };
 
@@ -96,8 +100,20 @@ export interface SessionRepositoryPort {
   }): void;
   listEventLogs(sessionId?: string, limit?: number): EventLogRecord[];
   saveTurnRecord(input: SaveTurnInput, maxPerSession?: number): TurnRecord;
+  markInterruptedTurns(sessionId?: string): number;
   getTurnById(id: string): TurnRecord | null;
   listTurnsBySession(sessionId: string, limit?: number, offset?: number): TurnRecord[];
+  enqueuePendingPrompt(input: EnqueuePendingPromptInput): {
+    record: PendingPromptRecord;
+    deduplicated: boolean;
+  };
+  getPendingPromptByRequestId(sessionId: string, requestId: string): PendingPromptRecord | null;
+  listPendingPrompts(sessionId: string): PendingPromptRecord[];
+  listAllPendingPrompts(): PendingPromptRecord[];
+  popNextPendingPrompt(sessionId: string): PendingPromptRecord | null;
+  promotePendingPrompt(sessionId: string, queueId: string): PendingPromptRecord | null;
+  deletePendingPrompt(sessionId: string, queueId: string): boolean;
+  clearPendingPrompts(sessionId: string): number;
 }
 
 export interface AgentRuntimePort {

@@ -6,6 +6,8 @@ import type {
   MermaidExportFormat,
   MermaidExportResponseDto,
   PendingPermissionDto,
+  PromptBusyModeDto,
+  QueuedPromptDto,
   QuotaExtraWindowDto,
   QuotaInfoDto,
   QuotaWindowDto,
@@ -37,6 +39,8 @@ export type TurnRecord = TurnRecordDto;
 export type TurnAttachment = TurnAttachmentDto;
 export type TurnOutputImage = TurnOutputImageDto;
 export type PendingPermission = PendingPermissionDto;
+export type QueuedPrompt = QueuedPromptDto;
+export type PromptBusyMode = PromptBusyModeDto;
 export type BootstrapResponse = BootstrapResponseDto;
 export type WorkspaceDirEntry = WorkspaceDirEntryDto;
 export type WorkspaceFileContent = WorkspaceFileContentDto;
@@ -132,17 +136,42 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" }),
   sendPrompt: (
     id: string,
-    payload: string | { prompt?: string; attachmentIds?: string[] },
+    payload:
+      | string
+      | {
+          prompt?: string;
+          attachmentIds?: string[];
+          requestId?: string;
+          whenBusy?: PromptBusyModeDto;
+        },
   ) => {
     const body = typeof payload === "string" ? { prompt: payload } : payload;
-    return apiFetch<{ ok: boolean; accepted: boolean }>(
-      `/api/sessions/${encodeURIComponent(id)}/prompt`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-    );
+    return apiFetch<{
+      ok: boolean;
+      accepted: boolean;
+      status?: "started" | "queued";
+      queued?: boolean;
+      item?: QueuedPromptDto;
+      position?: number;
+      deduplicated?: boolean;
+      interruptedCurrent?: boolean;
+    }>(`/api/sessions/${encodeURIComponent(id)}/prompt`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
   },
+  listQueue: (id: string) =>
+    apiFetch<{ items: QueuedPromptDto[] }>(`/api/sessions/${encodeURIComponent(id)}/queue`),
+  cancelQueuedPrompt: (id: string, queueId: string) =>
+    apiFetch<{ ok: boolean; deleted: boolean; items: QueuedPromptDto[] }>(
+      `/api/sessions/${encodeURIComponent(id)}/queue/${encodeURIComponent(queueId)}`,
+      { method: "DELETE" },
+    ),
+  steerQueuedPrompt: (id: string, queueId: string) =>
+    apiFetch<{ ok: boolean; item?: QueuedPromptDto; items: QueuedPromptDto[] }>(
+      `/api/sessions/${encodeURIComponent(id)}/queue/${encodeURIComponent(queueId)}/steer`,
+      { method: "POST" },
+    ),
   uploadAttachment: (
     id: string,
     file: File,

@@ -1,5 +1,6 @@
 import {
   SessionAccessDeniedError,
+  type PendingPromptRecord,
   type PrincipalId,
   type PromptImageInput,
   type SessionRuntimeSnapshot,
@@ -11,7 +12,7 @@ import {
   sessionToChannelTarget,
   toLegacyNumericId,
 } from "../domain/rules";
-import type { ExecuteTurnParams, TurnUseCases } from "../ports/inbound";
+import type { ExecuteTurnParams, SubmitPromptResult, TurnUseCases } from "../ports/inbound";
 import type {
   AgentRuntimePort,
   ChannelRegistryPort,
@@ -19,13 +20,65 @@ import type {
   SessionRepositoryPort,
   WorkspaceFsPort,
 } from "../ports/outbound";
-import type { TurnAttachmentDto, TurnOutputImageDto } from "../shared/contracts";
+import type {
+  QueuedPromptDto,
+  TurnAttachmentDto,
+  TurnOutputImageDto,
+} from "../shared/contracts";
 import { TurnStreamCoordinator } from "./turn-stream-coordinator";
 
-export type { ExecuteTurnParams };
+export type { ExecuteTurnParams, SubmitPromptResult };
 
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 const INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+function parseJsonArraySafe<T>(raw?: string | null): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toQueuedPromptDto(record: PendingPromptRecord): QueuedPromptDto {
+  const attachments = parseJsonArraySafe<TurnAttachmentDto>(record.attachmentsJson);
+  const attachmentIds = parseJsonArraySafe<string>(record.attachmentIdsJson);
+  const images = parseJsonArraySafe<PromptImageInput>(record.imagesJson);
+  return {
+    id: record.id,
+    sessionId: record.sessionId,
+    requestId: record.requestId,
+    mode: record.mode,
+    priority: record.priority,
+    promptText: record.promptText,
+    displayPrompt: record.displayPrompt,
+    attachmentCount: Math.max(attachments.length, attachmentIds.length, images.length),
+    createdAt: record.createdAt,
+  };
+}
+
+function pendingRecordToExecuteParams(record: PendingPromptRecord): ExecuteTurnParams {
+  const attachments = parseJsonArraySafe<TurnAttachmentDto>(record.attachmentsJson);
+  const attachmentIds = parseJsonArraySafe<string>(record.attachmentIdsJson);
+  const images = parseJsonArraySafe<PromptImageInput>(record.imagesJson);
+  return {
+    channel: record.channel,
+    externalChatId: record.externalChatId || undefined,
+    inboundExternalThreadId: record.inboundExternalThreadId || undefined,
+    chatId: record.chatId ?? undefined,
+    inboundThreadId: record.inboundThreadId ?? undefined,
+    sessionId: record.sessionId,
+    promptText: record.promptText,
+    displayPrompt: record.displayPrompt,
+    attachments: attachments.length > 0 ? attachments : undefined,
+    attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+    images: images.length > 0 ? images : undefined,
+    replyToMessageId: record.replyToMessageId ?? undefined,
+    requestId: record.requestId ?? undefined,
+  };
+}
 
 export interface TurnServiceDeps {
   repo: SessionRepositoryPort;
@@ -34,14 +87,19 @@ export interface TurnServiceDeps {
   eventBus: EventBusPort;
   workspace?: WorkspaceFsPort;
   maxSavedTurnsPerSession?: number;
+  persistWithinMs?: number;
 }
 
 /**
- * Channel-agnostic turn execution, streaming coordination, cancellation, and persisted turn queries.
+ * Channel-agnostic turn execution, streaming coordination, durable follow-up/steer queue,
+ * cancellation, and persisted turn queries.
  */
 export class TurnService implements TurnUseCases {
   private readonly runningSessions = new Set<string>();
+  private readonly runningRequestIds = new Map<string, string>();
   private readonly activeCoordinators = new Map<string, TurnStreamCoordinator>();
+  private readonly steerPendingSessions = new Set<string>();
+  private readonly manualCancelSessions = new Set<string>();
   private draining = false;
   private readonly drainWaiters = new Set<() => void>();
 
@@ -87,6 +145,200 @@ export class TurnService implements TurnUseCases {
     });
   }
 
+  private emitQueueUpdated(sessionId: string): QueuedPromptDto[] {
+    const items = this.listQueuedPrompts(sessionId);
+    this.deps.eventBus.emit({ type: "queue.updated", sessionId, items });
+    return items;
+  }
+
+  listQueuedPrompts(sessionId: string): QueuedPromptDto[] {
+    return this.deps.repo.listPendingPrompts(sessionId).map(toQueuedPromptDto);
+  }
+
+  listAllQueuedPromptsForUser(userId: PrincipalId | number): QueuedPromptDto[] {
+    const all = this.deps.repo.listAllPendingPrompts();
+    const out: QueuedPromptDto[] = [];
+    for (const rec of all) {
+      const session = this.deps.repo.getSessionById(rec.sessionId);
+      if (!session || session.archived) continue;
+      if (!isSessionOwnedByUser(session, userId)) continue;
+      out.push(toQueuedPromptDto(rec));
+    }
+    return out;
+  }
+
+  cancelQueuedPrompt(sessionId: string, queueId: string): boolean {
+    const deleted = this.deps.repo.deletePendingPrompt(sessionId, queueId);
+    if (deleted) {
+      this.emitQueueUpdated(sessionId);
+    }
+    return deleted;
+  }
+
+  clearQueuedPrompts(sessionId: string): number {
+    const count = this.deps.repo.clearPendingPrompts(sessionId);
+    if (count > 0) {
+      this.emitQueueUpdated(sessionId);
+    }
+    return count;
+  }
+
+  async promoteQueuedPrompt(
+    sessionId: string,
+    queueId: string,
+  ): Promise<{ ok: boolean; item?: QueuedPromptDto }> {
+    const promoted = this.deps.repo.promotePendingPrompt(sessionId, queueId);
+    if (!promoted) {
+      return { ok: false };
+    }
+    this.emitQueueUpdated(sessionId);
+
+    if (this.runningSessions.has(sessionId)) {
+      this.manualCancelSessions.delete(sessionId);
+      this.steerPendingSessions.add(sessionId);
+      await this.cancelTurnInternal(sessionId, { isSteer: true });
+      return { ok: true, item: toQueuedPromptDto(promoted) };
+    }
+
+    if (!this.draining) {
+      const next = this.deps.repo.popNextPendingPrompt(sessionId);
+      if (next) {
+        this.emitQueueUpdated(sessionId);
+        void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
+          console.error("[tele_bot] Promoted queued turn error:", err);
+        });
+      }
+    }
+    return { ok: true, item: toQueuedPromptDto(promoted) };
+  }
+
+  recoverOnStartup(): { interruptedTurns: number; pendingSessions: string[] } {
+    const interruptedTurns = this.deps.repo.markInterruptedTurns();
+    const allPending = this.deps.repo.listAllPendingPrompts();
+    const pendingSessionSet = new Set<string>();
+    for (const item of allPending) {
+      const session = this.deps.repo.getSessionById(item.sessionId);
+      if (!session || session.archived) {
+        this.deps.repo.clearPendingPrompts(item.sessionId);
+        continue;
+      }
+      pendingSessionSet.add(item.sessionId);
+    }
+
+    const pendingSessions = [...pendingSessionSet];
+    if (!this.draining) {
+      for (const sessionId of pendingSessions) {
+        if (this.runningSessions.has(sessionId)) continue;
+        const next = this.deps.repo.popNextPendingPrompt(sessionId);
+        if (!next) continue;
+        this.emitQueueUpdated(sessionId);
+        void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
+          console.error("[tele_bot] Startup recovered queued turn error:", err);
+        });
+      }
+    }
+
+    return { interruptedTurns, pendingSessions };
+  }
+
+  async submitPrompt(params: ExecuteTurnParams): Promise<SubmitPromptResult> {
+    const { repo } = this.deps;
+    const session = repo.getSessionById(params.sessionId);
+    if (!session || session.archived) {
+      return { status: "rejected", reason: "not_found", message: "会话不存在或已归档" };
+    }
+
+    if (this.draining) {
+      return {
+        status: "rejected",
+        reason: "draining",
+        message: "服务正在平滑升级重启，请几秒后重试",
+      };
+    }
+
+    const cleanReqId = params.requestId?.trim();
+    if (cleanReqId) {
+      if (this.runningRequestIds.get(params.sessionId) === cleanReqId) {
+        return { status: "started", deduplicated: true };
+      }
+      const existingQueued = repo.getPendingPromptByRequestId(params.sessionId, cleanReqId);
+      if (existingQueued) {
+        const list = this.listQueuedPrompts(params.sessionId);
+        const idx = list.findIndex((i) => i.id === existingQueued.id);
+        return {
+          status: "queued",
+          item: toQueuedPromptDto(existingQueued),
+          position: idx >= 0 ? idx + 1 : list.length,
+          deduplicated: true,
+        };
+      }
+    }
+
+    if (this.runningSessions.has(params.sessionId)) {
+      const busyMode = params.whenBusy ?? "follow_up";
+      if (busyMode === "reject") {
+        return {
+          status: "rejected",
+          reason: "busy",
+          message: "当前会话正在生成中，请先停止或等待完成",
+        };
+      }
+
+      const displayPrompt =
+        (params.displayPrompt ?? params.promptText).trim() ||
+        (params.images?.length || params.attachments?.some((a) => a.kind === "image")
+          ? "请查看附图"
+          : params.attachments?.length || params.attachmentIds?.length
+            ? "请查看附件"
+            : "");
+
+      const { record, deduplicated } = repo.enqueuePendingPrompt({
+        sessionId: params.sessionId,
+        requestId: cleanReqId,
+        mode: busyMode === "steer" ? "steer" : "follow_up",
+        promptText: params.promptText,
+        displayPrompt,
+        attachments: params.attachments,
+        attachmentIds: params.attachmentIds,
+        images: params.images,
+        channel: params.channel ?? session.channel,
+        externalChatId: params.externalChatId ?? session.externalChatId,
+        inboundExternalThreadId: params.inboundExternalThreadId ?? session.externalThreadId,
+        chatId: params.chatId ?? session.chatId,
+        inboundThreadId: params.inboundThreadId ?? session.threadId,
+        replyToMessageId: params.replyToMessageId,
+      });
+
+      const list = this.emitQueueUpdated(params.sessionId);
+      const pos = Math.max(1, list.findIndex((i) => i.id === record.id) + 1);
+
+      if (busyMode === "steer" && !deduplicated) {
+        this.manualCancelSessions.delete(params.sessionId);
+        this.steerPendingSessions.add(params.sessionId);
+        await this.cancelTurnInternal(params.sessionId, { isSteer: true });
+        return {
+          status: "queued",
+          item: toQueuedPromptDto(record),
+          position: pos,
+          deduplicated: false,
+          interruptedCurrent: true,
+        };
+      }
+
+      return {
+        status: "queued",
+        item: toQueuedPromptDto(record),
+        position: pos,
+        deduplicated,
+      };
+    }
+
+    void this.executeTurn(params).catch((err) => {
+      console.error("[tele_bot] Background turn execution error:", err);
+    });
+    return { status: "started" };
+  }
+
   private resolveInboundTarget(
     params: ExecuteTurnParams,
     existing: ReturnType<SessionRepositoryPort["getSessionById"]>,
@@ -129,17 +381,43 @@ export class TurnService implements TurnUseCases {
     }
 
     if (this.runningSessions.has(params.sessionId)) {
-      await inboundChannel
-        ?.sendNotice({
-          target: inboundTarget,
-          markdown: "⏳ 当前会话正在执行上一轮任务，请等待完成或发送 `/stop` 中断后再试。",
-          fallbackPlain: "⏳ 当前会话正在执行上一轮任务，请等待完成或发送 /stop 中断后再试。",
-        })
-        .catch(() => undefined);
+      const busyMode = params.whenBusy ?? "follow_up";
+      if (busyMode === "reject") {
+        await inboundChannel
+          ?.sendNotice({
+            target: inboundTarget,
+            markdown: "⏳ 当前会话正在执行上一轮任务，请等待完成或发送 `/stop` 中断后再试。",
+            fallbackPlain: "⏳ 当前会话正在执行上一轮任务，请等待完成或发送 /stop 中断后再试。",
+          })
+          .catch(() => undefined);
+        return;
+      }
+
+      const queued = await this.submitPrompt({ ...params, whenBusy: busyMode });
+      if (queued.status === "queued" && !queued.deduplicated) {
+        const noticeMd = queued.interruptedCurrent
+          ? "⚡ **已插队**：正在中断当前任务并优先执行你的新指令…"
+          : `📥 **当前会话正在执行上一轮任务**，已将本条指令加入排队（第 ${queued.position} 位），本轮完成后自动执行。\n发送 \`/steer <内容>\` 可立即插队，发送 \`/queue\` 查看队列，或 \`/stop\` 停止当前任务。`;
+        const noticePlain = queued.interruptedCurrent
+          ? "⚡ 已插队，正在中断当前任务并优先执行新指令…"
+          : `📥 当前会话正在执行上一轮任务，已加入排队（第 ${queued.position} 位），完成后自动执行。发送 /steer <内容> 可立即插队，或 /stop 停止当前任务。`;
+        await inboundChannel
+          ?.sendNotice({
+            target: inboundTarget,
+            markdown: noticeMd,
+            fallbackPlain: noticePlain,
+          })
+          .catch(() => undefined);
+      }
       return;
     }
 
     this.runningSessions.add(params.sessionId);
+    const cleanReqId = params.requestId?.trim();
+    if (cleanReqId) {
+      this.runningRequestIds.set(params.sessionId, cleanReqId);
+    }
+    this.manualCancelSessions.delete(params.sessionId);
     let emittedFinished = false;
     try {
       const openRes = await runtime.openOrRestoreSession(params.sessionId);
@@ -265,6 +543,7 @@ export class TurnService implements TurnUseCases {
         attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
         repo,
         maxSavedTurnsPerSession: this.deps.maxSavedTurnsPerSession ?? 100,
+        persistWithinMs: this.deps.persistWithinMs,
         saveOutputImage,
         onLiveDelta: (payload) => eventBus.emit({ type: "turn.delta", payload }),
         onTurnFinished: (turn) => {
@@ -316,6 +595,21 @@ export class TurnService implements TurnUseCases {
         eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
       }
       this.runningSessions.delete(params.sessionId);
+      this.runningRequestIds.delete(params.sessionId);
+
+      const shouldSteerNext = this.steerPendingSessions.delete(params.sessionId);
+      const wasManualCancel = this.manualCancelSessions.delete(params.sessionId);
+
+      if (!this.draining && (shouldSteerNext || !wasManualCancel)) {
+        const next = repo.popNextPendingPrompt(params.sessionId);
+        if (next) {
+          this.emitQueueUpdated(params.sessionId);
+          void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
+            console.error("[tele_bot] Queued follow-up turn error:", err);
+          });
+        }
+      }
+
       if (this.runningSessions.size === 0 && this.drainWaiters.size > 0) {
         for (const resolve of this.drainWaiters) resolve();
         this.drainWaiters.clear();
@@ -323,9 +617,19 @@ export class TurnService implements TurnUseCases {
     }
   }
 
-  async cancelTurn(sessionId: string): Promise<void> {
+  private async cancelTurnInternal(
+    sessionId: string,
+    opts?: { isSteer?: boolean },
+  ): Promise<void> {
+    if (!opts?.isSteer) {
+      this.manualCancelSessions.add(sessionId);
+    }
     this.activeCoordinators.get(sessionId)?.markCancelledByUser();
     await this.deps.runtime.cancelTurn(sessionId);
+  }
+
+  async cancelTurn(sessionId: string): Promise<void> {
+    await this.cancelTurnInternal(sessionId, { isSteer: false });
   }
 
   listTurns(sessionId: string, limit = 30, offset = 0): TurnRecord[] {

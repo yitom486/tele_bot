@@ -36,7 +36,10 @@
 | `POST` | `/api/sessions/:id/quota/refresh` | Telegram `initData` | 刷新当前运行时配额并广播 `quota_updated` 事件 |
 | `POST` | `/api/sessions/:id/reconnect` | Telegram `initData` | 强制重连当前会话的 ACP 运行时 |
 | `POST` | `/api/sessions/:id/stop` | Telegram `initData` | 中断当前正在生成的回合 |
-| `POST` | `/api/sessions/:id/prompt` | Telegram `initData` | 向指定会话发送新 Prompt（支持 `{ prompt?, attachmentIds? }`，异步执行立即返回 `202 Accepted`） |
+| `POST` | `/api/sessions/:id/prompt` | Telegram `initData` | 向指定会话发送新 Prompt（支持 `{ prompt?, attachmentIds?, requestId?, whenBusy?: "follow_up" \| "steer" \| "reject" }`；空闲时立即执行、忙碌时默认持久化排队 `follow_up` 或中断插队 `steer`，返回 `202 Accepted`；`whenBusy: "reject"` 时忙碌返回 `409`） |
+| `GET` | `/api/sessions/:id/queue` | Telegram `initData` | 查询当前会话的持久化排队队列（按优先级与入队时间排序） |
+| `DELETE` | `/api/sessions/:id/queue/:queueId` | Telegram `initData` | 撤回单条排队中的指令并广播 `queue_updated` |
+| `POST` | `/api/sessions/:id/queue/:queueId/steer` | Telegram `initData` | 将指定排队指令提升为最高优先级并中断当前回合立即插队执行（会话空闲时直接启动） |
 | `POST` | `/api/sessions/:id/attachments` | Telegram `initData` | `multipart/form-data` 上传图片或任意文件至工作区 `.tele_bot_uploads/`（单图 ≤15MB / 文件 ≤25MB） |
 | `GET` | `/api/sessions/:id/attachments/:attachmentId` | Telegram `initData` | 按会话归属校验读取用户上传附件或 Agent 生成图片（光栅图安全内联，SVG 等强制附件下载 + `sandbox` CSP） |
 | `GET` | `/api/sessions/:id/permissions` | Telegram `initData` | 查询当前会话待处理的工具权限审批列表 |
@@ -55,10 +58,11 @@
 
 ### 1.3 WebSocket 实时事件与交互式终端协议（`/ws` & `/ws/terminal`）
 
-1. **实时状态总线（`/ws?initData=...`）**：服务端仅推送当前已鉴权用户的 `hello`（含 `activeStreams` 与 `pendingPermissions`）及增量事件（[`src/shared/contracts.ts`](../src/shared/contracts.ts)）：
-   - `{"type":"hello","ok":true,"activeStreams":[...],"pendingPermissions":[...]}`
+1. **实时状态总线（`/ws?initData=...`）**：服务端仅推送当前已鉴权用户的 `hello`（含 `activeStreams`、`pendingPermissions` 与 `queuedPrompts`）及增量事件（[`src/shared/contracts.ts`](../src/shared/contracts.ts)）：
+   - `{"type":"hello","ok":true,"activeStreams":[...],"pendingPermissions":[...],"queuedPrompts":[...]}`
    - `{"type":"turn_delta","payload":{...}}`
    - `{"type":"turn_finished","turnId":"...","sessionId":"...","turn":{...}}`
+   - `{"type":"queue_updated","sessionId":"...","items":[...]}`
    - `{"type":"permission_requested","payload":{...}}`
    - `{"type":"permission_resolved","token":"...","sessionId":"...","statusText":"..."}`
    - `{"type":"session_updated","sessionId":"..."}`

@@ -227,8 +227,25 @@ export function useSessionMutations(sessionId: string | null) {
   });
 
   const sendPrompt = useMutation({
-    mutationFn: (payload: string | { prompt?: string; attachmentIds?: string[] }) =>
-      api.sendPrompt(sessionId!, payload),
+    mutationFn: (
+      payload:
+        | string
+        | {
+            prompt?: string;
+            attachmentIds?: string[];
+            requestId?: string;
+            whenBusy?: "follow_up" | "steer" | "reject";
+          },
+    ) => api.sendPrompt(sessionId!, payload),
+    onSuccess: () => invalidateSession(),
+  });
+
+  const cancelQueuedPrompt = useMutation({
+    mutationFn: (queueId: string) => api.cancelQueuedPrompt(sessionId!, queueId),
+  });
+
+  const steerQueuedPrompt = useMutation({
+    mutationFn: (queueId: string) => api.steerQueuedPrompt(sessionId!, queueId),
     onSuccess: () => invalidateSession(),
   });
 
@@ -268,6 +285,8 @@ export function useSessionMutations(sessionId: string | null) {
     reconnect,
     stopTurn,
     sendPrompt,
+    cancelQueuedPrompt,
+    steerQueuedPrompt,
     respondPermission,
     renameSession,
     setActiveSession,

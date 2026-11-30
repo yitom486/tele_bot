@@ -132,6 +132,8 @@ export type ThreadComponents = {
     | undefined;
   TaskGroup?: ComponentType<{ group: ThreadGroupPart }> | undefined;
   ComposerExtra?: ComponentType | undefined;
+  ComposerTop?: ComponentType | undefined;
+  ComposerBusyActions?: ComponentType | undefined;
 };
 
 const messageGroupBy = groupPartByType({
@@ -246,7 +248,7 @@ const ThreadRoot: FC<{
   scrollerKey?: string | null | undefined;
   scrollToBottomSignal?: number | undefined;
 }> = ({ isEmpty, autoFocus, scrollerKey, scrollToBottomSignal }) => {
-  const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
+  const { Welcome = ThreadWelcome, ComposerTop } = useContext(ThreadComponentsContext);
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const viewportElRef = useRef<HTMLElement | null>(null);
 
@@ -314,8 +316,9 @@ const ThreadRoot: FC<{
         data-slot="aui_thread-footer"
         className="aui-thread-viewport-footer bg-background shrink-0 px-3 sm:px-4 pt-2 pb-3 md:pb-4"
       >
-        <div className="mx-auto flex w-full max-w-(--thread-max-width) flex-col gap-3">
+        <div className="mx-auto flex w-full max-w-(--thread-max-width) flex-col gap-2">
           <ThreadFollowupSuggestions />
+          {ComposerTop ? <ComposerTop /> : null}
           <Composer autoFocus={autoFocus} />
           <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
             <ThreadSuggestions />
@@ -546,7 +549,8 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
 };
 
 const ComposerAction: FC = () => {
-  const { ComposerExtra } = useContext(ThreadComponentsContext);
+  const { ComposerExtra, ComposerBusyActions } = useContext(ThreadComponentsContext);
+  const isRunning = useAuiState((s) => s.thread.isRunning);
   // The stop control only cancels the send while no run it could stop is going.
   const isSending = useAuiState(
     (s) =>
@@ -565,6 +569,7 @@ const ComposerAction: FC = () => {
         <ComposerAddAttachment />
       )}
       <div className="flex shrink-0 items-center gap-1.5">
+        {isRunning && ComposerBusyActions ? <ComposerBusyActions /> : null}
         <AuiIf condition={(s) => s.thread.capabilities.dictation}>
           <AuiIf condition={(s) => s.composer.dictation == null}>
             <ComposerPrimitive.Dictate render={<TooltipIconButton tooltip="Voice input" side="bottom" type="button" variant="ghost" size="icon" className="aui-composer-dictate text-muted-foreground hover:text-foreground size-7 rounded-full" aria-label="Start voice input" />}><MicIcon className="aui-composer-dictate-icon size-4" /></ComposerPrimitive.Dictate>

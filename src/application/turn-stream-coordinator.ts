@@ -16,11 +16,14 @@ import type {
 } from "../shared/contracts";
 
 export interface TurnStreamCoordinatorDeps {
+  turnId?: string;
   view: SessionRuntimeSnapshot;
   userPrompt?: string;
   attachments?: TurnAttachmentDto[];
   repo?: SessionRepositoryPort;
   maxSavedTurnsPerSession?: number;
+  /** Throttle interval (ms) for durable in-progress SQLite snapshots; <= 0 disables. Default 1500ms. */
+  persistWithinMs?: number;
   saveOutputImage?: (img: {
     mimeType: string;
     data: string;
@@ -37,9 +40,11 @@ export interface TurnStreamCoordinatorDeps {
  * - Maintains append-only chronological segments (`thought`, `text`, `tool`, `image`)
  * - Emits synchronous 0ms live deltas for WebSocket / Mini App consumers
  * - Drives optional periodic thinking ticks and channel delivery callbacks
+ * - Performs deferred progress commits to SQLite during streaming so crashes keep partial output
  * - Persists completed/stopped/errored TurnRecord rows to SQLite
  */
 export class TurnStreamCoordinator {
+  readonly turnId: string;
   private readonly startedAt = Date.now();
   private thoughtText = "";
   private answerMarkdown = "";
@@ -56,8 +61,12 @@ export class TurnStreamCoordinator {
   private cancelledByUser = false;
   private finished = false;
   private thinkingTickTimer: ReturnType<typeof setInterval> | null = null;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private dirtyForPersist = false;
 
-  constructor(private readonly deps: TurnStreamCoordinatorDeps) {}
+  constructor(private readonly deps: TurnStreamCoordinatorDeps) {
+    this.turnId = deps.turnId ?? crypto.randomUUID();
+  }
 
   start(): void {
     this.emitLiveDelta();
@@ -86,6 +95,54 @@ export class TurnStreamCoordinator {
       clearInterval(this.thinkingTickTimer);
       this.thinkingTickTimer = null;
     }
+  }
+
+  private stopPersistTimer(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+  }
+
+  private scheduleDeferredPersist(): void {
+    if (this.finished || !this.deps.repo) return;
+    const persistMs = this.deps.persistWithinMs ?? 1500;
+    if (persistMs <= 0) return;
+    this.dirtyForPersist = true;
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      if (this.finished || !this.dirtyForPersist || !this.deps.repo) return;
+      this.dirtyForPersist = false;
+      this.persistSnapshot(this.phase);
+    }, persistMs);
+    this.persistTimer.unref?.();
+  }
+
+  private persistSnapshot(phase: TurnPhaseDto, errorMessage?: string): TurnRecord | null {
+    if (!this.deps.repo) return null;
+    const snapshot = this.buildSnapshot(phase, errorMessage);
+    return this.deps.repo.saveTurnRecord(
+      {
+        id: this.turnId,
+        sessionId: this.deps.view.record.id,
+        userPrompt: this.deps.userPrompt ?? "",
+        answerMarkdown: snapshot.answerMarkdown,
+        thoughtText: snapshot.thoughtText,
+        tools: snapshot.tools,
+        plan: snapshot.plan,
+        attachments: snapshot.attachments,
+        outputImages: snapshot.outputImages,
+        segments: snapshot.segments,
+        modelLabel: snapshot.modelLabel,
+        thinkingLabel: snapshot.thinkingLabel,
+        modeLabel: snapshot.modeLabel,
+        phase: snapshot.phase,
+        elapsedSec: snapshot.elapsedSec,
+        errorMessage: snapshot.errorMessage ?? null,
+      },
+      this.deps.maxSavedTurnsPerSession ?? 100,
+    );
   }
 
   private appendTextSegment(kind: "thought" | "text", text: string): TurnSegmentDeltaDto | undefined {
@@ -125,6 +182,7 @@ export class TurnStreamCoordinator {
     }
     this.ensureToolSegment(id);
     this.phase = "tooling";
+    this.scheduleDeferredPersist();
     this.emitLiveDelta();
     this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
   }
@@ -137,6 +195,7 @@ export class TurnStreamCoordinator {
         this.thoughtText += event.text;
         const segmentDelta = this.appendTextSegment("thought", event.text);
         if (!this.answerMarkdown) this.phase = "thinking";
+        this.scheduleDeferredPersist();
         this.emitLiveDelta({ thoughtDelta: event.text, segmentDelta });
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
@@ -147,6 +206,7 @@ export class TurnStreamCoordinator {
         const segmentDelta = this.appendTextSegment("text", event.text);
         this.phase = "answering";
         this.stopThinkingTickTimer();
+        this.scheduleDeferredPersist();
         this.emitLiveDelta({ answerDelta: event.text, segmentDelta });
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
@@ -162,6 +222,7 @@ export class TurnStreamCoordinator {
               if (saved) {
                 this.savedOutputImages.push(saved);
                 this.segments.push({ type: "image", id: `seg-img-${saved.id}`, image: saved });
+                this.scheduleDeferredPersist();
                 this.emitLiveDelta();
               }
             })
@@ -188,6 +249,7 @@ export class TurnStreamCoordinator {
         }
         this.ensureToolSegment(event.toolCallId);
         if (!this.answerMarkdown) this.phase = "tooling";
+        this.scheduleDeferredPersist();
         this.emitLiveDelta();
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
@@ -211,6 +273,7 @@ export class TurnStreamCoordinator {
           if (event.detail) this.tools[idx].detail = event.detail;
         }
         this.ensureToolSegment(event.toolCallId);
+        this.scheduleDeferredPersist();
         this.emitLiveDelta();
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
@@ -218,6 +281,7 @@ export class TurnStreamCoordinator {
 
       case "plan_update":
         this.plan = event.entries;
+        this.scheduleDeferredPersist();
         this.emitLiveDelta();
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
@@ -226,6 +290,7 @@ export class TurnStreamCoordinator {
         const line = `\n[Notice] ${event.text}\n`;
         this.thoughtText += line;
         const segmentDelta = this.appendTextSegment("thought", line);
+        this.scheduleDeferredPersist();
         this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
@@ -241,6 +306,7 @@ export class TurnStreamCoordinator {
     if (this.finished || !this.deps.onLiveDelta) return;
     const elapsedSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 1000));
     this.deps.onLiveDelta({
+      turnId: this.turnId,
       sessionId: this.deps.view.record.id,
       userPrompt: this.deps.userPrompt ?? "",
       ...(this.deps.attachments?.length ? { attachments: this.deps.attachments } : {}),
@@ -297,6 +363,8 @@ export class TurnStreamCoordinator {
     if (this.finished) return null;
     this.finished = true;
     this.stopThinkingTickTimer();
+    this.stopPersistTimer();
+    this.dirtyForPersist = false;
 
     try {
       if (this.pendingImageSaves.length > 0) {
@@ -312,30 +380,10 @@ export class TurnStreamCoordinator {
           : "error";
 
       const snapshot = this.buildSnapshot(finalPhase, outcome.ok ? undefined : outcome.error);
-
-      let savedTurn: TurnRecord | null = null;
-      if (this.deps.repo) {
-        savedTurn = this.deps.repo.saveTurnRecord(
-          {
-            sessionId: this.deps.view.record.id,
-            userPrompt: this.deps.userPrompt ?? "",
-            answerMarkdown: snapshot.answerMarkdown,
-            thoughtText: snapshot.thoughtText,
-            tools: snapshot.tools,
-            plan: snapshot.plan,
-            attachments: snapshot.attachments,
-            outputImages: snapshot.outputImages,
-            segments: snapshot.segments,
-            modelLabel: snapshot.modelLabel,
-            thinkingLabel: snapshot.thinkingLabel,
-            modeLabel: snapshot.modeLabel,
-            phase: snapshot.phase,
-            elapsedSec: snapshot.elapsedSec,
-            errorMessage: snapshot.errorMessage ?? null,
-          },
-          this.deps.maxSavedTurnsPerSession ?? 100,
-        );
-      }
+      const savedTurn = this.persistSnapshot(
+        finalPhase,
+        outcome.ok ? undefined : outcome.error,
+      );
       this.deps.onTurnFinished?.(savedTurn);
 
       await this.deps.delivery?.onFinish?.({

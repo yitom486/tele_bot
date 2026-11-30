@@ -65,6 +65,8 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
       `- \`/cmds\` / \`/run <name> [args]\` — 查看并调用 Agent 原生斜杠命令`,
       `- \`/sessions\` — 查看/切换全部活跃会话与直达话题`,
       `- \`/stop\` — 立即中断当前正在生成的回复`,
+      `- \`/steer <内容>\` — 立即中断当前任务并插队优先执行新指令`,
+      `- \`/queue [clear]\` — 查看或清空当前会话的持久化排队队列`,
       `- \`/auth\` — 查看当前运行时认证状态与登录方法`,
       `- \`/archive\` — 关闭并归档当前话题会话`,
     ].join("\n");
@@ -270,6 +272,79 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
       threadId: getThreadId(ctx),
       richMessage: { markdown: "⏹ 已发送停止信号给当前 Agent 会话。" },
       fallbackPlain: "⏹ 已发送停止信号。",
+      preferRich: config.telegram.preferRichMessages,
+    });
+  });
+
+  bot.command("steer", async (ctx) => {
+    const session = await requireCurrentSession(ctx);
+    if (!session) return;
+    const text = ctx.match?.trim() ?? "";
+    if (!text) {
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: "用法：`/steer <新指令>`（立即中断当前任务并插队优先执行）" },
+        fallbackPlain: "用法：/steer <新指令>（立即中断当前任务并插队优先执行）",
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+    hctx.dispatchTurn({
+      chatId: ctx.chat.id,
+      inboundThreadId: getThreadId(ctx),
+      sessionId: session.id,
+      promptText: text,
+      displayPrompt: text,
+      replyToMessageId: ctx.message?.message_id,
+      whenBusy: "steer",
+    });
+  });
+
+  bot.command("queue", async (ctx) => {
+    const session = await requireCurrentSession(ctx);
+    if (!session) return;
+    const arg = ctx.match?.trim().toLowerCase() ?? "";
+    if (arg === "clear") {
+      const removed = turnService.clearQueuedPrompts(session.id);
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: `🧹 已清空当前会话排队队列（共移除 ${removed} 条）。` },
+        fallbackPlain: `🧹 已清空当前会话排队队列（共移除 ${removed} 条）。`,
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+
+    const items = turnService.listQueuedPrompts(session.id);
+    if (items.length === 0) {
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: "📭 当前会话暂无排队中的指令。" },
+        fallbackPlain: "📭 当前会话暂无排队中的指令。",
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+
+    const lines = items.map((item, idx) => {
+      const tag = item.mode === "steer" ? "⚡ 插队" : "⏳ 排队";
+      const preview = item.displayPrompt.replace(/\s+/g, " ").slice(0, 80);
+      return `${idx + 1}. ${tag} — ${preview}${item.displayPrompt.length > 80 ? "…" : ""}`;
+    });
+    const md = [
+      `### 📋 当前会话排队队列（${items.length} 条）`,
+      ...lines,
+      "",
+      "发送 `/queue clear` 可清空队列，或在 Mini App 中直接插队 / 撤回单条。",
+    ].join("\n");
+    await sendRichMessageSafe(bot.api, {
+      chatId: ctx.chat.id,
+      threadId: getThreadId(ctx),
+      richMessage: { markdown: md },
+      fallbackPlain: md.replace(/[#`*]/g, ""),
       preferRich: config.telegram.preferRichMessages,
     });
   });

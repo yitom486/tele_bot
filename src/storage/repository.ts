@@ -4,9 +4,11 @@ import type { ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
   ChannelId,
   CreateSessionInput,
+  EnqueuePendingPromptInput,
   EventLogRecord,
   ExternalChatId,
   ExternalThreadId,
+  PendingPromptRecord,
   PrincipalId,
   RecentWorkspaceStat,
   SaveTurnInput,
@@ -546,7 +548,22 @@ export class BotRepository implements SessionRepositoryPort {
           tools_json, plan_json, attachments_json, output_images_json, segments_json,
           model_label, thinking_label, mode_label,
           phase, elapsed_sec, error_message, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          user_prompt = excluded.user_prompt,
+          answer_markdown = excluded.answer_markdown,
+          thought_text = excluded.thought_text,
+          tools_json = excluded.tools_json,
+          plan_json = excluded.plan_json,
+          attachments_json = excluded.attachments_json,
+          output_images_json = excluded.output_images_json,
+          segments_json = excluded.segments_json,
+          model_label = excluded.model_label,
+          thinking_label = excluded.thinking_label,
+          mode_label = excluded.mode_label,
+          phase = excluded.phase,
+          elapsed_sec = excluded.elapsed_sec,
+          error_message = excluded.error_message`,
       )
       .run(
         id,
@@ -579,6 +596,28 @@ export class BotRepository implements SessionRepositoryPort {
     }
 
     return this.getTurnById(id)!;
+  }
+
+  markInterruptedTurns(sessionId?: string): number {
+    const message = "服务意外中断，已保留中断前落盘的部分进度";
+    const result = sessionId
+      ? this.db
+          .query(
+            `UPDATE turns
+             SET phase = 'interrupted',
+                 error_message = COALESCE(error_message, ?)
+             WHERE session_id = ? AND phase IN ('thinking', 'tooling', 'answering')`,
+          )
+          .run(message, sessionId)
+      : this.db
+          .query(
+            `UPDATE turns
+             SET phase = 'interrupted',
+                 error_message = COALESCE(error_message, ?)
+             WHERE phase IN ('thinking', 'tooling', 'answering')`,
+          )
+          .run(message);
+    return Number(result.changes ?? 0);
   }
 
   getTurnById(id: string): TurnRecord | null {
@@ -668,5 +707,196 @@ export class BotRepository implements SessionRepositoryPort {
       errorMessage: row.error_message,
       createdAt: row.created_at,
     }));
+  }
+
+  private mapPendingPromptRow(row: {
+    id: string;
+    session_id: string;
+    request_id: string | null;
+    mode: string;
+    priority: number;
+    prompt_text: string;
+    display_prompt: string;
+    attachments_json: string;
+    attachment_ids_json: string;
+    images_json: string;
+    channel: string;
+    external_chat_id: string;
+    inbound_external_thread_id: string;
+    chat_id: number | null;
+    inbound_thread_id: number | null;
+    reply_to_message_id: string | null;
+    created_at: number;
+  }): PendingPromptRecord {
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      requestId: row.request_id,
+      mode: row.mode === "steer" ? "steer" : "follow_up",
+      priority: row.priority,
+      promptText: row.prompt_text,
+      displayPrompt: row.display_prompt,
+      attachmentsJson: row.attachments_json ?? "[]",
+      attachmentIdsJson: row.attachment_ids_json ?? "[]",
+      imagesJson: row.images_json ?? "[]",
+      channel: row.channel || "telegram",
+      externalChatId: row.external_chat_id ?? "",
+      inboundExternalThreadId: row.inbound_external_thread_id ?? "",
+      chatId: row.chat_id,
+      inboundThreadId: row.inbound_thread_id,
+      replyToMessageId: row.reply_to_message_id,
+      createdAt: row.created_at,
+    };
+  }
+
+  getPendingPromptByRequestId(sessionId: string, requestId: string): PendingPromptRecord | null {
+    const clean = requestId.trim();
+    if (!clean) return null;
+    const row = this.db
+      .query<any, [string, string]>(
+        "SELECT * FROM pending_prompts WHERE session_id = ? AND request_id = ?",
+      )
+      .get(sessionId, clean);
+    return row ? this.mapPendingPromptRow(row) : null;
+  }
+
+  enqueuePendingPrompt(input: EnqueuePendingPromptInput): {
+    record: PendingPromptRecord;
+    deduplicated: boolean;
+  } {
+    const cleanReqId = input.requestId?.trim() || null;
+    if (cleanReqId) {
+      const existing = this.getPendingPromptByRequestId(input.sessionId, cleanReqId);
+      if (existing) {
+        return { record: existing, deduplicated: true };
+      }
+    }
+
+    const id = input.id ?? randomUUID();
+    const now = Date.now();
+    let priority = input.priority ?? 0;
+    if (input.mode === "steer" && input.priority === undefined) {
+      const maxRow = this.db
+        .query<{ max_p: number | null }, [string]>(
+          "SELECT MAX(priority) AS max_p FROM pending_prompts WHERE session_id = ?",
+        )
+        .get(input.sessionId);
+      priority = Math.max(0, maxRow?.max_p ?? 0) + 1;
+    }
+
+    this.db
+      .query(
+        `INSERT INTO pending_prompts (
+          id, session_id, request_id, mode, priority,
+          prompt_text, display_prompt,
+          attachments_json, attachment_ids_json, images_json,
+          channel, external_chat_id, inbound_external_thread_id,
+          chat_id, inbound_thread_id, reply_to_message_id,
+          created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.sessionId,
+        cleanReqId,
+        input.mode,
+        priority,
+        input.promptText,
+        input.displayPrompt,
+        JSON.stringify(input.attachments ?? []),
+        JSON.stringify(input.attachmentIds ?? []),
+        JSON.stringify(input.images ?? []),
+        input.channel ?? "telegram",
+        input.externalChatId ?? "",
+        input.inboundExternalThreadId ?? "",
+        input.chatId ?? null,
+        input.inboundThreadId ?? null,
+        input.replyToMessageId !== undefined ? String(input.replyToMessageId) : null,
+        now,
+      );
+
+    const inserted = this.db
+      .query<any, [string]>("SELECT * FROM pending_prompts WHERE id = ?")
+      .get(id);
+    return { record: this.mapPendingPromptRow(inserted), deduplicated: false };
+  }
+
+  listPendingPrompts(sessionId: string): PendingPromptRecord[] {
+    const rows = this.db
+      .query<any, [string]>(
+        `SELECT * FROM pending_prompts
+         WHERE session_id = ?
+         ORDER BY priority DESC, created_at ASC, rowid ASC`,
+      )
+      .all(sessionId);
+    return rows.map((r) => this.mapPendingPromptRow(r));
+  }
+
+  listAllPendingPrompts(): PendingPromptRecord[] {
+    const rows = this.db
+      .query<any, []>(
+        `SELECT * FROM pending_prompts
+         ORDER BY session_id ASC, priority DESC, created_at ASC, rowid ASC`,
+      )
+      .all();
+    return rows.map((r) => this.mapPendingPromptRow(r));
+  }
+
+  popNextPendingPrompt(sessionId: string): PendingPromptRecord | null {
+    const tx = this.db.transaction(() => {
+      const row = this.db
+        .query<any, [string]>(
+          `SELECT * FROM pending_prompts
+           WHERE session_id = ?
+           ORDER BY priority DESC, created_at ASC, rowid ASC
+           LIMIT 1`,
+        )
+        .get(sessionId);
+      if (!row) return null;
+      this.db.query("DELETE FROM pending_prompts WHERE id = ?").run(row.id);
+      return this.mapPendingPromptRow(row);
+    });
+    return tx();
+  }
+
+  promotePendingPrompt(sessionId: string, queueId: string): PendingPromptRecord | null {
+    const tx = this.db.transaction(() => {
+      const existing = this.db
+        .query<any, [string, string]>(
+          "SELECT * FROM pending_prompts WHERE session_id = ? AND id = ?",
+        )
+        .get(sessionId, queueId);
+      if (!existing) return null;
+      const maxRow = this.db
+        .query<{ max_p: number | null }, [string]>(
+          "SELECT MAX(priority) AS max_p FROM pending_prompts WHERE session_id = ?",
+        )
+        .get(sessionId);
+      const nextPriority = Math.max(0, maxRow?.max_p ?? 0) + 1;
+      this.db
+        .query(
+          "UPDATE pending_prompts SET mode = 'steer', priority = ? WHERE session_id = ? AND id = ?",
+        )
+        .run(nextPriority, sessionId, queueId);
+      const updated = this.db
+        .query<any, [string]>("SELECT * FROM pending_prompts WHERE id = ?")
+        .get(queueId);
+      return updated ? this.mapPendingPromptRow(updated) : null;
+    });
+    return tx();
+  }
+
+  deletePendingPrompt(sessionId: string, queueId: string): boolean {
+    const res = this.db
+      .query("DELETE FROM pending_prompts WHERE session_id = ? AND id = ?")
+      .run(sessionId, queueId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  clearPendingPrompts(sessionId: string): number {
+    const res = this.db
+      .query("DELETE FROM pending_prompts WHERE session_id = ?")
+      .run(sessionId);
+    return Number(res.changes ?? 0);
   }
 }

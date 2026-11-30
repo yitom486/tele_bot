@@ -16,6 +16,8 @@ import type {
   BootstrapResponseDto,
   MermaidExportFormat,
   PendingPermissionDto,
+  PromptBusyModeDto,
+  QueuedPromptDto,
   QuotaInfoDto,
   RuntimeEntryDto,
   SessionSummaryDto,
@@ -77,7 +79,24 @@ export interface ExecuteTurnParams {
   attachments?: TurnAttachmentDto[];
   attachmentIds?: string[];
   replyToMessageId?: string | number;
+  requestId?: string;
+  whenBusy?: PromptBusyModeDto;
 }
+
+export type SubmitPromptResult =
+  | { status: "started"; deduplicated?: boolean }
+  | {
+      status: "queued";
+      item: QueuedPromptDto;
+      position: number;
+      deduplicated: boolean;
+      interruptedCurrent?: boolean;
+    }
+  | {
+      status: "rejected";
+      reason: "busy" | "draining" | "not_found";
+      message: string;
+    };
 
 export interface ExternalNotificationInput {
   sessionId?: string;
@@ -141,7 +160,17 @@ export interface SessionUseCases {
 
 export interface TurnUseCases {
   executeTurn(params: ExecuteTurnParams): Promise<void>;
+  submitPrompt(params: ExecuteTurnParams): Promise<SubmitPromptResult>;
   cancelTurn(sessionId: string): Promise<void>;
+  listQueuedPrompts(sessionId: string): QueuedPromptDto[];
+  listAllQueuedPromptsForUser(userId: PrincipalId | number): QueuedPromptDto[];
+  cancelQueuedPrompt(sessionId: string, queueId: string): boolean;
+  promoteQueuedPrompt(
+    sessionId: string,
+    queueId: string,
+  ): Promise<{ ok: boolean; item?: QueuedPromptDto }>;
+  clearQueuedPrompts(sessionId: string): number;
+  recoverOnStartup(): { interruptedTurns: number; pendingSessions: string[] };
   isSessionTurnRunning(sessionId: string): boolean;
   getActiveTurnCount(): number;
   isDraining(): boolean;

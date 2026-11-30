@@ -1,6 +1,51 @@
 import { create } from "zustand";
-import type { LiveStreamDeltaDto, PendingPermissionDto, TurnSegmentDto } from "@shared/contracts";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import type {
+  LiveStreamDeltaDto,
+  PendingPermissionDto,
+  QueuedPromptDto,
+  TurnSegmentDto,
+} from "@shared/contracts";
 import { getDeepLinkParams } from "@/lib/platform";
+
+const MAX_PERSISTED_DRAFTS = 50;
+const MAX_SINGLE_DRAFT_CHARS = 100_000;
+
+const safeDraftStorage: StateStorage = {
+  getItem: (name) => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.localStorage.getItem(name);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(name, value);
+    } catch {
+      // ignore storage quota / private mode errors
+    }
+  },
+  removeItem: (name) => {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.removeItem(name);
+    } catch {
+      // ignore
+    }
+  },
+};
+
+function pruneDraftsMap(drafts: Record<string, string>): Record<string, string> {
+  const entries = Object.entries(drafts).filter(([, v]) => v.length > 0);
+  const sliced =
+    entries.length > MAX_PERSISTED_DRAFTS
+      ? entries.slice(entries.length - MAX_PERSISTED_DRAFTS)
+      : entries;
+  return Object.fromEntries(sliced);
+}
 
 function reconcileSegments(
   prev: TurnSegmentDto[] | undefined,
@@ -37,6 +82,8 @@ interface WorkbenchStore {
   wsConnected: boolean;
   liveStreams: Record<string, LiveStreamState>;
   pendingPermissions: Record<string, PendingPermissionDto>;
+  queuedPrompts: Record<string, QueuedPromptDto[]>;
+  composerDrafts: Record<string, string>;
   pendingComposerDraft: string | null;
 
   setActiveTab: (tab: WorkbenchTab) => void;
@@ -52,125 +99,187 @@ interface WorkbenchStore {
   hydratePendingPermissions: (items: PendingPermissionDto[]) => void;
   upsertPendingPermission: (item: PendingPermissionDto) => void;
   removePendingPermission: (token: string) => void;
+  hydrateQueuedPrompts: (items: QueuedPromptDto[]) => void;
+  setSessionQueuedPrompts: (sessionId: string, items: QueuedPromptDto[]) => void;
+  setComposerDraft: (sessionId: string, text: string) => void;
+  clearComposerDraft: (sessionId: string) => void;
   setPendingComposerDraft: (text: string | null) => void;
 }
 
 const initialDeepLink = getDeepLinkParams();
 
-export const useWorkbenchStore = create<WorkbenchStore>((set) => ({
-  activeTab: "reader",
-  selectedSessionId: initialDeepLink.sessionId ?? null,
-  selectedTurnId: initialDeepLink.turnId ?? null,
-  currentDir: "",
-  openFilePath: null,
-  sessionSearch: "",
-  wsConnected: false,
-  liveStreams: {},
-  pendingPermissions: {},
-  pendingComposerDraft: null,
+export const useWorkbenchStore = create<WorkbenchStore>()(
+  persist(
+    (set) => ({
+      activeTab: "reader",
+      selectedSessionId: initialDeepLink.sessionId ?? null,
+      selectedTurnId: initialDeepLink.turnId ?? null,
+      currentDir: "",
+      openFilePath: null,
+      sessionSearch: "",
+      wsConnected: false,
+      liveStreams: {},
+      pendingPermissions: {},
+      queuedPrompts: {},
+      composerDrafts: {},
+      pendingComposerDraft: null,
 
-  setActiveTab: (activeTab) => set({ activeTab }),
-  selectSession: (selectedSessionId) =>
-    set((s) => ({
-      selectedSessionId,
-      selectedTurnId: s.selectedSessionId === selectedSessionId ? s.selectedTurnId : null,
-      currentDir: s.selectedSessionId === selectedSessionId ? s.currentDir : "",
-      openFilePath: s.selectedSessionId === selectedSessionId ? s.openFilePath : null,
-    })),
-  selectTurn: (selectedTurnId) => set({ selectedTurnId }),
-  setCurrentDir: (currentDir) => set({ currentDir }),
-  setOpenFilePath: (openFilePath) => set({ openFilePath }),
-  setSessionSearch: (sessionSearch) => set({ sessionSearch }),
-  setWsConnected: (wsConnected) => set({ wsConnected }),
-  hydrateLiveStreams: (streams) =>
-    set(() => {
-      const next: Record<string, LiveStreamState> = {};
-      for (const s of streams) {
-        next[s.sessionId] = s;
-      }
-      return { liveStreams: next };
-    }),
-  upsertLiveStream: (payload) =>
-    set((s) => {
-      const prev = s.liveStreams[payload.sessionId];
-      if (payload.incremental) {
-        const mergedThought = (prev?.thoughtText ?? "") + (payload.thoughtDelta ?? payload.thoughtText ?? "");
-        const mergedAnswer = (prev?.answerMarkdown ?? "") + (payload.answerDelta ?? payload.answerMarkdown ?? "");
-        let mergedSegments = prev?.segments;
-        if (payload.segmentDelta) {
-          const { index, id, type, delta } = payload.segmentDelta;
-          const base = mergedSegments ?? [];
-          const target = base[index];
-          if (target && target.id === id && target.type === type) {
-            mergedSegments = base.slice();
-            mergedSegments[index] = { ...target, text: target.text + delta };
-          } else if (index === base.length) {
-            mergedSegments = [...base, { type, id, text: delta }];
-          } else if (payload.segments) {
-            mergedSegments = reconcileSegments(base, payload.segments);
+      setActiveTab: (activeTab) => set({ activeTab }),
+      selectSession: (selectedSessionId) =>
+        set((s) => ({
+          selectedSessionId,
+          selectedTurnId: s.selectedSessionId === selectedSessionId ? s.selectedTurnId : null,
+          currentDir: s.selectedSessionId === selectedSessionId ? s.currentDir : "",
+          openFilePath: s.selectedSessionId === selectedSessionId ? s.openFilePath : null,
+        })),
+      selectTurn: (selectedTurnId) => set({ selectedTurnId }),
+      setCurrentDir: (currentDir) => set({ currentDir }),
+      setOpenFilePath: (openFilePath) => set({ openFilePath }),
+      setSessionSearch: (sessionSearch) => set({ sessionSearch }),
+      setWsConnected: (wsConnected) => set({ wsConnected }),
+      hydrateLiveStreams: (streams) =>
+        set(() => {
+          const next: Record<string, LiveStreamState> = {};
+          for (const s of streams) {
+            next[s.sessionId] = s;
           }
-        }
-        return {
-          liveStreams: {
-            ...s.liveStreams,
-            [payload.sessionId]: {
-              sessionId: payload.sessionId,
-              userPrompt: payload.userPrompt || prev?.userPrompt || "",
-              attachments: payload.attachments ?? prev?.attachments,
-              outputImages: payload.outputImages ?? prev?.outputImages,
-              segments: mergedSegments,
-              startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
-              phase: payload.phase,
-              elapsedSec: payload.elapsedSec,
-              thoughtLength: mergedThought.length,
-              thoughtText: mergedThought,
-              toolCount: payload.toolCount,
-              tools: payload.tools,
-              answerLength: mergedAnswer.length,
-              answerMarkdown: mergedAnswer,
-              answerPreview: mergedAnswer.slice(-2400),
-            },
-          },
-        };
-      }
+          return { liveStreams: next };
+        }),
+      upsertLiveStream: (payload) =>
+        set((s) => {
+          const prev = s.liveStreams[payload.sessionId];
+          if (payload.incremental) {
+            const mergedThought =
+              (prev?.thoughtText ?? "") + (payload.thoughtDelta ?? payload.thoughtText ?? "");
+            const mergedAnswer =
+              (prev?.answerMarkdown ?? "") + (payload.answerDelta ?? payload.answerMarkdown ?? "");
+            let mergedSegments = prev?.segments;
+            if (payload.segmentDelta) {
+              const { index, id, type, delta } = payload.segmentDelta;
+              const base = mergedSegments ?? [];
+              const target = base[index];
+              if (target && target.id === id && target.type === type) {
+                mergedSegments = base.slice();
+                mergedSegments[index] = { ...target, text: target.text + delta };
+              } else if (index === base.length) {
+                mergedSegments = [...base, { type, id, text: delta }];
+              } else if (payload.segments) {
+                mergedSegments = reconcileSegments(base, payload.segments);
+              }
+            }
+            return {
+              liveStreams: {
+                ...s.liveStreams,
+                [payload.sessionId]: {
+                  turnId: payload.turnId ?? prev?.turnId,
+                  sessionId: payload.sessionId,
+                  userPrompt: payload.userPrompt || prev?.userPrompt || "",
+                  attachments: payload.attachments ?? prev?.attachments,
+                  outputImages: payload.outputImages ?? prev?.outputImages,
+                  segments: mergedSegments,
+                  startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
+                  phase: payload.phase,
+                  elapsedSec: payload.elapsedSec,
+                  thoughtLength: mergedThought.length,
+                  thoughtText: mergedThought,
+                  toolCount: payload.toolCount,
+                  tools: payload.tools,
+                  answerLength: mergedAnswer.length,
+                  answerMarkdown: mergedAnswer,
+                  answerPreview: mergedAnswer.slice(-2400),
+                },
+              },
+            };
+          }
 
-      return {
-        liveStreams: {
-          ...s.liveStreams,
-          [payload.sessionId]: {
-            ...payload,
-            attachments: payload.attachments ?? prev?.attachments,
-            outputImages: payload.outputImages ?? prev?.outputImages,
-            segments: reconcileSegments(prev?.segments, payload.segments),
-            startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
-          },
-        },
-      };
+          return {
+            liveStreams: {
+              ...s.liveStreams,
+              [payload.sessionId]: {
+                ...payload,
+                turnId: payload.turnId ?? prev?.turnId,
+                attachments: payload.attachments ?? prev?.attachments,
+                outputImages: payload.outputImages ?? prev?.outputImages,
+                segments: reconcileSegments(prev?.segments, payload.segments),
+                startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
+              },
+            },
+          };
+        }),
+      clearLiveStream: (sessionId) =>
+        set((s) => {
+          const next = { ...s.liveStreams };
+          delete next[sessionId];
+          return { liveStreams: next };
+        }),
+      hydratePendingPermissions: (items) =>
+        set(() => {
+          const next: Record<string, PendingPermissionDto> = {};
+          for (const item of items) {
+            next[item.token] = item;
+          }
+          return { pendingPermissions: next };
+        }),
+      upsertPendingPermission: (item) =>
+        set((s) => ({
+          pendingPermissions: { ...s.pendingPermissions, [item.token]: item },
+        })),
+      removePendingPermission: (token) =>
+        set((s) => {
+          if (!(token in s.pendingPermissions)) return s;
+          const next = { ...s.pendingPermissions };
+          delete next[token];
+          return { pendingPermissions: next };
+        }),
+      hydrateQueuedPrompts: (items) =>
+        set(() => {
+          const next: Record<string, QueuedPromptDto[]> = {};
+          for (const item of items) {
+            if (!next[item.sessionId]) next[item.sessionId] = [];
+            next[item.sessionId].push(item);
+          }
+          return { queuedPrompts: next };
+        }),
+      setSessionQueuedPrompts: (sessionId, items) =>
+        set((s) => {
+          const next = { ...s.queuedPrompts };
+          if (items.length === 0) {
+            delete next[sessionId];
+          } else {
+            next[sessionId] = items;
+          }
+          return { queuedPrompts: next };
+        }),
+      setComposerDraft: (sessionId, text) =>
+        set((s) => {
+          const bounded =
+            text.length > MAX_SINGLE_DRAFT_CHARS ? text.slice(0, MAX_SINGLE_DRAFT_CHARS) : text;
+          const prevVal = s.composerDrafts[sessionId] ?? "";
+          if (prevVal === bounded) return s;
+          const next = { ...s.composerDrafts };
+          if (!bounded) {
+            delete next[sessionId];
+          } else {
+            // Re-insert at tail to preserve LRU recency
+            delete next[sessionId];
+            next[sessionId] = bounded;
+          }
+          return { composerDrafts: pruneDraftsMap(next) };
+        }),
+      clearComposerDraft: (sessionId) =>
+        set((s) => {
+          if (!(sessionId in s.composerDrafts)) return s;
+          const next = { ...s.composerDrafts };
+          delete next[sessionId];
+          return { composerDrafts: next };
+        }),
+      setPendingComposerDraft: (pendingComposerDraft) => set({ pendingComposerDraft }),
     }),
-  clearLiveStream: (sessionId) =>
-    set((s) => {
-      const next = { ...s.liveStreams };
-      delete next[sessionId];
-      return { liveStreams: next };
-    }),
-  hydratePendingPermissions: (items) =>
-    set(() => {
-      const next: Record<string, PendingPermissionDto> = {};
-      for (const item of items) {
-        next[item.token] = item;
-      }
-      return { pendingPermissions: next };
-    }),
-  upsertPendingPermission: (item) =>
-    set((s) => ({
-      pendingPermissions: { ...s.pendingPermissions, [item.token]: item },
-    })),
-  removePendingPermission: (token) =>
-    set((s) => {
-      if (!(token in s.pendingPermissions)) return s;
-      const next = { ...s.pendingPermissions };
-      delete next[token];
-      return { pendingPermissions: next };
-    }),
-  setPendingComposerDraft: (pendingComposerDraft) => set({ pendingComposerDraft }),
-}));
+    {
+      name: "tele_bot:drafts:v1",
+      storage: createJSONStorage(() => safeDraftStorage),
+      partialize: (state) => ({ composerDrafts: state.composerDrafts }),
+      version: 1,
+    },
+  ),
+);

@@ -94,6 +94,33 @@ export function migrateDatabase(db: Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_turns_session_created
       ON turns(session_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pending_prompts (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      request_id TEXT,
+      mode TEXT NOT NULL DEFAULT 'follow_up',
+      priority INTEGER NOT NULL DEFAULT 0,
+      prompt_text TEXT NOT NULL,
+      display_prompt TEXT NOT NULL,
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      attachment_ids_json TEXT NOT NULL DEFAULT '[]',
+      images_json TEXT NOT NULL DEFAULT '[]',
+      channel TEXT NOT NULL DEFAULT 'telegram',
+      external_chat_id TEXT NOT NULL DEFAULT '',
+      inbound_external_thread_id TEXT NOT NULL DEFAULT '',
+      chat_id INTEGER,
+      inbound_thread_id INTEGER,
+      reply_to_message_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pending_prompts_session_order
+      ON pending_prompts(session_id, priority DESC, created_at ASC);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_prompts_session_reqid
+      ON pending_prompts(session_id, request_id)
+      WHERE request_id IS NOT NULL AND request_id != '';
   `);
 
   ensureColumn(db, "sessions", "channel", "TEXT NOT NULL DEFAULT 'telegram'");

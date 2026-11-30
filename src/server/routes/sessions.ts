@@ -30,6 +30,8 @@ const SendPromptBodySchema = z
   .object({
     prompt: z.string().optional().default(""),
     attachmentIds: z.array(z.string().trim().min(1)).max(10).optional(),
+    requestId: z.string().trim().min(1).max(128).optional(),
+    whenBusy: z.enum(["follow_up", "steer", "reject"]).optional(),
   })
   .refine(
     (v) => Boolean(v.prompt.trim()) || (v.attachmentIds?.length ?? 0) > 0,
@@ -166,28 +168,86 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     if (!turnUseCases) {
       return c.json({ ok: false, error: "Turn service unavailable" }, 503);
     }
-    if (turnUseCases.isDraining()) {
-      return c.json({ ok: false, error: "服务正在平滑升级重启，请几秒后重试" }, 503);
-    }
-    if (turnUseCases.isSessionTurnRunning(session.id)) {
-      return c.json({ ok: false, error: "当前会话正在生成中，请先停止或等待完成" }, 409);
-    }
+
     sessionUseCases.setActiveSession(user.principalId, session.id);
-    void turnUseCases
-      .executeTurn({
-        channel: session.channel,
-        externalChatId: session.externalChatId,
-        inboundExternalThreadId: session.externalThreadId,
-        chatId: session.chatId,
-        inboundThreadId: session.threadId,
-        sessionId: session.id,
-        promptText: (body.prompt ?? "").trim(),
-        attachmentIds: body.attachmentIds,
-      })
-      .catch((err) => {
-        console.error("[tele_bot] Background Mini App turn error:", err);
-      });
-    return c.json({ ok: true, accepted: true }, 202);
+    const res = await turnUseCases.submitPrompt({
+      channel: session.channel,
+      externalChatId: session.externalChatId,
+      inboundExternalThreadId: session.externalThreadId,
+      chatId: session.chatId,
+      inboundThreadId: session.threadId,
+      sessionId: session.id,
+      promptText: (body.prompt ?? "").trim(),
+      attachmentIds: body.attachmentIds,
+      requestId: body.requestId,
+      whenBusy: body.whenBusy ?? "follow_up",
+    });
+
+    if (res.status === "rejected") {
+      const statusCode = res.reason === "draining" ? 503 : res.reason === "busy" ? 409 : 404;
+      return c.json({ ok: false, error: res.message }, statusCode);
+    }
+
+    if (res.status === "queued") {
+      return c.json(
+        {
+          ok: true,
+          accepted: true,
+          status: "queued" as const,
+          queued: true,
+          item: res.item,
+          position: res.position,
+          deduplicated: res.deduplicated,
+          interruptedCurrent: Boolean(res.interruptedCurrent),
+        },
+        202,
+      );
+    }
+
+    return c.json(
+      {
+        ok: true,
+        accepted: true,
+        status: "started" as const,
+        queued: false,
+        deduplicated: Boolean(res.deduplicated),
+      },
+      202,
+    );
+  });
+
+  route.get("/sessions/:id/queue", (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const items = turnUseCases?.listQueuedPrompts(session.id) ?? [];
+    return c.json({ items });
+  });
+
+  route.delete("/sessions/:id/queue/:queueId", (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    if (!turnUseCases) {
+      return c.json({ ok: false, error: "Turn service unavailable" }, 503);
+    }
+    const queueId = c.req.param("queueId");
+    const deleted = turnUseCases.cancelQueuedPrompt(session.id, queueId);
+    const items = turnUseCases.listQueuedPrompts(session.id);
+    return c.json({ ok: true, deleted, items });
+  });
+
+  route.post("/sessions/:id/queue/:queueId/steer", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    if (!turnUseCases) {
+      return c.json({ ok: false, error: "Turn service unavailable" }, 503);
+    }
+    const queueId = c.req.param("queueId");
+    const promoted = await turnUseCases.promoteQueuedPrompt(session.id, queueId);
+    if (!promoted.ok) {
+      return c.json({ ok: false, error: "Queued prompt not found" }, 404);
+    }
+    const items = turnUseCases.listQueuedPrompts(session.id);
+    return c.json({ ok: true, item: promoted.item, items });
   });
 
   route.get("/sessions/:id/permissions", (c) => {

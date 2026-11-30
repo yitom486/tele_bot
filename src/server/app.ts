@@ -92,6 +92,12 @@ function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
         sessionId: event.sessionId,
         ...(event.turn ? { turn: event.turn } : {}),
       };
+    case "queue.updated":
+      return {
+        type: "queue_updated",
+        sessionId: event.sessionId,
+        items: event.items,
+      };
     case "permission.requested":
       return { type: "permission_requested", payload: event.payload };
     case "permission.resolved":
@@ -269,6 +275,7 @@ export class AppHttpServer {
 
           const wirePayload: LiveStreamDeltaDto = canSendIncremental
             ? {
+                ...(ev.payload.turnId ? { turnId: ev.payload.turnId } : {}),
                 sessionId: ev.payload.sessionId,
                 userPrompt: ev.payload.userPrompt,
                 ...(ev.payload.attachments ? { attachments: ev.payload.attachments } : {}),
@@ -368,12 +375,16 @@ export class AppHttpServer {
               .map((entry) => entry.delta);
             const pendingPermissions =
               this.deps.permissionUseCases?.listPendingForUser(ws.data.principalId) ?? [];
+            const queuedPrompts = this.deps.turnUseCases.listAllQueuedPromptsForUser(
+              ws.data.principalId,
+            );
             ws.send(
               JSON.stringify({
                 type: "hello",
                 ok: true,
                 activeStreams: visibleStreams,
                 pendingPermissions,
+                queuedPrompts,
               } satisfies WebAppRealtimeEvent),
             );
             return;
