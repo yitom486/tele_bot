@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema } from "../src/config/schema";
+import { assertSafeChannelMountPath, createHttpApp } from "../src/server/app";
 import type {
   ChannelAlert,
   ChannelCapabilities,
@@ -376,6 +377,54 @@ describe("Multi-channel decoupling (headless WeCom mock channel without Telegram
       expect(alerts).toHaveLength(1);
       expect(alerts[0].sessionId).toBe(s2.id);
 
+      // 5b. Explicit unknown channel returns 503 instead of falling back to default channel
+      const whUnknown = await fetch(`${baseUrl}/webhook/notify`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-webhook-secret": "wecom-hook-secret" },
+        body: JSON.stringify({
+          channel: "feishu",
+          externalChatId: "oc_unknown",
+          message: "Should fail 503",
+        }),
+      });
+      expect(whUnknown.status).toBe(503);
+      expect(directMessages).toHaveLength(1);
+
+      // 5c. Unowned WS events (ownerPrincipalId === null) fail closed and never leak across clients or hello.activeStreams
+      const countZBefore = wsZ.events.length;
+      const countLBefore = wsL.events.length;
+      container.eventBus.emit({
+        type: "session.updated",
+        sessionId: "non-existent-session-id",
+      });
+      container.eventBus.emit({
+        type: "turn.delta",
+        payload: {
+          sessionId: "non-existent-session-id",
+          userPrompt: "secret?",
+          startedAt: Date.now(),
+          phase: "thinking",
+          elapsedSec: 1,
+          thoughtLength: 1,
+          thoughtText: "x",
+          toolCount: 0,
+          tools: [],
+          answerLength: 0,
+          answerMarkdown: "",
+          answerPreview: "",
+        },
+      });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(wsZ.events).toHaveLength(countZBefore);
+      expect(wsL.events).toHaveLength(countLBefore);
+
+      const wsCheck = await connectWs("zhangsan");
+      const checkHello = wsCheck.events.find((e) => e.type === "hello") as
+        | Extract<WebAppRealtimeEvent, { type: "hello" }>
+        | undefined;
+      expect(checkHello?.activeStreams?.some((s) => s.sessionId === "non-existent-session-id") ?? false).toBe(false);
+      wsCheck.close();
+
       wsZ.close();
       wsL.close();
 
@@ -388,5 +437,36 @@ describe("Multi-channel decoupling (headless WeCom mock channel without Telegram
     } finally {
       rmSync(rootDir, { recursive: true, force: true });
     }
+  });
+
+  test("assertSafeChannelMountPath and createHttpApp reject reserved prefixes, root, and duplicate channel mounts", () => {
+    expect(assertSafeChannelMountPath("/channels/wecom/")).toBe("/channels/wecom");
+
+    for (const invalid of ["", "/", "channels/wecom", "/api", "/api/wecom", "/health", "/webhook", "/dl", "/ws"]) {
+      expect(() => assertSafeChannelMountPath(invalid)).toThrow();
+    }
+
+    const noop = () => new Response("ok");
+    const cfg = AppConfigSchema.parse({ telegram: { enabled: false } });
+    const fakeContainer = {
+      sessionService: {} as any,
+      turnService: {} as any,
+      workspaceService: {} as any,
+      eventBus: { on: () => () => {}, emit: () => {}, clear: () => {} } as any,
+    };
+
+    expect(() =>
+      createHttpApp({
+        config: cfg,
+        sessionUseCases: fakeContainer.sessionService,
+        turnUseCases: fakeContainer.turnService,
+        workspaceUseCases: fakeContainer.workspaceService,
+        eventBus: fakeContainer.eventBus,
+        channelHttpMounts: [
+          { basePath: "/channels/wecom", fetch: noop },
+          { basePath: "/channels/wecom/", fetch: noop },
+        ],
+      }),
+    ).toThrow(/Duplicate channel httpMount/);
   });
 });

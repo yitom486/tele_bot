@@ -104,6 +104,21 @@ function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
   }
 }
 
+const RESERVED_CHANNEL_MOUNT_PREFIXES = ["/api", "/health", "/webhook", "/dl", "/ws"] as const;
+
+export function assertSafeChannelMountPath(basePath: string): string {
+  const cleanBase = basePath.trim().replace(/\/+$/, "");
+  if (!cleanBase || !cleanBase.startsWith("/") || cleanBase === "/") {
+    throw new Error(`Invalid channel httpMount basePath "${basePath}": must start with "/" and cannot be root`);
+  }
+  for (const prefix of RESERVED_CHANNEL_MOUNT_PREFIXES) {
+    if (cleanBase === prefix || cleanBase.startsWith(`${prefix}/`)) {
+      throw new Error(`Channel httpMount basePath "${basePath}" conflicts with reserved route prefix "${prefix}"`);
+    }
+  }
+  return cleanBase;
+}
+
 export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
   const distDir = deps.distDir ?? resolve(process.cwd(), "webapp", "dist");
   const app = new Hono<AppHonoEnv>();
@@ -154,9 +169,13 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
     }),
   );
 
+  const seenMounts = new Set<string>();
   for (const mount of deps.channelHttpMounts ?? []) {
-    const cleanBase = mount.basePath.replace(/\/+$/, "");
-    if (!cleanBase) continue;
+    const cleanBase = assertSafeChannelMountPath(mount.basePath);
+    if (seenMounts.has(cleanBase)) {
+      throw new Error(`Duplicate channel httpMount basePath "${cleanBase}"`);
+    }
+    seenMounts.add(cleanBase);
     app.all(cleanBase, (c) => mount.fetch(c.req.raw));
     app.all(`${cleanBase}/*`, (c) => mount.fetch(c.req.raw));
   }
@@ -343,7 +362,8 @@ export class AppHttpServer {
             const visibleStreams = [...this.activeStreams.values()]
               .filter(
                 (entry) =>
-                  entry.ownerPrincipalId === null || entry.ownerPrincipalId === ws.data.principalId,
+                  entry.ownerPrincipalId !== null &&
+                  entry.ownerPrincipalId === ws.data.principalId,
               )
               .map((entry) => entry.delta);
             const pendingPermissions =
@@ -461,14 +481,10 @@ export class AppHttpServer {
   }
 
   broadcast(event: WebAppRealtimeEvent, targetPrincipalId?: PrincipalId | null): void {
-    if (this.wsClients.size === 0) return;
+    if (targetPrincipalId === null || this.wsClients.size === 0) return;
     const raw = JSON.stringify(event);
     for (const ws of this.wsClients) {
-      if (
-        targetPrincipalId !== undefined &&
-        targetPrincipalId !== null &&
-        ws.data.principalId !== targetPrincipalId
-      ) {
+      if (targetPrincipalId !== undefined && ws.data.principalId !== targetPrincipalId) {
         continue;
       }
       try {

@@ -51,8 +51,11 @@ export class NotificationService implements NotificationUseCases {
     const externalChatId =
       input.externalChatId?.trim() || (typeof input.chatId === "number" ? String(input.chatId) : "");
     if (externalChatId) {
-      const targetChannelId = input.channel ?? "telegram";
-      const channel = this.deps.channels.get(targetChannelId) ?? this.deps.channels.getDefault();
+      const explicitChannel = input.channel?.trim();
+      const targetChannelId = explicitChannel || "telegram";
+      const channel = explicitChannel
+        ? this.deps.channels.get(explicitChannel)
+        : this.deps.channels.get("telegram") ?? this.deps.channels.getDefault();
       if (!channel) {
         return { ok: false, status: 503, error: `Channel not available: ${targetChannelId}` };
       }
