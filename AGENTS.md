@@ -13,7 +13,7 @@ This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, st
 
 - **Runtime / Package Manager**: Bun (`package.json` uses `"type": "module"` and `"bun:sqlite"`).
 - **Backend Core Dependencies**:
-  - `@yitom/acp-client` (`^0.2.0` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
+  - `@yitom/acp-client` (`^0.2.1` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
   - `@agentclientprotocol/sdk`
   - `grammy` (`^1.48.0`, shipping Bot API 10.5 types in `@grammyjs/types`)
   - `hono` (`^4.13.x`, Mini App REST, Webhook & static SPA server)
@@ -64,14 +64,14 @@ bun run start           # bun src/index.ts
 - `src/adapters/*.ts`: Driven adapters (`sqlite-repository.adapter.ts`, `acp-runtime.adapter.ts`, `chrome-mermaid.adapter.ts`, `bun-terminal.adapter.ts`, `local-workspace.adapter.ts`, `telegram-channel.adapter.ts`).
 - `src/bootstrap/container.ts`, `src/index.ts`: Hexagonal composition root (`createAppContainer`) and slim entrypoint supporting clean dependency injection for black-box integration testing.
 - `src/config/schema.ts`, `src/config/loader.ts`: Zod config schema (defaulting to 5 primary runtimes: `antigravity-cli`, `opencode`, `codex-acp`, `claude`, `cursor-cli`), `${VAR}` / `${VAR:-default}` env interpolation, path normalization, `validateWorkspacePath`, and `formatRedactedConfigSummary`.
-- `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions`, `turns` with `attachments_json`/`output_images_json`/`segments_json`, `user_prefs`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`).
+- `src/storage/db.ts`, `src/storage/repository.ts`: `bun:sqlite` WAL database (`sessions` including `title`/`config_snapshot_json`/`capabilities_json`, `turns` with `attachments_json`/`output_images_json`/`segments_json`, `user_prefs` with `pinned_workspaces_json`, `event_log`) with active uniqueness on `(chat_id, thread_id)` (`WHERE archived = 0`). Recent workspaces are derived from session history, not a dedicated table.
 - `src/telegram/mermaid-renderer.ts`: Headless Chrome + offline `mermaid` renderer turning ` ```mermaid ` blocks into 2x PNGs cached by SHA-256 LRU and embedded via `InputRichMessage.media`.
 - `src/webapp/auth.ts`, `src/webapp/workspace-fs.ts`: Telegram `initData` HMAC-SHA256 + `allowedUserIds` auth guard (blocking `devBypass` behind Cloudflare Tunnel / proxy headers), symlink-safe read-only workspace/Git diff explorer, and isolated `.tele_bot_uploads/` attachment storage.
 - `src/server/app.ts`, `src/server/middleware/auth.ts`, `src/server/routes/*.ts`: Hono HTTP server + `Bun.serve` WebSocket (`/ws` & `/ws/terminal`) bridge (`AppHttpServer`) driving inbound ports with per-user `ownerUserId` scoping, serving `/health`, `/webhook/notify`, `/dl/:token/:fileName`, `/api/{bootstrap,sessions,turns,workspace,attachments,permissions,export}`, and static `webapp/dist/`.
 - `tests/architecture-boundaries.test.ts`, `tests/integration/*.ts`: Automated hexagonal layer import checks and mock-adapter black-box integration tests (`FakeAcpController` + mock grammY `Bot`).
 - `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + Zustand + TanStack Query Mini App workbench frontend.
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
-- `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities`), config option normalization (`model`, `thinking`/`effort`, `mode`, booleans), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), and `@yitom/acp-client@0.1.14` shims.
+- `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities`), config option normalization (`model`, `thinking`/`effort`, `mode`, booleans), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), and leftover pre-0.2 compatibility helpers (`authenticateCompat` still has a 0.1.14 RPC fallback; the supported baseline is `@yitom/acp-client@^0.2.1`).
 - `src/acp/event-normalizer.ts`: Maps raw ACP `session/update` payloads into the `NormalizedAgentEvent` discriminated union.
 - `src/acp/session-manager.ts`: Manages per-session isolated `AcpClient` connections, `openOrRestoreSession` (`resume → load → new`), approval mode routing (`auto_all` / `auto_readonly` / `ask`), health check & idle reaping loop, and `disposeAll()`.
 - `src/telegram/bot-api-10.ts`: Safe wrappers around Bot API 10.1–10.5 (`setMySettings`, `createForumTopic`, `editForumTopic`, `sendRichMessage`, `sendRichMessageDraft`, `sendWidget`, `editMessageWidgetData`, `answerWidgetQuery`) with HTML/plain fallbacks.
@@ -101,8 +101,9 @@ bun run start           # bun src/index.ts
 
 ## 4. Architectural Invariants & Pitfalls (Do Not Break)
 
-1. **`@yitom/acp-client` Compatibility Shims (`0.1.14` / `0.1.15+`)**:
-   - Keep `createAntigravityCliRuntimeInfo()`, `authenticateCompat()`, `probeQuotaCompat()`, and `SessionManager`'s explicit `pendingPermissions` abort tracking in `src/acp/runtime-catalog.ts` and `src/acp/compatibility.ts` so both `0.1.14` and `0.1.15+` work seamlessly.
+1. **`@yitom/acp-client` (supported baseline `^0.2.1`)**:
+   - Depend on the published npm package. `0.2.1` freezes the default runtime registry as `ReadonlyRuntimeRegistryPort` and is API-compatible with the current `new AcpClient(...)` / `getRuntimePlugin()` usage. Do not mutate `DEFAULT_RUNTIME_REGISTRY`; clone or use `createBuiltinRuntimeRegistry()` if a custom plugin must be registered.
+   - `authenticateCompat()`, `probeQuotaCompat()`, and `SessionManager`'s explicit `pendingPermissions` abort tracking should stay in `src/acp/compatibility.ts` / `src/acp/session-manager.ts`. The 0.1.14 `sdkRequest` fallback in `authenticateCompat()` is leftover compatibility code, not a supported downgrade target.
 2. **Strict Session & Process Isolation**:
    - Every active `(chat_id, thread_id)` record owns its own `ManagedSession` and dedicated `AcpClient` instance (`workspaceRoot`, env, proxy, resources, `acpSessionId`).
    - Never share `acpSessionId` or `AcpClient` across different runtimes, workspaces, or Telegram topics.
@@ -119,7 +120,11 @@ bun run start           # bun src/index.ts
 - All Telegram updates (`message`, `callback_query`, `widget_query`, `stopped_message_generation`) must pass through the `telegram.allowedUserIds` allowlist middleware in `src/telegram/commands/router.ts`, and long-running turns MUST be dispatched via non-blocking `hctx.dispatchTurn()` so sequential `getUpdates` polling never blocks `/stop`, `stopped_message_generation`, or approval callbacks.
    - Multi-user allowlist scoping: enforce `isSessionOwnedByUser(session, userId)` across REST endpoints, terminal WS upgrades, media exports, and WS stream filtering (`ownerUserId`).
    - Keep the Cloudflare/proxy-header check (`cf-connecting-ip`, `cf-ray`, `x-forwarded-for`) blocking `devBypass` in `src/webapp/auth.ts`.
-   - Validate all user-entered paths via `validateWorkspacePath()`.
+   - Validate all user-entered paths via `validateWorkspacePath()`. `allowedRoots` is enforced only when the list is non-empty, and the check uses literal path prefixes (no `realpath`). Mini App directory browsing (`resolveBrowseRoots`) falls back to `$HOME` when `allowedRoots` is empty or none of the configured roots exist.
+   - PTY sanitization in `BunTerminalAdapter.buildSanitizedTerminalEnv()` currently strips only `TELEGRAM_BOT_TOKEN`, `TELE_BOT_WEBHOOK_SECRET`, and `TUNNEL_TOKEN`. Do not document this as a general secret scrubber. ACP child processes still inherit the full `process.env` via `@yitom/acp-client`.
+   - `session.defaultApprovalMode: auto_all` is an intentional default for a personal local gateway behind `telegram.allowedUserIds` (writes and command execution are auto-approved). Do not "fix" it to `ask` / `auto_readonly` unless explicitly requested.
+   - `POST /webhook/notify` shares the Mini App port. Require `notifications.webhook.secret` whenever `webapp.publicUrl` is exposed via a tunnel; an empty secret means the endpoint is unauthenticated.
+   - Keep HTTP listening on loopback (`127.0.0.1`). Do not bind `0.0.0.0` as a way to publish the Mini App.
    - Never commit `.env`, `config.yaml`, `data/`, `*.sqlite*`, real domains/tokens, or personal emails.
 6. **Frontend UI & Community-First Policy (`webapp/`)**:
    - **Strictly forbidden** to hand-write shadcn / Base UI components or build custom UI wrappers on top of `@radix-ui/*`. Do **NOT** install `@radix-ui/*` in `webapp/`.

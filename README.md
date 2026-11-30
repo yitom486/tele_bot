@@ -1,6 +1,6 @@
 # tele_bot — 多运行时 ACP Telegram 智能体控制台
 
-基于 **Bun + TypeScript + 六边形架构（Ports & Adapters）**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.1.16`)、**grammY**（Telegram Bot API 10.1–10.5）与 **Hono** 构建的全功能、严格隔离的多运行时 ACP Agent 控制台与全屏 Mini App 工作台。
+基于 **Bun + TypeScript + 六边形架构（Ports & Adapters）**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.2.1`)、**grammY**（Telegram Bot API 10.1–10.5）与 **Hono** 构建的全功能、严格隔离的多运行时 ACP Agent 控制台与全屏 Mini App 工作台。
 
 ---
 
@@ -23,13 +23,13 @@
   - **非阻塞长任务调度 & 未绑定话题直绑**：Telegram 回合采用后台异步派发与同会话并发防重入，运行期间 `/stop`、Bot API 10.2 原生停止、Widget 按钮与 `ask` 审批弹窗可零阻塞即时响应；在未绑定的已有话题选择运行时与工作区时直接绑定当前话题，不再误建新话题。
 - **Telegram 富文本流式渲染 + Mermaid 原位成图 + 心跳保活**
   - 使用 `sendRichMessageDraft` 实时推流（支持 `can_stop: true` 原生停止按钮与 `stopped_message_generation` 立即取消）。
-  - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@0.1.16` 原生按事件重置静默超时，长任务不误杀。
+  - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@^0.2.1` 原生按事件重置静默超时，长任务不误杀。
   - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**本机无头 Chrome 自动将 ` ```mermaid ` 架构图渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
   - 前端按需分包加载（首屏直出聊天线程，控制台 / 工作区 / PTY 终端 / Streamdown Mermaid-Code-KaTeX 插件全部懒加载），支持**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
-  - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（`auto_all` 默认全自动 / `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
+  - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（有意默认为 `auto_all` 全自动：写文件与执行命令等工具调用会自动放行；也可改为 `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
 
 ---
 
@@ -132,11 +132,11 @@ bun run dev
 配置模板见 [config.example.yaml](./config.example.yaml)，支持 `${ENV_VAR}` 与 `${ENV_VAR:-default}` 插值，完整校验规则见 [src/config/schema.ts](./src/config/schema.ts)：
 
 1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `250`，仅控制 Telegram HTTP Draft 频率；Mini App WebSocket 为 0ms 增量直推）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
-2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录）。
+2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录。列表为空时，Mini App 目录浏览回退到整个 `$HOME`；此时若 `allowCustomPaths: true`，绑定工作区也不再受根目录限制。配置了根目录但均不存在时，浏览同样回退到 `$HOME`）。
 3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`、`claude`、`cursor-cli`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
-4. **`session`**：`defaultApprovalMode`（默认 `auto_all`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
+4. **`session`**：`defaultApprovalMode`（有意默认为 `auto_all`：工具调用含写文件、执行命令会自动放行，面向个人本机网关并依赖 `telegram.allowedUserIds` 白名单；同一会话随时可用 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`。白名单配错或 HTTP 入口暴露时风险较高）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
 5. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及可选独立 `webhook`（`enabled`、`host`、`port`、`secret`）。
-6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）、`enableTerminal`（默认 `true`，允许在工作区页签内启动绑定工作区的 POSIX PTY 终端）。
+6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`，请保持只绑回环，不要改成 `0.0.0.0` 直接暴露）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）、`enableTerminal`（默认 `true`，允许在工作区页签内启动绑定工作区的 POSIX PTY 终端；PTY 环境仅剥离 `TELEGRAM_BOT_TOKEN`、`TELE_BOT_WEBHOOK_SECRET` 与 `TUNNEL_TOKEN`，本机其他 API Key 仍可能进入终端进程，且登录 Shell 仍会加载用户 profile）。
 
 ---
 
@@ -166,7 +166,7 @@ bun run dev
 主进程开启 `webapp.enabled: true`（默认监听 `127.0.0.1:8788`）后，自动开放统一 **Hono** 网关：
 
 - 健康检查：`GET http://127.0.0.1:8788/health`
-- 统一通知 Webhook：`POST http://127.0.0.1:8788/webhook/notify`（若配置了 `notifications.webhook.secret`，需携带请求头 `X-Webhook-Secret`）
+- 统一通知 Webhook：`POST http://127.0.0.1:8788/webhook/notify`（若配置了 `notifications.webhook.secret`，需携带请求头 `X-Webhook-Secret`）。通过 Cloudflare Tunnel 等暴露 HTTPS 入口时，务必设置该密钥，否则此端点在公网路径上无鉴权即可向已绑定会话推送通知）
 - Mini App REST & WS：`/api/bootstrap`、`/api/sessions/*`、`/api/turns/*`、`/ws`
 
 ```json
@@ -199,8 +199,11 @@ bun run dev
 ```ini
 [Unit]
 Description=tele_bot Multi-Runtime ACP Telegram Bot & Mini App Workbench
-After=network-online.target cloudflared-tele-bot.service
-Wants=network-online.target cloudflared-tele-bot.service
+After=network-online.target
+Wants=network-online.target
+# Optional: start after Cloudflare Tunnel user unit if configured:
+# After=network-online.target cloudflared-tele-bot.service
+# Wants=cloudflared-tele-bot.service
 
 [Service]
 Type=simple
@@ -259,7 +262,7 @@ tele_bot/
 │   ├── adapters/                # 出站 Driven 适配器（SQLite / ACP / Workspace FS / Telegram）
 │   ├── server/                  # Hono HTTP API + Bun WebSocket 实时网关（Driving 适配器）
 │   ├── config/                  # Zod 配置契约与 YAML/Env 加载器
-│   ├── storage/                 # bun:sqlite WAL 数据库迁移与仓库实现（sessions / turns / event_log）
+│   ├── storage/                 # bun:sqlite WAL 数据库迁移与仓库实现（sessions / turns / user_prefs / event_log）
 │   ├── acp/                     # 运行时目录、跨 Agent 兼容层、事件归一化、隔离会话管理器
 │   ├── telegram/                # Bot API 10.5、Chrome Mermaid、心跳推流、Widget、handlers/*
 │   ├── webapp/                  # Telegram initData HMAC 鉴权与只读工作区沙箱探测

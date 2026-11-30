@@ -16,7 +16,7 @@
   - WebSocket 连接通过查询参数 `/ws?initData=...` 鉴权；
   - 服务端使用 `telegram.botToken` 校验 HMAC-SHA256 签名及 `auth_date` 有效期（默认 24 小时），并校验解析出的 `user.id` 必须在 `telegram.allowedUserIds` 白名单内。
   - **代理防降级规则**：一旦请求存在 `cf-connecting-ip`、`cf-ray` 或 `x-forwarded-for` 代理请求头，`devBypass` 会被无条件拒绝（返回 `401`），仅纯本地直连 `127.0.0.1` 且显式配置 `webapp.devBypassUserId` 时才允许本地调试旁路。
-- **`/webhook/notify` 鉴权**：若配置了 `notifications.webhook.secret`（或 `TELE_BOT_WEBHOOK_SECRET`），请求头必须携带一致的 `X-Webhook-Secret`，否则返回 `401`。
+- **`/webhook/notify` 鉴权**：该端点与 Mini App 共用 `127.0.0.1:8788`，因此经 Cloudflare Tunnel 暴露 HTTPS 时也会出现在公网路径上。若配置了 `notifications.webhook.secret`（或 `TELE_BOT_WEBHOOK_SECRET`），请求头必须携带一致的 `X-Webhook-Secret`，否则返回 `401`。未配置密钥时不做鉴权；通过隧道接入时务必设置密钥。
 
 ### 1.2 REST API 端点速查
 
@@ -25,7 +25,7 @@
 | `GET` | `/health` | 公开 | 健康检查，返回 `{ ok: true, service: "tele_bot_webapp", hasDist: boolean }` |
 | `POST` | `/webhook/notify` | `X-Webhook-Secret` | 外部主动通知推送（校验 `sessionId` 或 `chatId` + 可选 `threadId`/`title` + `message`） |
 | `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表、运行时列表及会话摘要 |
-| `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览 `$HOME`（或 `allowedRoots` 白名单）下的子目录（`?path=&hidden=0\|1`，防逃逸校验 + Git 仓库识别） |
+| `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览工作区根下的子目录（`?path=&hidden=0\|1`，防逃逸校验 + Git 仓库识别）。`allowedRoots` 非空且至少有一个真实存在的根时，只允许浏览这些根；为空或已配置根全部不存在时，回退到整个 `$HOME` |
 | `POST` | `/api/workspaces/pins` | Telegram `initData` | 收藏/取消收藏常用工作区目录（`{ path, pinned }`，持久化于 SQLite `user_prefs.pinned_workspaces_json`） |
 | `GET` | `/api/sessions` | Telegram `initData` | 列出当前活跃会话列表 |
 | `POST` | `/api/sessions` | Telegram `initData` | 新建隔离会话（可选 `{ runtimeId, workspacePath, chatId }`） |
@@ -64,7 +64,7 @@
    - `{"type":"session_updated","sessionId":"..."}`
    - `{"type":"quota_updated","sessionId":"..."}`
 2. **会话工作区交互式终端（`/ws/terminal?sessionId=...&initData=...&cols=80&rows=24`）**：
-   - 基于 `Bun.Terminal` 原生 POSIX PTY 在绑定会话 `workspaceRoot` 下启动登录 Shell（可通过 `webapp.enableTerminal: false` 关闭），自动剥离敏感环境密钥；切换页签保留 64 KB 回放缓冲、15 分钟无连接自动清理、归档会话立即回收。
+   - 基于 `Bun.Terminal` 原生 POSIX PTY 在绑定会话 `workspaceRoot` 下启动登录 Shell（`SHELL -il`，可通过 `webapp.enableTerminal: false` 关闭）。启动子进程前只会从继承环境中移除 `TELEGRAM_BOT_TOKEN`、`TELE_BOT_WEBHOOK_SECRET` 与 `TUNNEL_TOKEN` 三项，本机其他 API Key 仍可能进入终端环境；登录 Shell 仍会加载用户 profile，也可能再次导出密钥。切换页签保留 64 KB 回放缓冲、15 分钟无连接自动清理、归档会话立即回收。
    - 客户端消息：`input` / `resize` / `restart`；服务端消息：`ready` / `output` / `exit` / `error`。
 
 ---
@@ -81,6 +81,8 @@
    - `TELE_BOT_DEFAULT_WORKSPACE` -> `workspaces.defaultWorkspace`
    - `TELE_BOT_WEBAPP_URL` -> `webapp.publicUrl`
 4. **路径归一化**：`workspaces.defaultWorkspace`、`workspaces.presets.*`、`workspaces.allowedRoots`、`session.dataDir` 与 `runtimes.overrides.*.resources.directory` 会自动展开 `~` 并解析为绝对路径。
+5. **`allowedRoots` 与自定义路径**：`allowCustomPaths: false` 时只能使用预设工作区。`allowedRoots` 非空时，`validateWorkspacePath()` 会拒绝白名单根以外的自定义路径（按规范化字面路径前缀判断，不做 `realpath`）。`allowedRoots` 为空时不施加根目录限制。Mini App 浏览根的回退规则见上文 `/api/workspaces/browse`。
+6. **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话可通过 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`。
 
 ---
 

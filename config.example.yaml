@@ -33,6 +33,9 @@ workspaces:
     tele_bot: "/path/to/projects/tele_bot"
     my_app: "/path/to/projects/my_app"
   allowCustomPaths: true
+  # When non-empty, Mini App browsing and custom workspace binding are limited to these roots.
+  # When empty (or none of the configured roots exist), browsing falls back to $HOME;
+  # custom binding is then unrestricted if allowCustomPaths is true.
   allowedRoots:
     - "/path/to/projects"
 
@@ -67,7 +70,9 @@ runtimes:
       defaultConfigOptions: {}
 
 session:
-  # Default per-session tool approval mode: auto_all | auto_readonly | ask
+  # Intentional default: auto-approve all tool calls, including writes and command execution.
+  # This is designed for a personal local gateway behind telegram.allowedUserIds.
+  # Override per session via /approval or the Mini App: auto_all | auto_readonly | ask
   defaultApprovalMode: "auto_all"
   # Disconnect idle ACP child processes after 30 minutes (session ID stays saved for resume)
   idleTimeoutMs: 1800000
@@ -95,6 +100,8 @@ notifications:
     enabled: false
     host: "127.0.0.1"
     port: 8787
+    # Also used by POST /webhook/notify on the Mini App port (8788).
+    # Set this whenever the workbench is exposed via a public HTTPS tunnel.
     secret: "${TELE_BOT_WEBHOOK_SECRET}"
 
 webapp:
@@ -106,5 +113,6 @@ webapp:
   publicUrl: "${TELE_BOT_WEBAPP_URL}"
   # Automatically set chat menu button to launch the Mini App when publicUrl starts with https://
   setMenuButton: true
-  # Enable session-scoped interactive PTY terminal inside Workspace tab
+  # Enable session-scoped interactive PTY terminal inside Workspace tab.
+  # The PTY env only strips TELEGRAM_BOT_TOKEN, TELE_BOT_WEBHOOK_SECRET, and TUNNEL_TOKEN.
   enableTerminal: true

@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.9.1",
-    "@yitom/acp-client": "^0.2.0",
+    "@yitom/acp-client": "^0.2.1",
     "grammy": "^1.48.0",
     "hono": "^4.13.23",
     "mermaid": "^12.3.0",
