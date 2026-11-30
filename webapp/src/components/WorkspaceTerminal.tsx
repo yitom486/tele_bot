@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
-import { getTelegramInitData, haptic, isDevBypassEnabled } from "@/lib/telegram";
+import { appendAuthQueryParams, haptic } from "@/lib/platform";
 
 const TUI_SOFT_KEYS: Array<{ label: string; seq: string; title?: string }> = [
   { label: "Esc", seq: "\x1b", title: "取消 / 关闭弹窗" },
@@ -143,9 +143,7 @@ export function WorkspaceTerminal({
       cols: String(term.cols || 80),
       rows: String(term.rows || 24),
     });
-    const initData = getTelegramInitData();
-    if (initData) params.set("initData", initData);
-    if (isDevBypassEnabled()) params.set("devBypass", "1");
+    appendAuthQueryParams(params);
 
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/terminal?${params.toString()}`);
     wsRef.current = ws;

@@ -17,7 +17,12 @@ export function migrateDatabase(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
-      chat_id INTEGER NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'telegram',
+      external_chat_id TEXT NOT NULL DEFAULT '',
+      external_thread_id TEXT NOT NULL DEFAULT '',
+      owner_principal_id TEXT,
+      channel_meta_json TEXT,
+      chat_id INTEGER NOT NULL DEFAULT 0,
       thread_id INTEGER NOT NULL DEFAULT 0,
       runtime_id TEXT NOT NULL,
       workspace_root TEXT NOT NULL,
@@ -40,15 +45,12 @@ export function migrateDatabase(db: Database): void {
       updated_at INTEGER NOT NULL
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_chat_thread_active
-      ON sessions(chat_id, thread_id)
-      WHERE archived = 0;
-
     CREATE INDEX IF NOT EXISTS idx_sessions_runtime
       ON sessions(runtime_id, archived, updated_at DESC);
 
     CREATE TABLE IF NOT EXISTS user_prefs (
-      user_id INTEGER PRIMARY KEY,
+      principal_id TEXT PRIMARY KEY,
+      user_id INTEGER,
       default_runtime_id TEXT,
       default_workspace TEXT,
       active_session_id TEXT,
@@ -94,15 +96,84 @@ export function migrateDatabase(db: Database): void {
       ON turns(session_id, created_at DESC);
   `);
 
+  ensureColumn(db, "sessions", "channel", "TEXT NOT NULL DEFAULT 'telegram'");
+  ensureColumn(db, "sessions", "external_chat_id", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "sessions", "external_thread_id", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "sessions", "owner_principal_id", "TEXT");
+  ensureColumn(db, "sessions", "channel_meta_json", "TEXT");
   ensureColumn(db, "sessions", "owner_user_id", "INTEGER");
   ensureColumn(db, "sessions", "custom_title", "TEXT");
   ensureColumn(db, "sessions", "agent_title", "TEXT");
   ensureColumn(db, "sessions", "title_locked", "INTEGER NOT NULL DEFAULT 0");
-  ensureColumn(db, "user_prefs", "active_session_id", "TEXT");
-  ensureColumn(db, "user_prefs", "pinned_workspaces_json", "TEXT NOT NULL DEFAULT '[]'");
+
+  db.exec(`
+    UPDATE sessions SET channel = 'telegram' WHERE channel IS NULL OR channel = '';
+    UPDATE sessions SET external_chat_id = CAST(chat_id AS TEXT) WHERE external_chat_id IS NULL OR external_chat_id = '';
+    UPDATE sessions SET external_thread_id = CAST(thread_id AS TEXT) WHERE channel = 'telegram' AND (external_thread_id IS NULL OR external_thread_id = '');
+    UPDATE sessions SET owner_principal_id = channel || ':' || COALESCE(owner_user_id, chat_id) WHERE owner_principal_id IS NULL OR owner_principal_id = '';
+
+    DROP INDEX IF EXISTS idx_sessions_chat_thread_active;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_channel_chat_thread_active
+      ON sessions(channel, external_chat_id, external_thread_id)
+      WHERE archived = 0;
+    CREATE INDEX IF NOT EXISTS idx_sessions_owner_principal
+      ON sessions(owner_principal_id, archived, updated_at DESC);
+  `);
+
+  migrateUserPrefsTable(db);
+
   ensureColumn(db, "turns", "attachments_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "turns", "output_images_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "turns", "segments_json", "TEXT NOT NULL DEFAULT '[]'");
+}
+
+function migrateUserPrefsTable(db: Database): void {
+  const cols = db.query<{ name: string }, []>("PRAGMA table_info(user_prefs)").all();
+  if (!cols.some((c) => c.name === "principal_id")) {
+    ensureColumn(db, "user_prefs", "active_session_id", "TEXT");
+    ensureColumn(db, "user_prefs", "pinned_workspaces_json", "TEXT NOT NULL DEFAULT '[]'");
+
+    const migrate = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE user_prefs_v2 (
+          principal_id TEXT PRIMARY KEY,
+          user_id INTEGER,
+          default_runtime_id TEXT,
+          default_workspace TEXT,
+          active_session_id TEXT,
+          pinned_workspaces_json TEXT NOT NULL DEFAULT '[]',
+          show_thinking INTEGER NOT NULL DEFAULT 0,
+          show_tools INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+
+        INSERT INTO user_prefs_v2 (
+          principal_id, user_id, default_runtime_id, default_workspace,
+          active_session_id, pinned_workspaces_json, show_thinking, show_tools, updated_at
+        )
+        SELECT
+          'telegram:' || CAST(user_id AS TEXT),
+          user_id,
+          default_runtime_id,
+          default_workspace,
+          active_session_id,
+          COALESCE(pinned_workspaces_json, '[]'),
+          show_thinking,
+          show_tools,
+          updated_at
+        FROM user_prefs;
+
+        DROP TABLE user_prefs;
+        ALTER TABLE user_prefs_v2 RENAME TO user_prefs;
+      `);
+    });
+    migrate();
+  } else {
+    ensureColumn(db, "user_prefs", "user_id", "INTEGER");
+    ensureColumn(db, "user_prefs", "active_session_id", "TEXT");
+    ensureColumn(db, "user_prefs", "pinned_workspaces_json", "TEXT NOT NULL DEFAULT '[]'");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_user_prefs_user_id ON user_prefs(user_id);");
 }
 
 function ensureColumn(db: Database, table: string, column: string, definition: string): void {

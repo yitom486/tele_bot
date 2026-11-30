@@ -11,7 +11,7 @@ import {
   createStreamdownMermaidConfig,
   formatPeleCssVars,
 } from "@/lib/mermaid-config";
-import { haptic, triggerPlatformDownload } from "@/lib/telegram";
+import { haptic, triggerPlatformDownload } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
 type PluginKey = "cjk" | "code" | "math" | "mermaid";

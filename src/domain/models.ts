@@ -1,20 +1,106 @@
 import type {
   AcpConfigOptionDto,
   ApprovalModeDto,
+  ChannelId,
   CodeModeDto,
   ConnectionStatusDto,
   ContextUsageDto,
+  ExternalChatId,
+  ExternalThreadId,
+  PrincipalId,
   QuotaInfoDto,
+  ToolTraceItemDto,
   TurnAttachmentDto,
   TurnOutputImageDto,
+  TurnPhaseDto,
   TurnSegmentDto,
 } from "../shared/contracts";
+
+export type { ChannelId, ExternalChatId, ExternalThreadId, PrincipalId };
 
 export type ApprovalMode = ApprovalModeDto;
 export type CodeModeSetting = CodeModeDto;
 
+export interface AuthenticatedUser {
+  principalId: PrincipalId;
+  channel: ChannelId;
+  externalUserId: string;
+  id: number;
+  displayName?: string;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+  language_code?: string;
+}
+
+export interface ChannelCapabilities {
+  supportsTopics: boolean;
+  supportsControlPanel: boolean;
+  supportsStreamingDrafts: boolean;
+  supportsDocuments: boolean;
+  supportsInteractivePermissions: boolean;
+}
+
+export interface ChannelTarget {
+  channel: ChannelId;
+  chatId: ExternalChatId;
+  threadId?: ExternalThreadId;
+  legacyChatId?: number;
+  legacyThreadId?: number;
+}
+
+export interface TurnSnapshot {
+  sessionId: string;
+  runtimeId: string;
+  runtimeName: string;
+  sessionName?: string;
+  modelLabel: string;
+  thinkingLabel: string;
+  modeLabel: string;
+  approvalMode: ApprovalMode;
+  contextUsage: ContextUsageDto | null;
+  phase: TurnPhaseDto;
+  elapsedSec: number;
+  thoughtText: string;
+  answerMarkdown: string;
+  tools: ToolTraceItemDto[];
+  plan: Array<{ content: string; status: string; priority?: string }>;
+  attachments: TurnAttachmentDto[];
+  outputImages: TurnOutputImageDto[];
+  imageOutputs: Array<{ mimeType: string; data: string }>;
+  segments: TurnSegmentDto[];
+  showThinking: boolean;
+  showTools: boolean;
+  errorMessage?: string;
+}
+
+export interface PermissionPromptPayload {
+  token: string;
+  sessionId: string;
+  title: string;
+  kind: string;
+  preview?: string;
+  options: Array<{ optionId: string; name: string }>;
+}
+
+export type PermissionDecisionOutcome =
+  | { outcome: "selected"; optionId: string }
+  | { outcome: "cancelled" };
+
+export interface PermissionRequestInput {
+  sessionId: string;
+  toolCall?: { id?: string; title?: string; kind?: string };
+  params: Record<string, unknown>;
+  signal: AbortSignal;
+}
+
 export interface SessionRecord {
   id: string;
+  channel: ChannelId;
+  externalChatId: ExternalChatId;
+  externalThreadId: ExternalThreadId;
+  ownerPrincipalId: PrincipalId;
+  channelMetaJson: string | null;
   chatId: number;
   ownerUserId: number;
   threadId: number;
@@ -40,9 +126,14 @@ export interface SessionRecord {
 
 export interface CreateSessionInput {
   id?: string;
-  chatId: number;
+  channel?: ChannelId;
+  externalChatId?: ExternalChatId;
+  externalThreadId?: ExternalThreadId;
+  ownerPrincipalId?: PrincipalId;
+  channelMetaJson?: string | null;
+  chatId?: number;
   ownerUserId?: number;
-  threadId: number;
+  threadId?: number;
   runtimeId: string;
   workspaceRoot: string;
   acpSessionId?: string | null;
@@ -64,6 +155,7 @@ export interface UpdateSessionPatch {
   showTools?: boolean;
   configSnapshotJson?: string | null;
   capabilitiesJson?: string | null;
+  channelMetaJson?: string | null;
   statusMessageId?: number | null;
   widgetMessageId?: number | null;
   archived?: boolean;
@@ -73,6 +165,7 @@ export interface UpdateSessionPatch {
 }
 
 export interface UserPrefsRecord {
+  principalId: PrincipalId;
   userId: number;
   defaultRuntimeId: string | null;
   defaultWorkspace: string | null;

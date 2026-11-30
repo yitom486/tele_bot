@@ -2,8 +2,12 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import type { ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
+  ChannelId,
   CreateSessionInput,
   EventLogRecord,
+  ExternalChatId,
+  ExternalThreadId,
+  PrincipalId,
   RecentWorkspaceStat,
   SaveTurnInput,
   SessionRecord,
@@ -11,6 +15,12 @@ import type {
   UpdateSessionPatch,
   UserPrefsRecord,
 } from "../domain/models";
+import {
+  formatPrincipalId,
+  normalizePrincipalId,
+  parsePrincipalId,
+  toLegacyNumericId,
+} from "../domain/rules";
 import type { SessionRepositoryPort } from "../ports/outbound";
 
 export type {
@@ -25,6 +35,11 @@ export type {
 
 interface RawSessionRow {
   id: string;
+  channel?: string | null;
+  external_chat_id?: string | null;
+  external_thread_id?: string | null;
+  owner_principal_id?: string | null;
+  channel_meta_json?: string | null;
   chat_id: number;
   thread_id: number;
   runtime_id: string;
@@ -49,10 +64,32 @@ interface RawSessionRow {
 }
 
 function mapSessionRow(row: RawSessionRow): SessionRecord {
+  const channel = (row.channel || "telegram") as ChannelId;
+  const externalChatId =
+    row.external_chat_id && row.external_chat_id !== ""
+      ? row.external_chat_id
+      : String(row.chat_id);
+  const externalThreadId =
+    row.external_thread_id !== undefined && row.external_thread_id !== null
+      ? row.external_thread_id
+      : channel === "telegram"
+        ? String(row.thread_id)
+        : "";
+  const legacyOwnerNum = row.owner_user_id ?? row.chat_id;
+  const ownerPrincipalId =
+    row.owner_principal_id && row.owner_principal_id !== ""
+      ? row.owner_principal_id
+      : formatPrincipalId(channel, legacyOwnerNum);
+
   return {
     id: row.id,
+    channel,
+    externalChatId,
+    externalThreadId,
+    ownerPrincipalId,
+    channelMetaJson: row.channel_meta_json ?? null,
     chatId: row.chat_id,
-    ownerUserId: row.owner_user_id ?? row.chat_id,
+    ownerUserId: legacyOwnerNum,
     threadId: row.thread_id,
     runtimeId: row.runtime_id,
     workspaceRoot: row.workspace_root,
@@ -85,59 +122,115 @@ export class BotRepository implements SessionRepositoryPort {
     return row ? mapSessionRow(row) : null;
   }
 
-  getSessionByThread(chatId: number, threadId = 0): SessionRecord | null {
+  getSessionByChannelThread(
+    channel: ChannelId,
+    externalChatId: ExternalChatId,
+    externalThreadId: ExternalThreadId = "",
+  ): SessionRecord | null {
     const row = this.db
-      .query<RawSessionRow, [number, number]>(
-        "SELECT * FROM sessions WHERE chat_id = ? AND thread_id = ? AND archived = 0 LIMIT 1",
+      .query<RawSessionRow, [string, string, string]>(
+        "SELECT * FROM sessions WHERE channel = ? AND external_chat_id = ? AND external_thread_id = ? AND archived = 0 LIMIT 1",
       )
-      .get(chatId, threadId);
+      .get(channel, externalChatId, externalThreadId);
     return row ? mapSessionRow(row) : null;
   }
 
+  getSessionByThread(chatId: number, threadId = 0): SessionRecord | null {
+    return this.getSessionByChannelThread("telegram", String(chatId), String(threadId));
+  }
+
   listSessions(options?: {
+    channel?: ChannelId;
+    externalChatId?: ExternalChatId;
+    ownerPrincipalId?: PrincipalId;
     chatId?: number;
-    ownerUserId?: number;
+    ownerUserId?: PrincipalId | number;
     includeArchived?: boolean;
     limit?: number;
   }): SessionRecord[] {
     const includeArchived = options?.includeArchived ?? false;
     const limit = options?.limit ?? 50;
     const clauses: string[] = [];
-    const params: Array<number> = [];
+    const params: Array<string | number> = [];
     if (!includeArchived) {
       clauses.push("archived = 0");
+    }
+    if (options?.channel !== undefined) {
+      clauses.push("channel = ?");
+      params.push(options.channel);
+    }
+    if (options?.externalChatId !== undefined) {
+      clauses.push("external_chat_id = ?");
+      params.push(options.externalChatId);
     }
     if (options?.chatId !== undefined) {
       clauses.push("chat_id = ?");
       params.push(options.chatId);
     }
-    if (options?.ownerUserId !== undefined) {
-      clauses.push("(owner_user_id = ? OR (owner_user_id IS NULL AND chat_id = ?))");
-      params.push(options.ownerUserId, options.ownerUserId);
+    const ownerRef = options?.ownerPrincipalId ?? options?.ownerUserId;
+    if (ownerRef !== undefined) {
+      const normalized = normalizePrincipalId(ownerRef, options?.channel ?? "telegram");
+      const parsed = parsePrincipalId(normalized);
+      const numericId = toLegacyNumericId(normalized);
+      if (parsed.channel === "telegram" && numericId > 0) {
+        clauses.push(
+          "(owner_principal_id = ? OR (owner_principal_id IS NULL AND (owner_user_id = ? OR chat_id = ?)))",
+        );
+        params.push(normalized, numericId, numericId);
+      } else {
+        clauses.push("owner_principal_id = ?");
+        params.push(normalized);
+      }
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     const sql = `SELECT * FROM sessions ${where} ORDER BY updated_at DESC LIMIT ?`;
     params.push(limit);
-    return this.db.query<RawSessionRow, number[]>(sql).all(...params).map(mapSessionRow);
+    return this.db
+      .query<RawSessionRow, Array<string | number>>(sql)
+      .all(...params)
+      .map(mapSessionRow);
   }
 
   createSessionRecord(input: CreateSessionInput): SessionRecord {
     const id = input.id ?? randomUUID();
     const now = Date.now();
-    const ownerUserId = input.ownerUserId ?? input.chatId;
+    const channel: ChannelId = input.channel ?? "telegram";
+    const externalChatId = input.externalChatId ?? String(input.chatId ?? 0);
+    const externalThreadId =
+      input.externalThreadId !== undefined
+        ? input.externalThreadId
+        : channel === "telegram"
+          ? String(input.threadId ?? 0)
+          : "";
+    const ownerPrincipalId = input.ownerPrincipalId
+      ? normalizePrincipalId(input.ownerPrincipalId, channel)
+      : input.ownerUserId !== undefined
+        ? formatPrincipalId(channel, input.ownerUserId)
+        : formatPrincipalId(channel, externalChatId);
+
+    const chatId = input.chatId ?? toLegacyNumericId(externalChatId);
+    const threadId = input.threadId ?? toLegacyNumericId(externalThreadId);
+    const ownerUserId = input.ownerUserId ?? toLegacyNumericId(ownerPrincipalId);
+
     this.db
       .query(
         `INSERT INTO sessions (
-          id, chat_id, owner_user_id, thread_id, runtime_id, workspace_root, acp_session_id,
+          id, channel, external_chat_id, external_thread_id, owner_principal_id, channel_meta_json,
+          chat_id, owner_user_id, thread_id, runtime_id, workspace_root, acp_session_id,
           title, approval_mode, code_mode, show_thinking, show_tools,
           archived, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
       .run(
         id,
-        input.chatId,
+        channel,
+        externalChatId,
+        externalThreadId,
+        ownerPrincipalId,
+        input.channelMetaJson ?? null,
+        chatId,
         ownerUserId,
-        input.threadId,
+        threadId,
         input.runtimeId,
         input.workspaceRoot,
         input.acpSessionId ?? null,
@@ -198,6 +291,10 @@ export class BotRepository implements SessionRepositoryPort {
       sets.push("capabilities_json = ?");
       params.push(patch.capabilitiesJson);
     }
+    if (patch.channelMetaJson !== undefined) {
+      sets.push("channel_meta_json = ?");
+      params.push(patch.channelMetaJson);
+    }
     if (patch.statusMessageId !== undefined) {
       sets.push("status_message_id = ?");
       params.push(patch.statusMessageId);
@@ -251,10 +348,12 @@ export class BotRepository implements SessionRepositoryPort {
     return this.updateSessionRecord(id, { archived: true });
   }
 
-  getUserPrefs(userId: number): UserPrefsRecord | null {
+  getUserPrefs(userId: PrincipalId | number): UserPrefsRecord | null {
+    const principalId = normalizePrincipalId(userId);
     const row = this.db
       .query<{
-        user_id: number;
+        principal_id: string;
+        user_id: number | null;
         default_runtime_id: string | null;
         default_workspace: string | null;
         active_session_id: string | null;
@@ -262,8 +361,8 @@ export class BotRepository implements SessionRepositoryPort {
         show_thinking: number;
         show_tools: number;
         updated_at: number;
-      }, [number]>("SELECT * FROM user_prefs WHERE user_id = ?")
-      .get(userId);
+      }, [string]>("SELECT * FROM user_prefs WHERE principal_id = ?")
+      .get(principalId);
     if (!row) return null;
     let pinnedWorkspaces: string[] = [];
     if (row.pinned_workspaces_json) {
@@ -277,7 +376,8 @@ export class BotRepository implements SessionRepositoryPort {
       }
     }
     return {
-      userId: row.user_id,
+      principalId: row.principal_id,
+      userId: row.user_id ?? toLegacyNumericId(row.principal_id),
       defaultRuntimeId: row.default_runtime_id,
       defaultWorkspace: row.default_workspace,
       activeSessionId: row.active_session_id ?? null,
@@ -289,7 +389,8 @@ export class BotRepository implements SessionRepositoryPort {
   }
 
   upsertUserPrefs(input: {
-    userId: number;
+    principalId?: PrincipalId;
+    userId?: PrincipalId | number;
     defaultRuntimeId?: string | null;
     defaultWorkspace?: string | null;
     activeSessionId?: string | null;
@@ -297,7 +398,13 @@ export class BotRepository implements SessionRepositoryPort {
     showThinking?: boolean;
     showTools?: boolean;
   }): UserPrefsRecord {
-    const existing = this.getUserPrefs(input.userId);
+    const rawId = input.principalId ?? input.userId;
+    if (rawId === undefined) {
+      throw new Error("upsertUserPrefs requires principalId or userId");
+    }
+    const principalId = normalizePrincipalId(rawId);
+    const numericUserId = toLegacyNumericId(principalId);
+    const existing = this.getUserPrefs(principalId);
     const now = Date.now();
     const defaultRuntimeId =
       input.defaultRuntimeId !== undefined ? input.defaultRuntimeId : existing?.defaultRuntimeId ?? null;
@@ -314,9 +421,10 @@ export class BotRepository implements SessionRepositoryPort {
 
     this.db
       .query(
-        `INSERT INTO user_prefs (user_id, default_runtime_id, default_workspace, active_session_id, pinned_workspaces_json, show_thinking, show_tools, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
+        `INSERT INTO user_prefs (principal_id, user_id, default_runtime_id, default_workspace, active_session_id, pinned_workspaces_json, show_thinking, show_tools, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(principal_id) DO UPDATE SET
+           user_id = excluded.user_id,
            default_runtime_id = excluded.default_runtime_id,
            default_workspace = excluded.default_workspace,
            active_session_id = excluded.active_session_id,
@@ -326,7 +434,8 @@ export class BotRepository implements SessionRepositoryPort {
            updated_at = excluded.updated_at`,
       )
       .run(
-        input.userId,
+        principalId,
+        numericUserId > 0 ? numericUserId : null,
         defaultRuntimeId,
         defaultWorkspace,
         activeSessionId,
@@ -336,23 +445,41 @@ export class BotRepository implements SessionRepositoryPort {
         now,
       );
 
-    return this.getUserPrefs(input.userId)!;
+    return this.getUserPrefs(principalId)!;
   }
 
-  listRecentWorkspaces(userId: number, limit = 12): RecentWorkspaceStat[] {
-    const rows = this.db
-      .query<
-        { workspace_root: string; use_count: number; last_used_at: number },
-        [number, number]
-      >(
-        `SELECT workspace_root, COUNT(*) AS use_count, MAX(updated_at) AS last_used_at
-         FROM sessions
-         WHERE owner_user_id = ? OR owner_user_id IS NULL
-         GROUP BY workspace_root
-         ORDER BY last_used_at DESC, use_count DESC
-         LIMIT ?`,
-      )
-      .all(userId, limit);
+  listRecentWorkspaces(userId: PrincipalId | number, limit = 12): RecentWorkspaceStat[] {
+    const principalId = normalizePrincipalId(userId);
+    const parsed = parsePrincipalId(principalId);
+    const numericId = toLegacyNumericId(principalId);
+    const rows =
+      parsed.channel === "telegram" && numericId > 0
+        ? this.db
+            .query<
+              { workspace_root: string; use_count: number; last_used_at: number },
+              [string, number, number]
+            >(
+              `SELECT workspace_root, COUNT(*) AS use_count, MAX(updated_at) AS last_used_at
+               FROM sessions
+               WHERE owner_principal_id = ? OR (owner_principal_id IS NULL AND (owner_user_id = ? OR owner_user_id IS NULL))
+               GROUP BY workspace_root
+               ORDER BY last_used_at DESC, use_count DESC
+               LIMIT ?`,
+            )
+            .all(principalId, numericId, limit)
+        : this.db
+            .query<
+              { workspace_root: string; use_count: number; last_used_at: number },
+              [string, number]
+            >(
+              `SELECT workspace_root, COUNT(*) AS use_count, MAX(updated_at) AS last_used_at
+               FROM sessions
+               WHERE owner_principal_id = ?
+               GROUP BY workspace_root
+               ORDER BY last_used_at DESC, use_count DESC
+               LIMIT ?`,
+            )
+            .all(principalId, limit);
     return rows.map((r) => ({
       workspaceRoot: r.workspace_root,
       useCount: r.use_count,

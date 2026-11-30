@@ -28,6 +28,11 @@ describe("Bot API 10.4 Interactive Control Panel Widget", () => {
     const mockView: SessionRuntimeView = {
       record: {
         id: "12345678-1234-1234-1234-123456789012",
+        channel: "telegram",
+        externalChatId: "1",
+        externalThreadId: "2",
+        ownerPrincipalId: "telegram:1",
+        channelMetaJson: null,
         chatId: 1,
         ownerUserId: 1,
         threadId: 2,

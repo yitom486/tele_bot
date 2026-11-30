@@ -36,6 +36,16 @@ describe("config schema & loader", () => {
     expect(cfg.telegram.preferRichMessages).toBe(true);
     expect(cfg.telegram.preferWidgetPanel).toBe(true);
     expect(cfg.telegram.draftHeartbeatMs).toBe(15_000);
+
+    // Omitting telegram or setting telegram.enabled=false parses cleanly for headless/non-TG channels
+    const headlessCfg = AppConfigSchema.parse({});
+    expect(headlessCfg.telegram.enabled).toBe(false);
+
+    const disabledTgCfg = AppConfigSchema.parse({ telegram: { enabled: false } });
+    expect(disabledTgCfg.telegram.enabled).toBe(false);
+
+    // Enabling telegram without botToken / allowedUserIds still fails validation
+    expect(() => AppConfigSchema.parse({ telegram: { enabled: true } })).toThrow(/botToken/);
   });
 
   test("interpolates env vars and loads YAML config", () => {

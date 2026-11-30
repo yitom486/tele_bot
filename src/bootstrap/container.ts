@@ -1,24 +1,29 @@
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
-import { Bot } from "grammy";
+import type { Bot } from "grammy";
 import { SessionManager, type AcpClientFactory } from "../acp/session-manager";
 import { AcpRuntimeAdapter } from "../adapters/acp-runtime.adapter";
 import { BunTerminalAdapter } from "../adapters/bun-terminal.adapter";
+import { DevBypassWebAuthProvider } from "../adapters/dev-bypass-web-auth.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
+import { NoopChannelAdapter } from "../adapters/noop-channel.adapter";
 import { PeleMermaidAdapter } from "../adapters/pele-mermaid.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
-import { TelegramChannelAdapter } from "../adapters/telegram-channel.adapter";
+import { ChannelRegistry } from "../application/channel-registry";
 import { AppEventBus } from "../application/event-bus";
 import { MediaExportService } from "../application/media-export-service";
 import { NotificationService } from "../application/notification-service";
+import { PermissionCoordinator } from "../application/permission-coordinator";
 import { PermissionService } from "../application/permission-service";
 import { SessionService } from "../application/session-service";
 import { TerminalService } from "../application/terminal-service";
 import { TurnService } from "../application/turn-service";
+import { CompositeWebAuthService } from "../application/web-auth-service";
 import { WorkspaceService } from "../application/workspace-service";
 import { assertWebhookSecretPolicy } from "../config/loader";
 import type { AppConfig } from "../config/schema";
 import { isHttpsPublicUrl } from "../config/secret-compare";
+import { MermaidRenderer } from "../media/mermaid-renderer";
 import { NotificationBus } from "../notifications/event-bus";
 import type {
   NotificationUseCases,
@@ -27,19 +32,27 @@ import type {
   TurnUseCases,
   WorkspaceUseCases,
 } from "../ports/inbound";
-import type { EventBusPort, SessionRepositoryPort } from "../ports/outbound";
+import type {
+  ChannelHttpMount,
+  ChannelPluginPort,
+  ChannelRegistryPort,
+  EventBusPort,
+  SessionRepositoryPort,
+  WebAuthProviderPort,
+  WebAuthServicePort,
+} from "../ports/outbound";
 import { AppHttpServer } from "../server/app";
-import { applyBotSettings, applyChatMenuButtonSafe } from "../telegram/bot-api-10";
-import { registerBotHandlers } from "../telegram/commands/router";
-import { MermaidRenderer } from "../telegram/mermaid-renderer";
-import { PermissionUiManager } from "../telegram/permissions-ui";
-import { PanelManager } from "../telegram/status-card";
-import { ActiveTurnRegistry } from "../telegram/stream-session";
+import type { PermissionUiManager } from "../telegram/permissions-ui";
+import { createTelegramChannelPlugin } from "../telegram/plugin";
+import type { PanelManager } from "../telegram/status-card";
+import type { ActiveTurnRegistry } from "../telegram/stream-session";
 
 export interface CreateAppContainerOptions {
   config: AppConfig;
   dbPath?: string;
   bot?: Bot;
+  channels?: ChannelPluginPort[];
+  webAuthProviders?: WebAuthProviderPort[];
   acpClientFactory?: AcpClientFactory;
   mermaidRenderer?: MermaidRenderer | null;
   distDir?: string;
@@ -49,12 +62,15 @@ export interface AppContainer {
   config: AppConfig;
   db: Database;
   repo: SessionRepositoryPort;
-  bot: Bot;
+  channelRegistry: ChannelRegistryPort;
+  permissionCoordinator: PermissionCoordinator;
+  webAuth: WebAuthServicePort;
+  bot?: Bot;
   eventBus: EventBusPort;
   sessionManager: SessionManager;
-  panelManager: PanelManager;
-  permissionUi: PermissionUiManager;
-  turnRegistry: ActiveTurnRegistry;
+  panelManager?: PanelManager;
+  permissionUi?: PermissionUiManager;
+  turnRegistry?: ActiveTurnRegistry;
   sessionService: SessionUseCases;
   turnService: TurnUseCases;
   workspaceService: WorkspaceUseCases;
@@ -73,7 +89,7 @@ export interface AppContainer {
 }
 
 /**
- * Hexagonal Composition Root wiring Domain/Application core, Driven Adapters, and Driving Adapters.
+ * Hexagonal Composition Root wiring Domain/Application core, Driven Adapters, and Channel Plugins.
  */
 export function createAppContainer(options: CreateAppContainerOptions): AppContainer {
   assertWebhookSecretPolicy(options.config);
@@ -81,63 +97,51 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   const dbPath = options.dbPath ?? join(config.session.dataDir, "tele_bot.sqlite");
   const { db, repo, repository } = createSqliteRepository(dbPath);
 
-  const bot = options.bot ?? new Bot(config.telegram.botToken);
   const eventBus = new AppEventBus();
-  const permissionUi = new PermissionUiManager(bot.api, config, repository, eventBus);
-  const turnRegistry = new ActiveTurnRegistry();
+  const channelRegistry = new ChannelRegistry([new NoopChannelAdapter()]);
+  const permissionCoordinator = new PermissionCoordinator({
+    repo,
+    channels: channelRegistry,
+    eventBus,
+  });
 
+  const renderMermaidEnabled =
+    config.media.renderMermaidDiagrams ?? config.telegram.renderMermaidDiagrams;
+  const mermaidTheme = config.media.mermaidTheme ?? config.telegram.mermaidTheme;
   const mermaidRenderer =
     options.mermaidRenderer !== undefined
       ? options.mermaidRenderer
-      : config.telegram.renderMermaidDiagrams
-        ? new MermaidRenderer({
-            theme: config.telegram.mermaidTheme,
-          })
+      : renderMermaidEnabled
+        ? new MermaidRenderer({ theme: mermaidTheme })
         : null;
 
-  let panelManagerRef: PanelManager | null = null;
   let notificationServiceRef: NotificationService | null = null;
 
   const sessionManager = new SessionManager(
     config,
     repository,
     {
-      onPermissionPrompt: (req) => permissionUi.promptUser(req),
+      onPermissionPrompt: (req) => permissionCoordinator.promptUser(req),
       onAsyncAlert: (alert) => notificationServiceRef?.emitSessionAlert(alert),
       onConfigOrMetaChanged: async (sessionId) => {
-        await panelManagerRef?.refreshControlPanel(sessionId);
+        const session = repo.getSessionById(sessionId);
+        if (session) {
+          await channelRegistry.get(session.channel)?.refreshControlPanel?.(sessionId);
+        }
         eventBus.emit({ type: "session.updated", sessionId });
       },
     },
     options.acpClientFactory,
   );
 
-  const panelManager = new PanelManager(bot.api, config, repository, sessionManager);
-  panelManagerRef = panelManager;
-
   const runtimeAdapter = new AcpRuntimeAdapter(config, sessionManager);
   const workspaceAdapter = new LocalWorkspaceFsAdapter(config);
   const terminalAdapter = new BunTerminalAdapter();
-  const telegramChannel = new TelegramChannelAdapter({
-    botApi: bot.api,
-    config,
-    repo,
-    panelManager,
-    turnRegistry,
-    mermaidRenderer,
-    getBotUsername: () => {
-      try {
-        return bot.botInfo?.username || undefined;
-      } catch {
-        return undefined;
-      }
-    },
-  });
 
   const notificationService = new NotificationService({
     config,
     repo,
-    channel: telegramChannel,
+    channels: channelRegistry,
   });
   notificationServiceRef = notificationService;
 
@@ -146,7 +150,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     repo,
     runtime: runtimeAdapter,
     workspace: workspaceAdapter,
-    channel: telegramChannel,
+    channels: channelRegistry,
     terminal: terminalAdapter,
     eventBus,
   });
@@ -154,9 +158,10 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   const turnService = new TurnService({
     repo,
     runtime: runtimeAdapter,
-    channel: telegramChannel,
+    channels: channelRegistry,
     eventBus,
     workspace: workspaceAdapter,
+    maxSavedTurnsPerSession: config.session.maxSavedTurnsPerSession,
   });
 
   const workspaceService = new WorkspaceService({
@@ -166,14 +171,14 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
 
   const permissionService = new PermissionService({
     repo,
-    bridge: permissionUi,
+    bridge: permissionCoordinator,
   });
 
   const mermaidAdapter = new PeleMermaidAdapter(mermaidRenderer);
   const mediaExportService = new MediaExportService({
     repo,
     mermaid: mermaidAdapter,
-    channel: telegramChannel,
+    channels: channelRegistry,
   });
 
   const terminalService = new TerminalService({
@@ -182,20 +187,51 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     terminal: terminalAdapter,
   });
 
-  const notificationBus = new NotificationBus(bot.api, config, repository);
+  const plugins: ChannelPluginPort[] = [];
+  const telegramPlugin =
+    config.telegram.enabled || Boolean(options.bot)
+      ? createTelegramChannelPlugin({
+          config,
+          repo: repository,
+          sessionManager,
+          sessionService,
+          turnService,
+          permissionCoordinator,
+          eventBus,
+          mermaidRenderer,
+          bot: options.bot,
+        })
+      : undefined;
 
-  registerBotHandlers({
-    bot,
-    config,
-    repo: repository,
-    sessionManager,
-    sessionService,
-    turnService,
-    panelManager,
-    permissionUi,
-    turnRegistry,
-    eventBus,
-  });
+  if (telegramPlugin) {
+    plugins.push(telegramPlugin);
+  }
+  for (const extraPlugin of options.channels ?? []) {
+    plugins.push(extraPlugin);
+  }
+
+  const pluginWebAuthProviders: WebAuthProviderPort[] = [];
+  const channelHttpMounts: ChannelHttpMount[] = [];
+  for (const plugin of plugins) {
+    channelRegistry.register(plugin.presenter);
+    if (plugin.webAuthProvider) {
+      pluginWebAuthProviders.push(plugin.webAuthProvider);
+    }
+    if (plugin.httpMount) {
+      channelHttpMounts.push(plugin.httpMount);
+    }
+  }
+
+  const webAuth = new CompositeWebAuthService(
+    [
+      ...(options.webAuthProviders ?? []),
+      ...pluginWebAuthProviders,
+      new DevBypassWebAuthProvider(config),
+    ],
+    "Missing authentication credentials",
+  );
+
+  const notificationBus = new NotificationBus(config, notificationService);
 
   const httpServer = new AppHttpServer({
     config,
@@ -207,11 +243,9 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     mediaExportUseCases: mediaExportService,
     terminalUseCases: terminalService,
     eventBus,
+    webAuth,
+    channelHttpMounts,
     distDir: options.distDir,
-  });
-
-  bot.catch((err) => {
-    console.error("[tele_bot] Telegram update error:", err.error);
   });
 
   const startHttpOnly = (): number | undefined => {
@@ -230,21 +264,21 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   };
 
   const stop = async (): Promise<void> => {
-    await bot.stop().catch(() => undefined);
+    await Promise.allSettled(plugins.map((p) => p.stop?.()));
     await dispose();
   };
 
-  const gracefulStop = async (options?: {
+  const gracefulStop = async (stopOpts?: {
     drainTimeoutMs?: number;
     flushGraceMs?: number;
   }): Promise<{ drained: boolean; remainingTurns: number }> => {
     turnService.beginDrain();
     const hadActive = turnService.getActiveTurnCount() > 0;
     const drained = hadActive
-      ? await turnService.waitForDrain(options?.drainTimeoutMs ?? 120_000)
+      ? await turnService.waitForDrain(stopOpts?.drainTimeoutMs ?? 120_000)
       : true;
     if (hadActive && drained) {
-      const flushMs = options?.flushGraceMs ?? 300;
+      const flushMs = stopOpts?.flushGraceMs ?? 300;
       if (flushMs > 0) {
         await new Promise((r) => setTimeout(r, flushMs));
       }
@@ -259,44 +293,8 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     notificationBus.startWebhook();
     httpServer.start();
 
-    const publicWebUrl = config.webapp.enabled ? config.webapp.publicUrl.trim() : "";
-    void Promise.allSettled([
-      applyBotSettings(bot.api, {
-        enableTopicSidebar: config.telegram.enableTopicSidebar,
-      }).then((settingsRes) => {
-        if (!settingsRes.ok) {
-          console.warn("[tele_bot] setMySettings warning (continuing):", settingsRes.error);
-        }
-      }),
-      bot.api
-        .setMyCommands([
-          { command: "new", description: "新建隔离 Agent 会话话题" },
-          { command: "panel", description: "弹出或刷新交互式控制面板" },
-          { command: "status", description: "查看当前模型/思考/工作区/配额详情" },
-          { command: "model", description: "一屏切换模型、思考等级与模式" },
-          { command: "config", description: "修改动态配置与显示开关" },
-          { command: "rename", description: "重命名当前会话与侧边栏话题" },
-          { command: "approval", description: "切换工具权限审批策略" },
-          { command: "quota", description: "查询当前运行时配额" },
-          { command: "cmds", description: "查看当前 Agent 原生斜杠命令" },
-          { command: "sessions", description: "查看与切换活跃会话列表" },
-          { command: "stop", description: "中断当前正在生成的回复" },
-          { command: "auth", description: "查看或触发运行时登录认证" },
-          { command: "archive", description: "关闭并归档当前会话话题" },
-        ])
-        .catch((err) => console.warn("[tele_bot] setMyCommands warning:", err)),
-      ...(config.webapp.setMenuButton && publicWebUrl.startsWith("https://")
-        ? [
-            applyChatMenuButtonSafe(bot.api, {
-              text: "🖥️ 工作台",
-              url: publicWebUrl,
-            }),
-          ]
-        : []),
-    ]);
-
     console.info(
-      `[tele_bot] Starting bot (defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,
+      `[tele_bot] Starting bot (channels=${plugins.map((p) => p.channelId).join(",") || "web-only"}, defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,
     );
 
     if (
@@ -309,8 +307,13 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
       );
     }
 
+    const totalAllowedUsers = new Set([
+      ...config.telegram.allowedUserIds.map((id) => `telegram:${id}`),
+      ...config.webapp.allowedPrincipals,
+    ]).size;
+
     if (
-      config.telegram.allowedUserIds.length > 1 &&
+      totalAllowedUsers > 1 &&
       (config.webapp.enableTerminal || config.session.defaultApprovalMode === "auto_all")
     ) {
       console.warn(
@@ -320,26 +323,22 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
       );
     }
 
-    await bot.start({
-      allowed_updates: [
-        "message",
-        "callback_query",
-        "widget_query",
-        "stopped_message_generation",
-      ],
-    });
+    await Promise.all(plugins.map((p) => p.start?.()));
   };
 
   return {
     config,
     db,
     repo,
-    bot,
+    channelRegistry,
+    permissionCoordinator,
+    webAuth,
+    bot: telegramPlugin?.bot,
     eventBus,
     sessionManager,
-    panelManager,
-    permissionUi,
-    turnRegistry,
+    panelManager: telegramPlugin?.panelManager,
+    permissionUi: telegramPlugin?.permissionUi,
+    turnRegistry: telegramPlugin?.turnRegistry,
     sessionService,
     turnService,
     workspaceService,

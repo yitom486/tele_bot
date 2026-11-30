@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { isSessionOwnedByUser } from "../domain/rules";
+import { isSessionOwnedByUser, sessionToChannelTarget } from "../domain/rules";
 import type { ExportMermaidInput, MediaExportUseCases } from "../ports/inbound";
 import type {
-  ChannelPresenterPort,
+  ChannelRegistryPort,
   MermaidRenderPort,
   SessionRepositoryPort,
 } from "../ports/outbound";
@@ -22,7 +22,7 @@ const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
 export interface MediaExportServiceDeps {
   repo: SessionRepositoryPort;
   mermaid?: MermaidRenderPort;
-  channel?: ChannelPresenterPort;
+  channels?: ChannelRegistryPort;
 }
 
 function sanitizeExportFileName(raw: string | undefined, format: MermaidExportFormat): string {
@@ -36,7 +36,7 @@ function sanitizeExportFileName(raw: string | undefined, format: MermaidExportFo
 
 /**
  * Exports Mermaid diagrams as PNG/SVG/MMD and manages short-lived signed download artifacts
- * plus optional Telegram chat delivery.
+ * plus optional channel chat delivery.
  */
 export class MediaExportService implements MediaExportUseCases {
   private readonly store = new Map<string, StoredArtifact>();
@@ -135,19 +135,19 @@ export class MediaExportService implements MediaExportUseCases {
       if (!isSessionOwnedByUser(session, input.userId)) {
         return { ok: false, status: 403, error: "Forbidden: session belongs to another user" };
       }
-      if (!this.deps.channel?.sendDocument) {
-        return { ok: false, status: 503, error: "Telegram 文档发送通道不可用" };
+      const channel = this.deps.channels?.get(session.channel);
+      if (!channel?.sendDocument) {
+        return { ok: false, status: 503, error: "当前会话通道不支持文档投递" };
       }
-      const sent = await this.deps.channel.sendDocument({
-        chatId: session.chatId,
-        threadId: session.threadId,
+      const sent = await channel.sendDocument({
+        target: sessionToChannelTarget(session),
         fileName,
         mimeType,
         data,
         caption: `📊 Mermaid 导出：${fileName}`,
       });
       if (!sent.ok) {
-        return { ok: false, status: 503, error: `发送至 Telegram 失败：${sent.error}` };
+        return { ok: false, status: 503, error: `发送至会话通道失败：${sent.error}` };
       }
       sentToChat = true;
     }

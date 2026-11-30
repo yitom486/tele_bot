@@ -39,22 +39,44 @@ export const RuntimeOverrideSchema = z.object({
 });
 export type RuntimeOverrideConfig = z.infer<typeof RuntimeOverrideSchema>;
 
-export const TelegramConfigSchema = z.object({
-  botToken: z.string().min(1, "telegram.botToken or TELEGRAM_BOT_TOKEN is required"),
-  allowedUserIds: z
-    .array(z.number().int().positive())
-    .min(1, "telegram.allowedUserIds must contain at least one Telegram user ID"),
-  enableTopicSidebar: z.boolean().default(true),
-  streamThrottleMs: z.number().int().min(50).max(5000).default(250),
-  draftHeartbeatMs: z.number().int().min(3000).max(25000).default(15000),
-  preferRichMessages: z.boolean().default(true),
-  preferWidgetPanel: z.boolean().default(true),
-  longTaskNotifyAfterSec: z.number().int().min(0).default(45),
-  quietShortReplies: z.boolean().default(false),
-  renderMermaidDiagrams: z.boolean().default(true),
-  mermaidTheme: z.enum(["dark", "light"]).default("dark"),
-  chromeExecutablePath: z.string().optional(),
-  replyKeyboardQuickBar: z.boolean().default(false),
+export const TelegramConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    botToken: z.string().default(""),
+    allowedUserIds: z.array(z.number().int().positive()).default([]),
+    enableTopicSidebar: z.boolean().default(true),
+    streamThrottleMs: z.number().int().min(50).max(5000).default(250),
+    draftHeartbeatMs: z.number().int().min(3000).max(25000).default(15000),
+    preferRichMessages: z.boolean().default(true),
+    preferWidgetPanel: z.boolean().default(true),
+    longTaskNotifyAfterSec: z.number().int().min(0).default(45),
+    quietShortReplies: z.boolean().default(false),
+    renderMermaidDiagrams: z.boolean().default(true),
+    mermaidTheme: z.enum(["dark", "light"]).default("dark"),
+    chromeExecutablePath: z.string().optional(),
+    replyKeyboardQuickBar: z.boolean().default(false),
+  })
+  .superRefine((val, ctx) => {
+    if (!val.enabled) return;
+    if (!val.botToken.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["botToken"],
+        message: "telegram.botToken or TELEGRAM_BOT_TOKEN is required when telegram.enabled is true",
+      });
+    }
+    if (val.allowedUserIds.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["allowedUserIds"],
+        message: "telegram.allowedUserIds must contain at least one Telegram user ID when telegram.enabled is true",
+      });
+    }
+  });
+
+export const MediaConfigSchema = z.object({
+  renderMermaidDiagrams: z.boolean().optional(),
+  mermaidTheme: z.enum(["dark", "light"]).optional(),
 });
 
 export const WorkspacesConfigSchema = z.object({
@@ -94,7 +116,9 @@ export const WebAppConfigSchema = z.object({
   publicUrl: z.string().default(""),
   setMenuButton: z.boolean().default(true),
   enableTerminal: z.boolean().default(true),
+  allowedPrincipals: z.array(z.string().min(1)).default([]),
   devBypassUserId: z.number().int().positive().optional(),
+  devBypassPrincipalId: z.string().min(1).optional(),
 });
 
 export const WebhookConfigSchema = z.object({
@@ -112,7 +136,8 @@ export const NotificationsConfigSchema = z.object({
 });
 
 export const AppConfigSchema = z.object({
-  telegram: TelegramConfigSchema,
+  telegram: TelegramConfigSchema.default({ enabled: false }),
+  media: MediaConfigSchema.default({}),
   workspaces: WorkspacesConfigSchema.default({}),
   runtimes: RuntimesConfigSchema.default({}),
   session: SessionConfigSchema.default({}),

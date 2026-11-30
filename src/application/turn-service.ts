@@ -1,19 +1,26 @@
 import {
   SessionAccessDeniedError,
+  type PrincipalId,
   type PromptImageInput,
   type SessionRuntimeSnapshot,
   type TurnRecord,
 } from "../domain/models";
-import { clampTurnPagination, isSessionOwnedByUser } from "../domain/rules";
+import {
+  clampTurnPagination,
+  isSessionOwnedByUser,
+  sessionToChannelTarget,
+  toLegacyNumericId,
+} from "../domain/rules";
 import type { ExecuteTurnParams, TurnUseCases } from "../ports/inbound";
 import type {
   AgentRuntimePort,
-  ChannelPresenterPort,
+  ChannelRegistryPort,
   EventBusPort,
   SessionRepositoryPort,
   WorkspaceFsPort,
 } from "../ports/outbound";
 import type { TurnAttachmentDto, TurnOutputImageDto } from "../shared/contracts";
+import { TurnStreamCoordinator } from "./turn-stream-coordinator";
 
 export type { ExecuteTurnParams };
 
@@ -23,9 +30,10 @@ const INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "im
 export interface TurnServiceDeps {
   repo: SessionRepositoryPort;
   runtime: AgentRuntimePort;
-  channel: ChannelPresenterPort;
+  channels?: ChannelRegistryPort;
   eventBus: EventBusPort;
   workspace?: WorkspaceFsPort;
+  maxSavedTurnsPerSession?: number;
 }
 
 /**
@@ -33,6 +41,7 @@ export interface TurnServiceDeps {
  */
 export class TurnService implements TurnUseCases {
   private readonly runningSessions = new Set<string>();
+  private readonly activeCoordinators = new Map<string, TurnStreamCoordinator>();
   private draining = false;
   private readonly drainWaiters = new Set<() => void>();
 
@@ -78,17 +87,40 @@ export class TurnService implements TurnUseCases {
     });
   }
 
+  private resolveInboundTarget(
+    params: ExecuteTurnParams,
+    existing: ReturnType<SessionRepositoryPort["getSessionById"]>,
+  ) {
+    const channelId = params.channel ?? existing?.channel ?? "telegram";
+    const externalChatId =
+      params.externalChatId ??
+      existing?.externalChatId ??
+      String(params.chatId ?? existing?.chatId ?? 0);
+    const inboundExternalThreadId =
+      params.inboundExternalThreadId ??
+      (params.inboundThreadId !== undefined && params.inboundThreadId > 0
+        ? String(params.inboundThreadId)
+        : existing?.externalThreadId ?? String(existing?.threadId ?? 0));
+    return {
+      channel: channelId,
+      chatId: externalChatId,
+      threadId: inboundExternalThreadId,
+      legacyChatId: params.chatId ?? existing?.chatId ?? toLegacyNumericId(externalChatId),
+      legacyThreadId:
+        params.inboundThreadId ?? existing?.threadId ?? toLegacyNumericId(inboundExternalThreadId),
+    };
+  }
+
   async executeTurn(params: ExecuteTurnParams): Promise<void> {
-    const { repo, runtime, channel, eventBus } = this.deps;
+    const { repo, runtime, channels, eventBus } = this.deps;
+    const existingSession = repo.getSessionById(params.sessionId);
+    const inboundTarget = this.resolveInboundTarget(params, existingSession);
+    const inboundChannel = channels?.get(inboundTarget.channel);
 
     if (this.draining) {
-      const existing = repo.getSessionById(params.sessionId);
-      const targetThreadId =
-        params.inboundThreadId > 0 ? params.inboundThreadId : (existing?.threadId ?? 0);
-      await channel
-        .sendNotice({
-          chatId: params.chatId,
-          threadId: targetThreadId,
+      await inboundChannel
+        ?.sendNotice({
+          target: inboundTarget,
           markdown: "🔄 服务正在平滑升级重启，待当前任务回复完成后立即切换（约 1~3 秒），请稍候重发。",
           fallbackPlain: "🔄 服务正在平滑升级重启，待当前任务完成后立即切换，请稍候重发。",
         })
@@ -97,15 +129,13 @@ export class TurnService implements TurnUseCases {
     }
 
     if (this.runningSessions.has(params.sessionId)) {
-      const existing = repo.getSessionById(params.sessionId);
-      const targetThreadId =
-        params.inboundThreadId > 0 ? params.inboundThreadId : (existing?.threadId ?? 0);
-      await channel.sendNotice({
-        chatId: params.chatId,
-        threadId: targetThreadId,
-        markdown: "⏳ 当前会话正在执行上一轮任务，请等待完成或发送 `/stop` 中断后再试。",
-        fallbackPlain: "⏳ 当前会话正在执行上一轮任务，请等待完成或发送 /stop 中断后再试。",
-      });
+      await inboundChannel
+        ?.sendNotice({
+          target: inboundTarget,
+          markdown: "⏳ 当前会话正在执行上一轮任务，请等待完成或发送 `/stop` 中断后再试。",
+          fallbackPlain: "⏳ 当前会话正在执行上一轮任务，请等待完成或发送 /stop 中断后再试。",
+        })
+        .catch(() => undefined);
       return;
     }
 
@@ -114,10 +144,9 @@ export class TurnService implements TurnUseCases {
     try {
       const openRes = await runtime.openOrRestoreSession(params.sessionId);
       if (!openRes.ok) {
-        await channel
-          .sendNotice({
-            chatId: params.chatId,
-            threadId: params.inboundThreadId,
+        await inboundChannel
+          ?.sendNotice({
+            target: inboundTarget,
             markdown: `❌ **无法连接会话**：\`${openRes.error.code}\` ${openRes.error.message}`,
             fallbackPlain: `❌ 无法连接会话 (${openRes.error.code}): ${openRes.error.message}`,
           })
@@ -128,7 +157,8 @@ export class TurnService implements TurnUseCases {
       }
 
       const view = runtime.getRuntimeView(params.sessionId) ?? openRes.value;
-      const deliveryThreadId = view.record.threadId;
+      const target = sessionToChannelTarget(view.record);
+      const channel = channels?.get(view.record.channel);
 
       const resolvedImages: PromptImageInput[] = [...(params.images ?? [])];
       const resolvedAttachments: TurnAttachmentDto[] = [...(params.attachments ?? [])];
@@ -183,7 +213,7 @@ export class TurnService implements TurnUseCases {
 
       runtime.ensureInitialAutoTitle(params.sessionId, cleanDisplayPrompt);
 
-      await channel.refreshControlPanel(params.sessionId).catch(() => undefined);
+      await channel?.refreshControlPanel?.(params.sessionId).catch(() => undefined);
 
       const saveOutputImage = this.deps.workspace
         ? async (img: {
@@ -215,18 +245,27 @@ export class TurnService implements TurnUseCases {
           }
         : undefined;
 
-      const streamer = channel.createTurnStream({
+      const sameThread =
+        inboundTarget.threadId === (target.threadId ?? "") &&
+        inboundTarget.legacyThreadId === target.legacyThreadId;
+
+      const delivery = channel?.createTurnDelivery({
         view,
-        chatId: params.chatId,
-        threadId: deliveryThreadId,
-        replyToMessageId:
-          params.inboundThreadId === deliveryThreadId ? params.replyToMessageId : undefined,
+        target,
+        replyToMessageId: sameThread ? params.replyToMessageId : undefined,
+        userPrompt: cleanDisplayPrompt,
+        onCancelRequested: async () => {
+          await this.cancelTurn(params.sessionId);
+        },
+      });
+
+      const coordinator = new TurnStreamCoordinator({
+        view,
         userPrompt: cleanDisplayPrompt,
         attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
+        repo,
+        maxSavedTurnsPerSession: this.deps.maxSavedTurnsPerSession ?? 100,
         saveOutputImage,
-        onCancelRequested: async () => {
-          await runtime.cancelTurn(params.sessionId);
-        },
         onLiveDelta: (payload) => eventBus.emit({ type: "turn.delta", payload }),
         onTurnFinished: (turn) => {
           emittedFinished = true;
@@ -237,10 +276,12 @@ export class TurnService implements TurnUseCases {
             turn,
           });
         },
+        delivery,
       });
 
-      streamer.start();
-      void channel.refreshControlPanel(params.sessionId).catch(() => undefined);
+      this.activeCoordinators.set(params.sessionId, coordinator);
+      coordinator.start();
+      void channel?.refreshControlPanel?.(params.sessionId).catch(() => undefined);
       eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
 
       try {
@@ -249,22 +290,23 @@ export class TurnService implements TurnUseCases {
           finalAcpPrompt,
           resolvedImages.length ? { images: resolvedImages } : undefined,
           {
-            onEvent: (ev) => streamer.onEvent(ev),
-            onAutoApproved: (info) => streamer.onAutoApproved(info),
+            onEvent: (ev) => coordinator.onEvent(ev),
+            onAutoApproved: (info) => coordinator.onAutoApproved(info),
           },
         );
 
         if (promptRes.ok) {
-          await streamer.finish({ ok: true });
+          await coordinator.finish({ ok: true });
         } else {
-          await streamer.finish({
+          await coordinator.finish({
             ok: false,
             error: promptRes.error.message,
             isCancelled: promptRes.error.code === "CANCELLED",
           });
         }
       } finally {
-        await channel.refreshControlPanel(params.sessionId).catch(() => undefined);
+        this.activeCoordinators.delete(params.sessionId);
+        await channel?.refreshControlPanel?.(params.sessionId).catch(() => undefined);
         eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
       }
     } finally {
@@ -282,10 +324,8 @@ export class TurnService implements TurnUseCases {
   }
 
   async cancelTurn(sessionId: string): Promise<void> {
-    const cancelledActive = await this.deps.channel.cancelActiveTurn(sessionId);
-    if (!cancelledActive) {
-      await this.deps.runtime.cancelTurn(sessionId);
-    }
+    this.activeCoordinators.get(sessionId)?.markCancelledByUser();
+    await this.deps.runtime.cancelTurn(sessionId);
   }
 
   listTurns(sessionId: string, limit = 30, offset = 0): TurnRecord[] {
@@ -295,7 +335,7 @@ export class TurnService implements TurnUseCases {
 
   getTurnDetail(
     turnId: string,
-    userId?: number,
+    userId?: PrincipalId | number,
   ): {
     turn: TurnRecord;
     session: SessionRuntimeSnapshot | null;

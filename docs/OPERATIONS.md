@@ -194,7 +194,7 @@ bun run deploy
 | 某运行时不可用或认证失败 | `bun run smoke:runtimes` | 检查对应 CLI 是否在 `PATH`（以及 systemd `Environment=PATH`）中，并先在本机完成对应 CLI 登录 |
 | `/api/*` 返回 `401` | 检查是否通过公网打开，或 `TELE_BOT_WEBAPP_URL` 是否正确 | Mini App 必须由 Telegram 客户端打开以注入签名 `initData`；经过 Cloudflare/反代时 `devBypass` 会被自动禁用 |
 | 左下角未出现 `🖥️ 工作台` 按钮 | `curl http://127.0.0.1:8788/health` | 确认 `webapp.enabled: true`、`setMenuButton: true`、`publicUrl` 以 `https://` 开头并重启 `tele_bot`（Telegram 可能需要重新打开对话窗口刷新缓存） |
-| Mermaid 未在 Telegram 群聊转图片 | 查看日志中的 `Mermaid` / `Resvg` 渲染报错 | 已使用内置 `pele` + `@resvg/resvg-js` 渲染无需 Chrome；若中文显示为方块，请确认宿主机已安装中文字体（如 `fonts-noto-cjk`） |
+| Mermaid 未在 Telegram 群聊转图片 | 查看日志中的 `Mermaid` / `Resvg` 渲染报错 | 已自带 `assets/fonts/NotoSansSC-Regular.otf`（SIL OFL 1.1）与 `pele` + `@resvg/resvg-js`，无需 Chrome 或系统安装中文字体即可直出高清 PNG |
 | Widget 发送/更新失败 | `bun test tests/widget-panel.test.ts` | 确保 HTML 源码无 NUL 且 `zlib-9` 压缩体积 `<= 4,096` 字节、`chat_data <= 1,024` 字节 |
 
 ---
@@ -203,6 +203,6 @@ bun run deploy
 
 - **多用户 OS 级隔离边界**：`tele_bot` 在应用层按 `ownerUserId` 严格隔离会话、历史回合、附件与 WebSocket 事件流，但底层交互式终端（`Bun.Terminal` POSIX PTY）与各 ACP CLI 子进程均以服务宿主机用户权限运行，`workspaceRoot` 仅作为初始工作目录而非 OS 沙箱。若服务面向**互不信任的多人**开放，建议配合系统级用户/容器隔离，或显式配置 `webapp.enableTerminal: false` 与 `session.defaultApprovalMode: "ask"`（启动检测到多白名单用户且开启终端或 `auto_all` 时会在日志输出安全提示）。
 - **跨平台可迁移性**：
-  - 后端/前端纯业务层采用 Bun + Hono + React 19，Mermaid 渲染由纯原生 `pele` + `@resvg/resvg-js` 完成（彻底免去 Headless Chrome/Chromium 依赖，Linux/macOS/Windows 零外部浏览器即可直出 PNG）；
+  - 后端/前端纯业务层采用 Bun + Hono + React 19，Mermaid 渲染由纯原生 `pele` + `@resvg/resvg-js` 完成，且仓库自带 `assets/fonts/NotoSansSC-Regular.otf`（无需安装 Headless Chrome，空白 Linux/Docker/CI 也能开箱渲染清晰中文 PNG）；
   - 可选全局 Skill 推荐：如需生成独立出版级 HTML/SVG 复杂架构图，推荐执行 `npx skills add cathrynlavery/diagram-design -g` 作为按需出图补充；
   - `Bun.Terminal` 原生 PTY 依赖 POSIX 环境（Linux / macOS，Windows 建议通过 WSL2 部署或关闭 `webapp.enableTerminal`）。

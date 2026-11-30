@@ -1,28 +1,26 @@
 import type { Api, RawApi } from "grammy";
+import { TurnStreamCoordinator } from "../application/turn-stream-coordinator";
 import type { AppConfig } from "../config/schema";
-import type { NormalizedAgentEvent, SessionRuntimeSnapshot, TurnRecord } from "../domain/models";
-import type { SessionRepositoryPort } from "../ports/outbound";
 import type {
-  LiveStreamDeltaDto,
-  TurnAttachmentDto,
-  TurnOutputImageDto,
-  TurnSegmentDeltaDto,
-  TurnSegmentDto,
-} from "../shared/contracts";
+  NormalizedAgentEvent,
+  SessionRuntimeSnapshot,
+  TurnRecord,
+  TurnSnapshot,
+} from "../domain/models";
+import type { MermaidRenderer } from "../media/mermaid-renderer";
+import type { SessionRepositoryPort, TurnChannelDeliveryPort } from "../ports/outbound";
+import type { LiveStreamDeltaDto, TurnAttachmentDto, TurnOutputImageDto } from "../shared/contracts";
 import {
   sendDocumentBufferSafe,
   sendPhotoBufferSafe,
   sendRichDraftSafe,
   sendRichMessageSafe,
 } from "./bot-api-10";
-import type { MermaidRenderer } from "./mermaid-renderer";
 import {
   buildDraftRichMessage,
   buildFinalRichMessages,
   inlineMermaidDiagrams,
-  type PlanTraceItem,
   type RichTurnSnapshot,
-  type ToolTraceItem,
 } from "./rich-renderer";
 
 let nextDraftCounter = Math.floor(Date.now() % 1_000_000) + 1;
@@ -74,7 +72,7 @@ export class ActiveTurnRegistry {
 
 export type StreamLiveDeltaPayload = LiveStreamDeltaDto;
 
-export interface StreamTurnDependencies {
+export interface TelegramTurnDeliveryDeps {
   api: Api<RawApi>;
   config: AppConfig;
   view: SessionRuntimeSnapshot;
@@ -83,76 +81,73 @@ export interface StreamTurnDependencies {
   replyToMessageId?: number;
   registry: ActiveTurnRegistry;
   onCancelRequested: () => Promise<void>;
-  repo?: SessionRepositoryPort;
-  userPrompt?: string;
-  attachments?: TurnAttachmentDto[];
-  saveOutputImage?: (img: {
-    mimeType: string;
-    data: string;
-    index: number;
-  }) => Promise<TurnOutputImageDto | null>;
   mermaidRenderer?: MermaidRenderer | null;
-  onLiveDelta?: (payload: StreamLiveDeltaPayload) => void;
-  onTurnFinished?: (turn: TurnRecord | null) => void;
+}
+
+function toRichTurnSnapshot(snapshot: TurnSnapshot): RichTurnSnapshot {
+  return {
+    runtimeId: snapshot.runtimeId,
+    runtimeName: snapshot.runtimeName,
+    sessionName: snapshot.sessionName,
+    modelLabel: snapshot.modelLabel,
+    thinkingLabel: snapshot.thinkingLabel,
+    modeLabel: snapshot.modeLabel,
+    approvalMode: snapshot.approvalMode,
+    contextUsage: snapshot.contextUsage,
+    phase: snapshot.phase,
+    elapsedSec: snapshot.elapsedSec,
+    thoughtText: snapshot.thoughtText,
+    answerMarkdown: snapshot.answerMarkdown,
+    tools: snapshot.tools,
+    plan: snapshot.plan,
+    showThinking: snapshot.showThinking,
+    showTools: snapshot.showTools,
+    errorMessage: snapshot.errorMessage,
+  };
 }
 
 /**
- * Manages a single streaming turn:
+ * Telegram-specific turn presentation adapter implementing `TurnChannelDeliveryPort`:
  * - Throttled `sendRichMessageDraft` updates (`streamThrottleMs`)
- * - Periodic Heartbeat Timer (`draftHeartbeatMs`, default 15s) keeping the 30s ephemeral draft alive
- *   during silent thinking / long tool execution + `sendChatAction('typing')`
+ * - Periodic Heartbeat Timer (`draftHeartbeatMs`) + `sendChatAction('typing')`
  * - Native `can_stop` cancellation via `ActiveTurnRegistry`
- * - Final `sendRichMessageSafe` + oversized attachments + generated images
+ * - Final `sendRichMessageSafe` + oversized `.md` attachments + generated images + Mermaid PNGs
  */
-export class TelegramStreamTurn {
+export class TelegramTurnDelivery implements TurnChannelDeliveryPort {
   readonly draftId = allocateDraftId();
-  private readonly startedAt = Date.now();
-  private thoughtText = "";
-  private answerMarkdown = "";
-  private readonly tools: ToolTraceItem[] = [];
-  private readonly toolIndex = new Map<string, number>();
-  private plan: PlanTraceItem[] = [];
-  private readonly imageOutputs: Array<{ mimeType: string; data: string }> = [];
-  private readonly savedOutputImages: TurnOutputImageDto[] = [];
-  private readonly pendingImageSaves: Array<Promise<void>> = [];
-  private readonly segments: TurnSegmentDto[] = [];
-  private readonly segmentToolIds = new Set<string>();
-  private segmentSeq = 0;
-  private phase: RichTurnSnapshot["phase"] = "thinking";
-  private cancelledByUser = false;
   private finished = false;
   private dirty = false;
   private throttleTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  private thinkingTickTimer: ReturnType<typeof setInterval> | null = null;
   private draftInFlight: Promise<void> | null = null;
   private pendingDraftFlush = false;
-  private draftUnsupported = false;
+  private _draftUnsupported = false;
   private lastDraftSentAt = 0;
   private rateLimitedUntil = 0;
+  private latestSnapshot: TurnSnapshot | null = null;
   private readonly registryEntry: ActiveTurnEntry;
 
-  constructor(private readonly deps: StreamTurnDependencies) {
+  constructor(private readonly deps: TelegramTurnDeliveryDeps) {
     this.registryEntry = {
       sessionId: deps.view.record.id,
       chatId: deps.chatId,
       threadId: deps.threadId,
       draftId: this.draftId,
       cancel: async () => {
-        this.cancelledByUser = true;
         await this.deps.onCancelRequested();
       },
     };
   }
 
-  start(): void {
-    this.deps.registry.register(this.registryEntry);
-    this.dirty = true;
-    // Push initial thinking indicator immediately to both WS and Telegram
-    this.emitLiveDelta();
-    this.scheduleDraftFlush();
+  get draftUnsupported(): boolean {
+    return this._draftUnsupported;
+  }
 
-    // Heartbeat keepalive during long thinking / silent tool runs
+  onStart(snapshot: TurnSnapshot): void {
+    this.latestSnapshot = snapshot;
+    this.deps.registry.register(this.registryEntry);
+    this.scheduleDraftFlush(snapshot);
+
     this.heartbeatTimer = setInterval(() => {
       if (this.finished) return;
       void this.deps.api
@@ -160,209 +155,27 @@ export class TelegramStreamTurn {
           ...(this.deps.threadId > 0 ? { message_thread_id: this.deps.threadId } : {}),
         })
         .catch(() => undefined);
-      this.emitLiveDelta();
-      this.flushDraftNow();
+      if (this.latestSnapshot) {
+        this.flushDraftNow(this.latestSnapshot);
+      }
     }, this.deps.config.telegram.draftHeartbeatMs);
-
-    // Refresh elapsed counter while silently thinking / executing tools before answer text begins
-    const thinkingTickMs = Math.max(40, Math.min(2000, this.deps.config.telegram.draftHeartbeatMs));
-    this.thinkingTickTimer = setInterval(() => {
-      if (this.finished || this.answerMarkdown.trim()) {
-        if (this.thinkingTickTimer) {
-          clearInterval(this.thinkingTickTimer);
-          this.thinkingTickTimer = null;
-        }
-        return;
-      }
-      this.emitLiveDelta();
-      this.scheduleDraftFlush();
-    }, thinkingTickMs);
+    this.heartbeatTimer.unref?.();
   }
 
-  markCancelledByUser(): void {
-    this.cancelledByUser = true;
+  onUpdate(snapshot: TurnSnapshot): void {
+    this.latestSnapshot = snapshot;
+    this.scheduleDraftFlush(snapshot);
   }
 
-  private appendTextSegment(kind: "thought" | "text", text: string): TurnSegmentDeltaDto | undefined {
-    if (!text) return undefined;
-    const last = this.segments[this.segments.length - 1];
-    if (last && last.type === kind) {
-      last.text += text;
-      return { index: this.segments.length - 1, id: last.id, type: kind, delta: text };
-    }
-    this.segmentSeq += 1;
-    const id = `seg-${kind}-${this.segmentSeq}`;
-    this.segments.push({ type: kind, id, text });
-    return { index: this.segments.length - 1, id, type: kind, delta: text };
+  onTick(snapshot: TurnSnapshot): void {
+    this.latestSnapshot = snapshot;
+    this.scheduleDraftFlush(snapshot);
   }
 
-  private ensureToolSegment(toolCallId: string): void {
-    if (this.segmentToolIds.has(toolCallId)) return;
-    this.segmentToolIds.add(toolCallId);
-    this.segments.push({ type: "tool", id: `seg-tool-${toolCallId}`, toolCallId });
-  }
-
-  onAutoApproved(info: { id?: string; title?: string; kind?: string; optionId: string }): void {
-    if (this.finished) return;
-    const id = info.id || `auto-${this.tools.length + 1}`;
-    const existingIdx = this.toolIndex.get(id);
-    if (existingIdx !== undefined) {
-      this.tools[existingIdx].approvalNote = "⚡ 自动放行";
-    } else {
-      this.toolIndex.set(id, this.tools.length);
-      this.tools.push({
-        id,
-        title: info.title ?? "Tool",
-        kind: info.kind,
-        status: "in_progress",
-        approvalNote: "⚡ 自动放行",
-      });
-    }
-    this.ensureToolSegment(id);
-    this.phase = "tooling";
-    this.emitLiveDelta();
-    this.scheduleDraftFlush();
-  }
-
-  onEvent(event: NormalizedAgentEvent): void {
-    if (this.finished) return;
-
-    switch (event.type) {
-      case "thought_delta": {
-        this.thoughtText += event.text;
-        const segmentDelta = this.appendTextSegment("thought", event.text);
-        if (!this.answerMarkdown) this.phase = "thinking";
-        this.emitLiveDelta({ thoughtDelta: event.text, segmentDelta });
-        this.scheduleDraftFlush();
-        break;
-      }
-
-      case "message_delta": {
-        this.answerMarkdown += event.text;
-        const segmentDelta = this.appendTextSegment("text", event.text);
-        this.phase = "answering";
-        if (this.thinkingTickTimer) {
-          clearInterval(this.thinkingTickTimer);
-          this.thinkingTickTimer = null;
-        }
-        this.emitLiveDelta({ answerDelta: event.text, segmentDelta });
-        this.scheduleDraftFlush();
-        break;
-      }
-
-      case "image_output": {
-        const index = this.imageOutputs.length + 1;
-        this.imageOutputs.push({ mimeType: event.mimeType, data: event.data });
-        if (this.deps.saveOutputImage) {
-          const p = this.deps
-            .saveOutputImage({ mimeType: event.mimeType, data: event.data, index })
-            .then((saved) => {
-              if (saved) {
-                this.savedOutputImages.push(saved);
-                this.segments.push({ type: "image", id: `seg-img-${saved.id}`, image: saved });
-                this.emitLiveDelta();
-              }
-            })
-            .catch(() => undefined);
-          this.pendingImageSaves.push(p);
-        }
-        break;
-      }
-
-      case "tool_call": {
-        const idx = this.toolIndex.get(event.toolCallId);
-        if (idx === undefined) {
-          this.toolIndex.set(event.toolCallId, this.tools.length);
-          this.tools.push({
-            id: event.toolCallId,
-            title: event.title,
-            kind: event.kind,
-            status: event.status,
-          });
-        } else {
-          this.tools[idx].title = event.title || this.tools[idx].title;
-          this.tools[idx].kind = event.kind ?? this.tools[idx].kind;
-          this.tools[idx].status = event.status;
-        }
-        this.ensureToolSegment(event.toolCallId);
-        if (!this.answerMarkdown) this.phase = "tooling";
-        this.emitLiveDelta();
-        this.scheduleDraftFlush();
-        break;
-      }
-
-      case "tool_call_update": {
-        const idx = this.toolIndex.get(event.toolCallId);
-        if (idx === undefined) {
-          this.toolIndex.set(event.toolCallId, this.tools.length);
-          this.tools.push({
-            id: event.toolCallId,
-            title: event.title ?? "Tool",
-            kind: event.kind,
-            status: event.status ?? "in_progress",
-            detail: event.detail,
-          });
-        } else {
-          if (event.title) this.tools[idx].title = event.title;
-          if (event.kind) this.tools[idx].kind = event.kind;
-          if (event.status) this.tools[idx].status = event.status;
-          if (event.detail) this.tools[idx].detail = event.detail;
-        }
-        this.ensureToolSegment(event.toolCallId);
-        this.emitLiveDelta();
-        this.scheduleDraftFlush();
-        break;
-      }
-
-      case "plan_update":
-        this.plan = event.entries;
-        this.emitLiveDelta();
-        this.scheduleDraftFlush();
-        break;
-
-      case "notice": {
-        const line = `\n[Notice] ${event.text}\n`;
-        this.thoughtText += line;
-        const segmentDelta = this.appendTextSegment("thought", line);
-        this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
-        this.scheduleDraftFlush();
-        break;
-      }
-    }
-  }
-
-  private emitLiveDelta(delta?: {
-    thoughtDelta?: string;
-    answerDelta?: string;
-    segmentDelta?: TurnSegmentDeltaDto;
-  }): void {
-    if (this.finished || !this.deps.onLiveDelta) return;
-    const elapsedSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 1000));
-    this.deps.onLiveDelta({
-      sessionId: this.deps.view.record.id,
-      userPrompt: this.deps.userPrompt ?? "",
-      ...(this.deps.attachments?.length ? { attachments: this.deps.attachments } : {}),
-      ...(this.savedOutputImages.length ? { outputImages: [...this.savedOutputImages] } : {}),
-      ...(this.segments.length ? { segments: this.segments.map((s) => ({ ...s })) } : {}),
-      ...(delta?.segmentDelta ? { segmentDelta: delta.segmentDelta } : {}),
-      startedAt: this.startedAt,
-      phase: this.phase,
-      elapsedSec,
-      thoughtLength: this.thoughtText.length,
-      thoughtText: this.thoughtText,
-      ...(delta?.thoughtDelta !== undefined ? { thoughtDelta: delta.thoughtDelta } : {}),
-      toolCount: this.tools.length,
-      tools: this.tools.map((t) => ({ ...t })),
-      answerLength: this.answerMarkdown.length,
-      answerMarkdown: this.answerMarkdown,
-      ...(delta?.answerDelta !== undefined ? { answerDelta: delta.answerDelta } : {}),
-      answerPreview: this.answerMarkdown.slice(-2400),
-    });
-  }
-
-  private scheduleDraftFlush(): void {
+  private scheduleDraftFlush(snapshot: TurnSnapshot): void {
+    this.latestSnapshot = snapshot;
     this.dirty = true;
-    if (this.finished || this.draftUnsupported) return;
+    if (this.finished || this._draftUnsupported) return;
 
     const earliest = Math.max(
       this.lastDraftSentAt + this.deps.config.telegram.streamThrottleMs,
@@ -370,23 +183,23 @@ export class TelegramStreamTurn {
     );
     const delay = Math.max(0, earliest - Date.now());
     if (delay === 0 && !this.throttleTimer) {
-      this.flushDraftNow();
+      this.flushDraftNow(snapshot);
       return;
     }
     if (this.throttleTimer) return;
 
     this.throttleTimer = setTimeout(() => {
       this.throttleTimer = null;
-      if (this.dirty && !this.finished) {
-        this.flushDraftNow();
+      if (this.dirty && !this.finished && this.latestSnapshot) {
+        this.flushDraftNow(this.latestSnapshot);
       }
     }, delay);
   }
 
-  private flushDraftNow(): void {
-    if (this.finished || this.draftUnsupported) return;
+  private flushDraftNow(snapshot: TurnSnapshot): void {
+    if (this.finished || this._draftUnsupported) return;
     if (Date.now() < this.rateLimitedUntil) {
-      this.scheduleDraftFlush();
+      this.scheduleDraftFlush(snapshot);
       return;
     }
     if (this.draftInFlight) {
@@ -396,11 +209,11 @@ export class TelegramStreamTurn {
     this.dirty = false;
     this.pendingDraftFlush = false;
     this.lastDraftSentAt = Date.now();
-    const snapshot = this.buildSnapshot(this.phase);
-    const { richMessage, plainFallback } = buildDraftRichMessage(snapshot);
+    const richSnapshot = toRichTurnSnapshot(snapshot);
+    const { richMessage, plainFallback } = buildDraftRichMessage(richSnapshot);
 
     const req = (async () => {
-      if (this.finished || this.draftUnsupported) return;
+      if (this.finished || this._draftUnsupported) return;
       const res = await sendRichDraftSafe(this.deps.api, {
         chatId: this.deps.chatId,
         threadId: this.deps.threadId,
@@ -414,11 +227,11 @@ export class TelegramStreamTurn {
       if (!res.ok) {
         if (res.mode === "rate_limited") {
           this.rateLimitedUntil = Date.now() + (res.retryAfterMs ?? 1500);
-          if (!this.finished) {
-            this.scheduleDraftFlush();
+          if (!this.finished && this.latestSnapshot) {
+            this.scheduleDraftFlush(this.latestSnapshot);
           }
         } else {
-          this.draftUnsupported = true;
+          this._draftUnsupported = true;
         }
       }
     })()
@@ -428,44 +241,16 @@ export class TelegramStreamTurn {
           this.draftInFlight = null;
         }
         this.lastDraftSentAt = Date.now();
-        if (this.pendingDraftFlush && !this.finished && !this.draftUnsupported) {
+        if (this.pendingDraftFlush && !this.finished && !this._draftUnsupported && this.latestSnapshot) {
           this.pendingDraftFlush = false;
-          this.scheduleDraftFlush();
+          this.scheduleDraftFlush(this.latestSnapshot);
         }
       });
     this.draftInFlight = req;
   }
 
-  private buildSnapshot(
-    phase: RichTurnSnapshot["phase"],
-    errorMessage?: string,
-  ): RichTurnSnapshot {
-    const sessionName = this.deps.view.record.customTitle || this.deps.view.record.agentTitle || undefined;
-    return {
-      runtimeId: this.deps.view.record.runtimeId,
-      runtimeName: this.deps.view.runtimeName,
-      sessionName,
-      modelLabel: this.deps.view.meta.modelLabel,
-      thinkingLabel: this.deps.view.meta.thinkingLabel,
-      modeLabel: this.deps.view.meta.modeLabel,
-      approvalMode: this.deps.view.record.approvalMode,
-      contextUsage: this.deps.view.contextUsage,
-      phase,
-      elapsedSec: Math.max(0, Math.round((Date.now() - this.startedAt) / 1000)),
-      thoughtText: this.thoughtText,
-      answerMarkdown: this.answerMarkdown,
-      tools: this.tools,
-      plan: this.plan,
-      showThinking: this.deps.view.record.showThinking,
-      showTools: this.deps.view.record.showTools,
-      errorMessage,
-    };
-  }
-
-  async finish(outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean }): Promise<void> {
-    if (this.finished) return;
+  onDispose(): void {
     this.finished = true;
-
     if (this.throttleTimer) {
       clearTimeout(this.throttleTimer);
       this.throttleTimer = null;
@@ -474,63 +259,31 @@ export class TelegramStreamTurn {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
-    if (this.thinkingTickTimer) {
-      clearInterval(this.thinkingTickTimer);
-      this.thinkingTickTimer = null;
-    }
     this.deps.registry.unregister(this.registryEntry);
+  }
+
+  async onFinish(params: {
+    snapshot: TurnSnapshot;
+    savedTurn: TurnRecord | null;
+    outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean };
+  }): Promise<void> {
+    this.onDispose();
 
     if (this.draftInFlight) {
       await this.draftInFlight;
     }
-    if (this.pendingImageSaves.length > 0) {
-      await Promise.allSettled(this.pendingImageSaves);
-    }
 
-    const finalPhase: RichTurnSnapshot["phase"] = outcome.ok
-      ? this.cancelledByUser
-        ? "stopped"
-        : "done"
-      : outcome.isCancelled || this.cancelledByUser
-        ? "stopped"
-        : "error";
-
-    let snapshot = this.buildSnapshot(finalPhase, outcome.ok ? undefined : outcome.error);
-
-    let savedTurn: TurnRecord | null = null;
-    if (this.deps.repo) {
-      savedTurn = this.deps.repo.saveTurnRecord(
-        {
-          sessionId: this.deps.view.record.id,
-          userPrompt: this.deps.userPrompt ?? "",
-          answerMarkdown: snapshot.answerMarkdown,
-          thoughtText: snapshot.thoughtText,
-          tools: snapshot.tools,
-          plan: snapshot.plan,
-          attachments: this.deps.attachments ?? [],
-          outputImages: this.savedOutputImages,
-          segments: this.segments.map((s) => ({ ...s })),
-          modelLabel: snapshot.modelLabel,
-          thinkingLabel: snapshot.thinkingLabel,
-          modeLabel: snapshot.modeLabel,
-          phase: snapshot.phase,
-          elapsedSec: snapshot.elapsedSec,
-          errorMessage: snapshot.errorMessage ?? null,
-        },
-        this.deps.config.session.maxSavedTurnsPerSession,
-      );
-    }
-    this.deps.onTurnFinished?.(savedTurn);
+    let richSnapshot = toRichTurnSnapshot(params.snapshot);
 
     let mermaidMedia: Map<string, { png: Buffer; filename: string }> | undefined;
     if (
       this.deps.config.telegram.renderMermaidDiagrams &&
       this.deps.mermaidRenderer &&
-      snapshot.answerMarkdown.includes("mermaid")
+      richSnapshot.answerMarkdown.includes("mermaid")
     ) {
-      const inlined = await inlineMermaidDiagrams(snapshot.answerMarkdown, this.deps.mermaidRenderer);
+      const inlined = await inlineMermaidDiagrams(richSnapshot.answerMarkdown, this.deps.mermaidRenderer);
       if (inlined.mediaById.size > 0) {
-        snapshot = { ...snapshot, answerMarkdown: inlined.markdown };
+        richSnapshot = { ...richSnapshot, answerMarkdown: inlined.markdown };
         mermaidMedia = inlined.mediaById;
       }
     }
@@ -539,13 +292,13 @@ export class TelegramStreamTurn {
       ? this.deps.config.webapp.publicUrl.trim().replace(/\/$/, "")
       : "";
     const webAppTurnUrl =
-      baseWebUrl.startsWith("https://") && savedTurn
-        ? `${baseWebUrl}/?turn=${encodeURIComponent(savedTurn.id)}&session=${encodeURIComponent(this.deps.view.record.id)}`
+      baseWebUrl.startsWith("https://") && params.savedTurn
+        ? `${baseWebUrl}/?turn=${encodeURIComponent(params.savedTurn.id)}&session=${encodeURIComponent(this.deps.view.record.id)}`
         : undefined;
 
-    const built = buildFinalRichMessages(snapshot, { mermaidMedia, webAppTurnUrl });
+    const built = buildFinalRichMessages(richSnapshot, { mermaidMedia, webAppTurnUrl });
 
-    const isLongTask = snapshot.elapsedSec >= this.deps.config.telegram.longTaskNotifyAfterSec;
+    const isLongTask = richSnapshot.elapsedSec >= this.deps.config.telegram.longTaskNotifyAfterSec;
     const disableNotification = this.deps.config.telegram.quietShortReplies && !isLongTask;
 
     for (let i = 0; i < built.messages.length; i++) {
@@ -574,8 +327,8 @@ export class TelegramStreamTurn {
       });
     }
 
-    for (let i = 0; i < this.imageOutputs.length; i++) {
-      const img = this.imageOutputs[i];
+    for (let i = 0; i < params.snapshot.imageOutputs.length; i++) {
+      const img = params.snapshot.imageOutputs[i];
       const ext = img.mimeType.split("/")[1] || "png";
       await sendPhotoBufferSafe(this.deps.api, {
         chatId: this.deps.chatId,
@@ -584,5 +337,92 @@ export class TelegramStreamTurn {
         content: Buffer.from(img.data, "base64"),
       });
     }
+  }
+}
+
+export interface StreamTurnDependencies {
+  api: Api<RawApi>;
+  config: AppConfig;
+  view: SessionRuntimeSnapshot;
+  chatId: number;
+  threadId: number;
+  replyToMessageId?: number;
+  registry: ActiveTurnRegistry;
+  onCancelRequested: () => Promise<void>;
+  repo?: SessionRepositoryPort;
+  userPrompt?: string;
+  attachments?: TurnAttachmentDto[];
+  saveOutputImage?: (img: {
+    mimeType: string;
+    data: string;
+    index: number;
+  }) => Promise<TurnOutputImageDto | null>;
+  mermaidRenderer?: MermaidRenderer | null;
+  onLiveDelta?: (payload: StreamLiveDeltaPayload) => void;
+  onTurnFinished?: (turn: TurnRecord | null) => void;
+}
+
+/**
+ * Backward-compatible facade composing channel-agnostic `TurnStreamCoordinator`
+ * with `TelegramTurnDelivery`.
+ */
+export class TelegramStreamTurn {
+  readonly draftId: number;
+  private readonly delivery: TelegramTurnDelivery;
+  private readonly coordinator: TurnStreamCoordinator;
+
+  constructor(deps: StreamTurnDependencies) {
+    this.delivery = new TelegramTurnDelivery({
+      api: deps.api,
+      config: deps.config,
+      view: deps.view,
+      chatId: deps.chatId,
+      threadId: deps.threadId,
+      replyToMessageId: deps.replyToMessageId,
+      registry: deps.registry,
+      onCancelRequested: async () => {
+        this.coordinator.markCancelledByUser();
+        await deps.onCancelRequested();
+      },
+      mermaidRenderer: deps.mermaidRenderer,
+    });
+    this.draftId = this.delivery.draftId;
+    const thinkingTickMs = Math.max(40, Math.min(2000, deps.config.telegram.draftHeartbeatMs));
+    this.coordinator = new TurnStreamCoordinator({
+      view: deps.view,
+      userPrompt: deps.userPrompt,
+      attachments: deps.attachments,
+      repo: deps.repo,
+      maxSavedTurnsPerSession: deps.config.session.maxSavedTurnsPerSession,
+      saveOutputImage: deps.saveOutputImage,
+      onLiveDelta: deps.onLiveDelta,
+      onTurnFinished: deps.onTurnFinished,
+      delivery: this.delivery,
+      thinkingTickMs,
+    });
+  }
+
+  get draftUnsupported(): boolean {
+    return this.delivery.draftUnsupported;
+  }
+
+  start(): void {
+    this.coordinator.start();
+  }
+
+  markCancelledByUser(): void {
+    this.coordinator.markCancelledByUser();
+  }
+
+  onAutoApproved(info: { id?: string; title?: string; kind?: string; optionId: string }): void {
+    this.coordinator.onAutoApproved(info);
+  }
+
+  onEvent(event: NormalizedAgentEvent): void {
+    this.coordinator.onEvent(event);
+  }
+
+  async finish(outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean }): Promise<void> {
+    await this.coordinator.finish(outcome);
   }
 }

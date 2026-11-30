@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { LiveStreamDeltaDto, PendingPermissionDto, TurnSegmentDto } from "@shared/contracts";
-import { getDeepLinkParams } from "@/lib/telegram";
+import { getDeepLinkParams } from "@/lib/platform";
 
 function reconcileSegments(
   prev: TurnSegmentDto[] | undefined,

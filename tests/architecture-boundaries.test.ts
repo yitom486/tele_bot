@@ -138,4 +138,37 @@ describe("Hexagonal Architecture dependency boundaries", () => {
       "src/bootstrap",
     ]);
   });
+
+  test("src/notifications/* and src/media/* remain completely decoupled from grammy and src/telegram/*", () => {
+    assertNoForbiddenImports("notifications", [
+      "grammy",
+      "hono",
+      "bun:sqlite",
+      "src/telegram",
+      "src/adapters",
+      "src/bootstrap",
+    ]);
+    assertNoForbiddenImports("media", [
+      "grammy",
+      "hono",
+      "bun:sqlite",
+      "src/telegram",
+      "src/adapters",
+      "src/bootstrap",
+    ]);
+  });
+
+  test("src/application/* contains zero references to config.telegram or t.me/ links", () => {
+    const appFiles = collectTsFiles(join(SRC_ROOT, "application"));
+    expect(appFiles.length).toBeGreaterThan(0);
+    const leaks: string[] = [];
+    for (const file of appFiles) {
+      const content = readFileSync(file, "utf8");
+      const relFile = `src/${relative(SRC_ROOT, file).replace(/\\/g, "/")}`;
+      if (content.includes("config.telegram") || content.includes("t.me/")) {
+        leaks.push(relFile);
+      }
+    }
+    expect(leaks).toEqual([]);
+  });
 });

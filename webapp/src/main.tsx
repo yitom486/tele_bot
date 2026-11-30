@@ -2,10 +2,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
-import { initTelegramWebApp } from "./lib/telegram";
+import { initHostPlatform } from "./lib/platform";
 import "./index.css";
 
-initTelegramWebApp();
+initHostPlatform();
 
 // Recover once if a days-old open Mini App tab tries to lazy-load a pruned hashed chunk
 if (typeof window !== "undefined") {

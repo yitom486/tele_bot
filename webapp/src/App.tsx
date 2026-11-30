@@ -20,11 +20,11 @@ import { TurnReaderView } from "@/components/TurnReaderView";
 import { useBootstrap, useSessions } from "@/hooks/use-queries";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
 import {
-  isTelegramFullscreen,
-  subscribeTelegramFullscreen,
-  supportsTelegramFullscreen,
-  toggleTelegramFullscreen,
-} from "@/lib/telegram";
+  isPlatformFullscreen,
+  subscribePlatformFullscreen,
+  supportsPlatformFullscreen,
+  togglePlatformFullscreen,
+} from "@/lib/platform";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
 
 const ControlsPanel = lazy(() => import("@/components/ControlsPanel"));
@@ -48,12 +48,12 @@ export function App() {
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
   const [terminalMounted, setTerminalMounted] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(() => isTelegramFullscreen());
-  const canFullscreen = supportsTelegramFullscreen();
+  const [isFullscreen, setIsFullscreen] = useState(() => isPlatformFullscreen());
+  const canFullscreen = supportsPlatformFullscreen();
 
   useEffect(() => {
-    setIsFullscreen(isTelegramFullscreen());
-    return subscribeTelegramFullscreen(setIsFullscreen);
+    setIsFullscreen(isPlatformFullscreen());
+    return subscribePlatformFullscreen(setIsFullscreen);
   }, []);
 
   const bootstrap = useBootstrap(selectedSessionId);
@@ -88,7 +88,7 @@ export function App() {
           <div className="text-base font-semibold text-destructive">鉴权或连接失败</div>
           <div className="text-xs text-muted-foreground">{bootstrap.error.message}</div>
           <div className="text-[11px] text-muted-foreground pt-2">
-            请通过 Telegram 机器人菜单打开本工作台，或在本地开发模式下附带 <code>?devBypass=1</code>。
+            请通过对应消息通道入口打开本工作台，或在本地开发模式下附带 <code>?devBypass=1</code>。
           </div>
         </Card>
       </div>
@@ -156,7 +156,7 @@ export function App() {
                 variant="ghost"
                 className="h-7 w-7 text-muted-foreground hover:text-foreground"
                 title={isFullscreen ? "退出全屏" : "全屏展开工作台"}
-                onClick={() => toggleTelegramFullscreen()}
+                onClick={() => togglePlatformFullscreen()}
               >
                 {isFullscreen ? (
                   <Minimize2 className="h-3.5 w-3.5" />

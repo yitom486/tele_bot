@@ -262,13 +262,15 @@ export function createTelegramHandlerContext(deps: RouterDeps): TelegramHandlerC
       void deps.turnService.executeTurn(params).catch((err) => {
         console.error("[tele_bot] Background turn dispatch error:", err);
         const msg = err instanceof Error ? err.message : String(err);
-        void sendRichMessageSafe(bot.api, {
-          chatId: params.chatId,
-          threadId: params.inboundThreadId,
-          richMessage: { markdown: `❌ **执行异常**：\`${msg.replace(/`/g, "'")}\`` },
-          fallbackPlain: `❌ 执行异常：${msg}`,
-          preferRich: config.telegram.preferRichMessages,
-        }).catch(() => undefined);
+        if (params.chatId !== undefined) {
+          void sendRichMessageSafe(bot.api, {
+            chatId: params.chatId,
+            threadId: params.inboundThreadId,
+            richMessage: { markdown: `❌ **执行异常**：\`${msg.replace(/`/g, "'")}\`` },
+            fallbackPlain: `❌ 执行异常：${msg}`,
+            preferRich: config.telegram.preferRichMessages,
+          }).catch(() => undefined);
+        }
       });
     },
   };

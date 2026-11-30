@@ -3,6 +3,11 @@
  * Keep zero Node/Bun runtime imports in this file.
  */
 
+export type ChannelId = "telegram" | "wecom" | "web" | (string & {});
+export type PrincipalId = string;
+export type ExternalChatId = string;
+export type ExternalThreadId = string;
+
 export type ApprovalModeDto = "auto_all" | "auto_readonly" | "ask";
 export type CodeModeDto = "on" | "off";
 export type ConnectionStatusDto =
@@ -113,6 +118,9 @@ export interface AcpConfigOptionDto {
 
 export interface SessionSummaryDto {
   id: string;
+  channel?: ChannelId;
+  externalChatId?: string;
+  externalThreadId?: string;
   chatId: number;
   threadId: number;
   runtimeId: string;
@@ -141,6 +149,9 @@ export interface SessionSummaryDto {
 export interface SessionRuntimeViewDto {
   record: {
     id: string;
+    channel?: ChannelId;
+    externalChatId?: string;
+    externalThreadId?: string;
     chatId: number;
     threadId: number;
     runtimeId: string;
@@ -229,7 +240,15 @@ export interface WorkspaceBrowseResponseDto {
 }
 
 export interface BootstrapResponseDto {
-  user: { id: number; first_name?: string; username?: string };
+  user: {
+    id: number;
+    principalId?: string;
+    channel?: ChannelId;
+    externalUserId?: string;
+    displayName?: string;
+    first_name?: string;
+    username?: string;
+  };
   workspaces: {
     defaultWorkspace: string;
     presets: Record<string, string>;

@@ -1,0 +1,352 @@
+import type {
+  NormalizedAgentEvent,
+  SessionRuntimeSnapshot,
+  TurnRecord,
+  TurnSnapshot,
+} from "../domain/models";
+import type { SessionRepositoryPort, TurnChannelDeliveryPort } from "../ports/outbound";
+import type {
+  LiveStreamDeltaDto,
+  ToolTraceItemDto,
+  TurnAttachmentDto,
+  TurnOutputImageDto,
+  TurnPhaseDto,
+  TurnSegmentDeltaDto,
+  TurnSegmentDto,
+} from "../shared/contracts";
+
+export interface TurnStreamCoordinatorDeps {
+  view: SessionRuntimeSnapshot;
+  userPrompt?: string;
+  attachments?: TurnAttachmentDto[];
+  repo?: SessionRepositoryPort;
+  maxSavedTurnsPerSession?: number;
+  saveOutputImage?: (img: {
+    mimeType: string;
+    data: string;
+    index: number;
+  }) => Promise<TurnOutputImageDto | null>;
+  onLiveDelta?: (payload: LiveStreamDeltaDto) => void;
+  onTurnFinished?: (turn: TurnRecord | null) => void;
+  delivery?: TurnChannelDeliveryPort;
+  thinkingTickMs?: number;
+}
+
+/**
+ * Channel-agnostic turn event aggregator:
+ * - Maintains append-only chronological segments (`thought`, `text`, `tool`, `image`)
+ * - Emits synchronous 0ms live deltas for WebSocket / Mini App consumers
+ * - Drives optional periodic thinking ticks and channel delivery callbacks
+ * - Persists completed/stopped/errored TurnRecord rows to SQLite
+ */
+export class TurnStreamCoordinator {
+  private readonly startedAt = Date.now();
+  private thoughtText = "";
+  private answerMarkdown = "";
+  private readonly tools: ToolTraceItemDto[] = [];
+  private readonly toolIndex = new Map<string, number>();
+  private plan: Array<{ content: string; status: string; priority?: string }> = [];
+  private readonly imageOutputs: Array<{ mimeType: string; data: string }> = [];
+  private readonly savedOutputImages: TurnOutputImageDto[] = [];
+  private readonly pendingImageSaves: Array<Promise<void>> = [];
+  private readonly segments: TurnSegmentDto[] = [];
+  private readonly segmentToolIds = new Set<string>();
+  private segmentSeq = 0;
+  private phase: TurnPhaseDto = "thinking";
+  private cancelledByUser = false;
+  private finished = false;
+  private thinkingTickTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(private readonly deps: TurnStreamCoordinatorDeps) {}
+
+  start(): void {
+    this.emitLiveDelta();
+    this.deps.delivery?.onStart?.(this.buildSnapshot(this.phase));
+
+    const tickMs = this.deps.thinkingTickMs ?? 2000;
+    if (tickMs > 0) {
+      this.thinkingTickTimer = setInterval(() => {
+        if (this.finished || this.answerMarkdown.trim()) {
+          this.stopThinkingTickTimer();
+          return;
+        }
+        this.emitLiveDelta();
+        this.deps.delivery?.onTick?.(this.buildSnapshot(this.phase));
+      }, tickMs);
+      this.thinkingTickTimer.unref?.();
+    }
+  }
+
+  markCancelledByUser(): void {
+    this.cancelledByUser = true;
+  }
+
+  private stopThinkingTickTimer(): void {
+    if (this.thinkingTickTimer) {
+      clearInterval(this.thinkingTickTimer);
+      this.thinkingTickTimer = null;
+    }
+  }
+
+  private appendTextSegment(kind: "thought" | "text", text: string): TurnSegmentDeltaDto | undefined {
+    if (!text) return undefined;
+    const last = this.segments[this.segments.length - 1];
+    if (last && last.type === kind) {
+      last.text += text;
+      return { index: this.segments.length - 1, id: last.id, type: kind, delta: text };
+    }
+    this.segmentSeq += 1;
+    const id = `seg-${kind}-${this.segmentSeq}`;
+    this.segments.push({ type: kind, id, text });
+    return { index: this.segments.length - 1, id, type: kind, delta: text };
+  }
+
+  private ensureToolSegment(toolCallId: string): void {
+    if (this.segmentToolIds.has(toolCallId)) return;
+    this.segmentToolIds.add(toolCallId);
+    this.segments.push({ type: "tool", id: `seg-tool-${toolCallId}`, toolCallId });
+  }
+
+  onAutoApproved(info: { id?: string; title?: string; kind?: string; optionId: string }): void {
+    if (this.finished) return;
+    const id = info.id || `auto-${this.tools.length + 1}`;
+    const existingIdx = this.toolIndex.get(id);
+    if (existingIdx !== undefined) {
+      this.tools[existingIdx].approvalNote = "⚡ 自动放行";
+    } else {
+      this.toolIndex.set(id, this.tools.length);
+      this.tools.push({
+        id,
+        title: info.title ?? "Tool",
+        kind: info.kind,
+        status: "in_progress",
+        approvalNote: "⚡ 自动放行",
+      });
+    }
+    this.ensureToolSegment(id);
+    this.phase = "tooling";
+    this.emitLiveDelta();
+    this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+  }
+
+  onEvent(event: NormalizedAgentEvent): void {
+    if (this.finished) return;
+
+    switch (event.type) {
+      case "thought_delta": {
+        this.thoughtText += event.text;
+        const segmentDelta = this.appendTextSegment("thought", event.text);
+        if (!this.answerMarkdown) this.phase = "thinking";
+        this.emitLiveDelta({ thoughtDelta: event.text, segmentDelta });
+        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+      }
+
+      case "message_delta": {
+        this.answerMarkdown += event.text;
+        const segmentDelta = this.appendTextSegment("text", event.text);
+        this.phase = "answering";
+        this.stopThinkingTickTimer();
+        this.emitLiveDelta({ answerDelta: event.text, segmentDelta });
+        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+      }
+
+      case "image_output": {
+        const index = this.imageOutputs.length + 1;
+        this.imageOutputs.push({ mimeType: event.mimeType, data: event.data });
+        if (this.deps.saveOutputImage) {
+          const p = this.deps
+            .saveOutputImage({ mimeType: event.mimeType, data: event.data, index })
+            .then((saved) => {
+              if (saved) {
+                this.savedOutputImages.push(saved);
+                this.segments.push({ type: "image", id: `seg-img-${saved.id}`, image: saved });
+                this.emitLiveDelta();
+              }
+            })
+            .catch(() => undefined);
+          this.pendingImageSaves.push(p);
+        }
+        break;
+      }
+
+      case "tool_call": {
+        const idx = this.toolIndex.get(event.toolCallId);
+        if (idx === undefined) {
+          this.toolIndex.set(event.toolCallId, this.tools.length);
+          this.tools.push({
+            id: event.toolCallId,
+            title: event.title,
+            kind: event.kind,
+            status: event.status,
+          });
+        } else {
+          this.tools[idx].title = event.title || this.tools[idx].title;
+          this.tools[idx].kind = event.kind ?? this.tools[idx].kind;
+          this.tools[idx].status = event.status;
+        }
+        this.ensureToolSegment(event.toolCallId);
+        if (!this.answerMarkdown) this.phase = "tooling";
+        this.emitLiveDelta();
+        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+      }
+
+      case "tool_call_update": {
+        const idx = this.toolIndex.get(event.toolCallId);
+        if (idx === undefined) {
+          this.toolIndex.set(event.toolCallId, this.tools.length);
+          this.tools.push({
+            id: event.toolCallId,
+            title: event.title ?? "Tool",
+            kind: event.kind,
+            status: event.status ?? "in_progress",
+            detail: event.detail,
+          });
+        } else {
+          if (event.title) this.tools[idx].title = event.title;
+          if (event.kind) this.tools[idx].kind = event.kind;
+          if (event.status) this.tools[idx].status = event.status;
+          if (event.detail) this.tools[idx].detail = event.detail;
+        }
+        this.ensureToolSegment(event.toolCallId);
+        this.emitLiveDelta();
+        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+      }
+
+      case "plan_update":
+        this.plan = event.entries;
+        this.emitLiveDelta();
+        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+
+      case "notice": {
+        const line = `\n[Notice] ${event.text}\n`;
+        this.thoughtText += line;
+        const segmentDelta = this.appendTextSegment("thought", line);
+        this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
+        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+      }
+    }
+  }
+
+  private emitLiveDelta(delta?: {
+    thoughtDelta?: string;
+    answerDelta?: string;
+    segmentDelta?: TurnSegmentDeltaDto;
+  }): void {
+    if (this.finished || !this.deps.onLiveDelta) return;
+    const elapsedSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 1000));
+    this.deps.onLiveDelta({
+      sessionId: this.deps.view.record.id,
+      userPrompt: this.deps.userPrompt ?? "",
+      ...(this.deps.attachments?.length ? { attachments: this.deps.attachments } : {}),
+      ...(this.savedOutputImages.length ? { outputImages: [...this.savedOutputImages] } : {}),
+      ...(this.segments.length ? { segments: this.segments.map((s) => ({ ...s })) } : {}),
+      ...(delta?.segmentDelta ? { segmentDelta: delta.segmentDelta } : {}),
+      startedAt: this.startedAt,
+      phase: this.phase,
+      elapsedSec,
+      thoughtLength: this.thoughtText.length,
+      thoughtText: this.thoughtText,
+      ...(delta?.thoughtDelta !== undefined ? { thoughtDelta: delta.thoughtDelta } : {}),
+      toolCount: this.tools.length,
+      tools: this.tools.map((t) => ({ ...t })),
+      answerLength: this.answerMarkdown.length,
+      answerMarkdown: this.answerMarkdown,
+      ...(delta?.answerDelta !== undefined ? { answerDelta: delta.answerDelta } : {}),
+      answerPreview: this.answerMarkdown.slice(-2400),
+    });
+  }
+
+  buildSnapshot(phase: TurnPhaseDto = this.phase, errorMessage?: string): TurnSnapshot {
+    const sessionName =
+      this.deps.view.record.customTitle || this.deps.view.record.agentTitle || undefined;
+    return {
+      sessionId: this.deps.view.record.id,
+      runtimeId: this.deps.view.record.runtimeId,
+      runtimeName: this.deps.view.runtimeName,
+      sessionName,
+      modelLabel: this.deps.view.meta.modelLabel,
+      thinkingLabel: this.deps.view.meta.thinkingLabel,
+      modeLabel: this.deps.view.meta.modeLabel,
+      approvalMode: this.deps.view.record.approvalMode,
+      contextUsage: this.deps.view.contextUsage,
+      phase,
+      elapsedSec: Math.max(0, Math.round((Date.now() - this.startedAt) / 1000)),
+      thoughtText: this.thoughtText,
+      answerMarkdown: this.answerMarkdown,
+      tools: this.tools.map((t) => ({ ...t })),
+      plan: this.plan.map((p) => ({ ...p })),
+      attachments: this.deps.attachments ? [...this.deps.attachments] : [],
+      outputImages: [...this.savedOutputImages],
+      imageOutputs: [...this.imageOutputs],
+      segments: this.segments.map((s) => ({ ...s })),
+      showThinking: this.deps.view.record.showThinking,
+      showTools: this.deps.view.record.showTools,
+      errorMessage,
+    };
+  }
+
+  async finish(
+    outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean },
+  ): Promise<TurnRecord | null> {
+    if (this.finished) return null;
+    this.finished = true;
+    this.stopThinkingTickTimer();
+
+    try {
+      if (this.pendingImageSaves.length > 0) {
+        await Promise.allSettled(this.pendingImageSaves);
+      }
+
+      const finalPhase: TurnPhaseDto = outcome.ok
+        ? this.cancelledByUser
+          ? "stopped"
+          : "done"
+        : outcome.isCancelled || this.cancelledByUser
+          ? "stopped"
+          : "error";
+
+      const snapshot = this.buildSnapshot(finalPhase, outcome.ok ? undefined : outcome.error);
+
+      let savedTurn: TurnRecord | null = null;
+      if (this.deps.repo) {
+        savedTurn = this.deps.repo.saveTurnRecord(
+          {
+            sessionId: this.deps.view.record.id,
+            userPrompt: this.deps.userPrompt ?? "",
+            answerMarkdown: snapshot.answerMarkdown,
+            thoughtText: snapshot.thoughtText,
+            tools: snapshot.tools,
+            plan: snapshot.plan,
+            attachments: snapshot.attachments,
+            outputImages: snapshot.outputImages,
+            segments: snapshot.segments,
+            modelLabel: snapshot.modelLabel,
+            thinkingLabel: snapshot.thinkingLabel,
+            modeLabel: snapshot.modeLabel,
+            phase: snapshot.phase,
+            elapsedSec: snapshot.elapsedSec,
+            errorMessage: snapshot.errorMessage ?? null,
+          },
+          this.deps.maxSavedTurnsPerSession ?? 100,
+        );
+      }
+      this.deps.onTurnFinished?.(savedTurn);
+
+      await this.deps.delivery?.onFinish?.({
+        snapshot,
+        savedTurn,
+        outcome,
+      });
+
+      return savedTurn;
+    } finally {
+      this.deps.delivery?.onDispose?.();
+    }
+  }
+}

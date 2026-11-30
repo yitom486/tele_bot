@@ -1,5 +1,5 @@
 import type { AppConfig } from "../config/schema";
-import { SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
+import { SessionAccessDeniedError, SessionNotFoundError, type PrincipalId } from "../domain/models";
 import { isSessionOwnedByUser } from "../domain/rules";
 import type { TerminalAttachSink, TerminalUseCases } from "../ports/inbound";
 import type { SessionRepositoryPort, TerminalPort } from "../ports/outbound";
@@ -18,7 +18,7 @@ export class TerminalService implements TerminalUseCases {
 
   authorizeSessionTerminal(
     sessionId: string,
-    userId: number,
+    userId: PrincipalId | number,
   ): { ok: true; cwd: string } | { ok: false; status: 403 | 404 | 503; error: string } {
     if (!this.deps.config.webapp.enableTerminal) {
       return { ok: false, status: 503, error: "工作区终端功能已在配置中禁用" };
@@ -33,7 +33,7 @@ export class TerminalService implements TerminalUseCases {
     return { ok: true, cwd: session.workspaceRoot };
   }
 
-  private requireAuthorizedSession(sessionId: string, userId: number) {
+  private requireAuthorizedSession(sessionId: string, userId: PrincipalId | number) {
     if (!this.deps.config.webapp.enableTerminal) {
       throw new Error("工作区终端功能已在配置中禁用");
     }
@@ -49,7 +49,7 @@ export class TerminalService implements TerminalUseCases {
 
   attachClient(params: {
     sessionId: string;
-    userId: number;
+    userId: PrincipalId | number;
     clientId: string;
     cols?: number;
     rows?: number;
@@ -74,7 +74,7 @@ export class TerminalService implements TerminalUseCases {
     this.deps.terminal.resize(sessionId, cols, rows);
   }
 
-  restart(sessionId: string, userId: number): { cwd: string; cols: number; rows: number } {
+  restart(sessionId: string, userId: PrincipalId | number): { cwd: string; cols: number; rows: number } {
     const session = this.requireAuthorizedSession(sessionId, userId);
     return this.deps.terminal.restart(session.id, session.workspaceRoot);
   }

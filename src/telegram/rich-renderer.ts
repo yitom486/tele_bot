@@ -11,7 +11,7 @@ import type { SessionRuntimeSnapshot } from "../domain/models";
 import type { ContextUsageDto as ContextUsageInfo, QuotaInfoDto } from "../shared/contracts";
 import type { ApprovalMode } from "../config/schema";
 import { TELEGRAM_RICH_MAX_CHARS } from "./bot-api-10";
-import { extractMermaidBlocks, type MermaidRenderer } from "./mermaid-renderer";
+import { extractMermaidBlocks, type MermaidRenderer } from "../media/mermaid-renderer";
 
 export interface ToolTraceItem {
   id: string;

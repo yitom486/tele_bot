@@ -9,6 +9,7 @@ const CreateSessionBodySchema = z.object({
   runtimeId: z.string().trim().min(1).optional(),
   workspacePath: z.string().trim().min(1).optional(),
   chatId: z.number().int().optional(),
+  externalChatId: z.string().trim().min(1).optional(),
 });
 
 const PatchSessionBodySchema = z.object({
@@ -57,7 +58,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.get("/sessions", (c) => {
     const user = c.get("user");
-    return c.json({ sessions: sessionUseCases.listEnrichedSessions(user.id) });
+    return c.json({ sessions: sessionUseCases.listEnrichedSessions(user.principalId) });
   });
 
   route.post("/sessions", async (c) => {
@@ -68,13 +69,23 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     if (body.chatId !== undefined && body.chatId !== user.id) {
       return c.json({ ok: false, error: "Forbidden: cannot create session for another user chat" }, 403);
     }
-    const chatId = body.chatId ?? sessionUseCases.getLatestChatId(user.id) ?? user.id;
+    if (body.externalChatId !== undefined && body.externalChatId !== user.externalUserId) {
+      return c.json({ ok: false, error: "Forbidden: cannot create session for another user chat" }, 403);
+    }
+
+    const latestChat = sessionUseCases.getLatestExternalChatId(user.principalId, user.channel);
+    const externalChatId = body.externalChatId ?? latestChat?.externalChatId ?? user.externalUserId;
+    const chatId = body.chatId ?? sessionUseCases.getLatestChatId(user.principalId) ?? user.id;
 
     const res = await sessionUseCases.createIsolatedSession({
+      channel: user.channel,
+      externalChatId,
+      ownerPrincipalId: user.principalId,
       chatId,
       userId: user.id,
       currentThreadId: 0,
       isPrivateChat: true,
+      allowMultipleInChat: user.channel !== "telegram",
       runtimeId,
       workspacePath,
     });
@@ -86,7 +97,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.patch("/sessions/:id", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     const body = await parseJsonBody(c, PatchSessionBodySchema);
 
     let view = await sessionUseCases.getSessionState(session.id);
@@ -94,21 +105,21 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
       view = await sessionUseCases.renameSession(session.id, body.customTitle);
     }
     if (body.setActive) {
-      sessionUseCases.setActiveSession(user.id, session.id);
+      sessionUseCases.setActiveSession(user.principalId, session.id);
     }
     return c.json({ ok: true, view });
   });
 
   route.delete("/sessions/:id", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     await sessionUseCases.archiveSession(session.id);
     return c.json({ ok: true });
   });
 
   route.get("/sessions/:id/state", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     const connect = c.req.query("connect") === "1";
     const view = await sessionUseCases.getSessionState(session.id, { connect });
     return c.json({ view });
@@ -116,7 +127,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.post("/sessions/:id/config", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     const body = await parseJsonBody(c, UpdateConfigBodySchema);
     const res = await sessionUseCases.updateConfig(session.id, body);
     if (!res.ok) {
@@ -127,21 +138,21 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.post("/sessions/:id/quota/refresh", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     const { view } = await sessionUseCases.refreshQuota(session.id);
     return c.json({ ok: true, view });
   });
 
   route.post("/sessions/:id/reconnect", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     const { view } = await sessionUseCases.reconnectSession(session.id);
     return c.json({ ok: true, view });
   });
 
   route.post("/sessions/:id/stop", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     if (turnUseCases) {
       await turnUseCases.cancelTurn(session.id);
     }
@@ -150,7 +161,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.post("/sessions/:id/prompt", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     const body = await parseJsonBody(c, SendPromptBodySchema);
     if (!turnUseCases) {
       return c.json({ ok: false, error: "Turn service unavailable" }, 503);
@@ -161,9 +172,12 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     if (turnUseCases.isSessionTurnRunning(session.id)) {
       return c.json({ ok: false, error: "当前会话正在生成中，请先停止或等待完成" }, 409);
     }
-    sessionUseCases.setActiveSession(user.id, session.id);
+    sessionUseCases.setActiveSession(user.principalId, session.id);
     void turnUseCases
       .executeTurn({
+        channel: session.channel,
+        externalChatId: session.externalChatId,
+        inboundExternalThreadId: session.externalThreadId,
         chatId: session.chatId,
         inboundThreadId: session.threadId,
         sessionId: session.id,
@@ -178,14 +192,14 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
 
   route.get("/sessions/:id/permissions", (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
-    const permissions = permissionUseCases?.listPendingForSession(session.id, user.id) ?? [];
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const permissions = permissionUseCases?.listPendingForSession(session.id, user.principalId) ?? [];
     return c.json({ permissions });
   });
 
   route.post("/sessions/:id/permissions/:token", async (c) => {
     const user = c.get("user");
-    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.id);
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     const body = await parseJsonBody(c, RespondPermissionBodySchema);
     if (!permissionUseCases) {
       return c.json({ ok: false, error: "Permission service unavailable" }, 503);
@@ -194,7 +208,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
       session.id,
       c.req.param("token"),
       body,
-      user.id,
+      user.principalId,
     );
     if (!res.ok) {
       return c.json({ ok: false, error: res.error }, res.status);

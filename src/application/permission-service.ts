@@ -1,3 +1,4 @@
+import type { PrincipalId } from "../domain/models";
 import { isSessionOwnedByUser } from "../domain/rules";
 import type { PermissionUseCases } from "../ports/inbound";
 import type { PermissionBridgePort, SessionRepositoryPort } from "../ports/outbound";
@@ -14,14 +15,14 @@ export interface PermissionServiceDeps {
 export class PermissionService implements PermissionUseCases {
   constructor(private readonly deps: PermissionServiceDeps) {}
 
-  listPendingForUser(userId: number): PendingPermissionDto[] {
+  listPendingForUser(userId: PrincipalId | number): PendingPermissionDto[] {
     return this.deps.bridge.listAllPending().filter((item) => {
       const session = this.deps.repo.getSessionById(item.sessionId);
       return Boolean(session && !session.archived && isSessionOwnedByUser(session, userId));
     });
   }
 
-  listPendingForSession(sessionId: string, userId: number): PendingPermissionDto[] {
+  listPendingForSession(sessionId: string, userId: PrincipalId | number): PendingPermissionDto[] {
     const session = this.deps.repo.getSessionById(sessionId);
     if (!session || session.archived || !isSessionOwnedByUser(session, userId)) {
       return [];
@@ -33,7 +34,7 @@ export class PermissionService implements PermissionUseCases {
     sessionId: string,
     token: string,
     choice: { optionId?: string; cancel?: boolean },
-    userId: number,
+    userId: PrincipalId | number,
   ): { ok: true; statusText: string } | { ok: false; status: 400 | 403 | 404; error: string } {
     const session = this.deps.repo.getSessionById(sessionId);
     if (!session || session.archived) {

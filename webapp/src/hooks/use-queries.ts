@@ -2,12 +2,12 @@ import { useRef } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api } from "@/lib/api";
-import { getTelegramCacheUserKey } from "@/lib/telegram";
+import { getPlatformCacheUserKey } from "@/lib/platform";
 
 const BOOT_CACHE_PREFIX = "tele_bot:boot:v1:";
 
 function getBootCacheKey(): string {
-  return `${BOOT_CACHE_PREFIX}${getTelegramCacheUserKey()}`;
+  return `${BOOT_CACHE_PREFIX}${getPlatformCacheUserKey()}`;
 }
 
 function readBootCache(): BootstrapResponse | undefined {

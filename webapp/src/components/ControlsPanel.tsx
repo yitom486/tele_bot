@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useSessionMutations, useSessionState } from "@/hooks/use-queries";
-import { haptic } from "@/lib/telegram";
+import { haptic } from "@/lib/platform";
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;

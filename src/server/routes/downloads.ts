@@ -24,7 +24,7 @@ export function createExportRoutes(mediaExportUseCases: MediaExportUseCases): Ho
     const body = await parseJsonBody(c, ExportMermaidBodySchema);
 
     const res = await mediaExportUseCases.exportMermaid({
-      userId: user.id,
+      userId: user.principalId,
       format: body.format,
       source: body.source,
       svg: body.svg,

@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import type { TurnRecordDto, WebAppRealtimeEvent } from "@shared/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { computeReconnectInvalidations } from "@/lib/realtime-sync";
-import { getTelegramInitData, isDevBypassEnabled } from "@/lib/telegram";
+import { appendAuthQueryParams } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
 type WsEvent = WebAppRealtimeEvent;
@@ -28,9 +28,7 @@ export function useRealtimeSocket(): void {
       if (closed) return;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const params = new URLSearchParams();
-      const initData = getTelegramInitData();
-      if (initData) params.set("initData", initData);
-      if (isDevBypassEnabled()) params.set("devBypass", "1");
+      appendAuthQueryParams(params);
 
       const url = `${proto}//${window.location.host}/ws?${params.toString()}`;
       ws = new WebSocket(url);

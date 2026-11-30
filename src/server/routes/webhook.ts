@@ -9,14 +9,20 @@ import { parseJsonBody } from "../validation";
 const NotifyBodySchema = z
   .object({
     sessionId: z.string().min(1).optional(),
+    channel: z.string().min(1).optional(),
+    externalChatId: z.string().min(1).optional(),
+    externalThreadId: z.string().min(1).optional(),
     chatId: z.number().int().optional(),
     threadId: z.number().int().optional(),
     title: z.string().optional(),
     message: z.string().min(1, "message is required"),
   })
-  .refine((v) => Boolean(v.sessionId) || typeof v.chatId === "number", {
-    message: "sessionId or chatId is required",
-  });
+  .refine(
+    (v) => Boolean(v.sessionId) || Boolean(v.externalChatId) || typeof v.chatId === "number",
+    {
+      message: "sessionId, externalChatId, or chatId is required",
+    },
+  );
 
 export interface WebhookRoutesDeps {
   config: AppConfig;

@@ -40,7 +40,7 @@ import {
   useSessions,
   useTogglePinnedWorkspace,
 } from "@/hooks/use-queries";
-import { haptic } from "@/lib/telegram";
+import { haptic } from "@/lib/platform";
 import { buildWorkspaceBreadcrumbs, isInsideAnyRoot } from "@/lib/workspace-browser";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 

@@ -32,7 +32,7 @@ import {
 import { useSessionMutations, useSessionState, useSessionTurns } from "@/hooks/use-queries";
 import { api, buildAttachmentUrl } from "@/lib/api";
 import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
-import { haptic } from "@/lib/telegram";
+import { haptic } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type {
   ApprovalModeDto,
@@ -297,7 +297,7 @@ const TeleBotWelcome: FC = () => (
   <div className="aui-thread-welcome-root mb-6 flex flex-col gap-1.5 px-2">
     <p className="text-xl font-semibold tracking-tight">已就绪，输入指令或上传图片/文件开始对话</p>
     <p className="text-xs text-muted-foreground">
-      支持点击 + 上传、拖拽文件或直接 Ctrl+V 粘贴截图；流式思考、工具轨迹、可缩放 Mermaid 图表与 KaTeX 公式会自动同步到对应 Telegram 话题。
+      支持点击 + 上传、拖拽文件或直接 Ctrl+V 粘贴截图；流式思考、工具轨迹、可缩放 Mermaid 图表与 KaTeX 公式会自动同步到对应会话通道。
     </p>
   </div>
 );
@@ -485,7 +485,7 @@ const PermissionApprovalBanner: FC<PermissionApprovalBannerProps> = ({
               </Badge>
             </div>
             <span className="text-[10px] text-muted-foreground">
-              也可在 Telegram 聊天内直接操作
+              也可在对应聊天通道内直接操作
             </span>
           </div>
 

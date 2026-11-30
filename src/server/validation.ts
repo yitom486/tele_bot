@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import type { z } from "zod";
-import type { SessionRecord } from "../domain/models";
+import type { PrincipalId, SessionRecord } from "../domain/models";
 import { isSessionOwnedByUser } from "../domain/rules";
 import type { SessionUseCases } from "../ports/inbound";
 import type { AppHonoEnv } from "./middleware/auth";
@@ -33,7 +33,7 @@ export async function parseJsonBody<T>(c: Context<AppHonoEnv>, schema: z.ZodType
 export function requireActiveSession(
   sessionUseCases: SessionUseCases,
   sessionId: string,
-  userId?: number,
+  userId?: PrincipalId | number,
 ): SessionRecord {
   const session = sessionUseCases.getActiveSessionRecord(sessionId);
   if (!session) {

@@ -1,11 +1,18 @@
 import type {
   ApprovalMode,
+  AuthenticatedUser,
   ChannelAlert,
+  ChannelCapabilities,
+  ChannelId,
+  ChannelTarget,
   CodeModeSetting,
   CreateSessionInput,
   DomainResult,
   EventLogRecord,
-  NormalizedAgentEvent,
+  ExternalChatId,
+  ExternalThreadId,
+  PermissionPromptPayload,
+  PrincipalId,
   PromptImageInput,
   RecentWorkspaceStat,
   RuntimeBasicInfo,
@@ -13,9 +20,9 @@ import type {
   SessionRecord,
   SessionRuntimeSnapshot,
   StoredAttachmentFile,
-  ToolAutoApproveInfo,
   TurnEventSink,
   TurnRecord,
+  TurnSnapshot,
   UpdateSessionPatch,
   UserPrefsRecord,
   WorkspaceValidationResult,
@@ -25,8 +32,6 @@ import type {
   PendingPermissionDto,
   QuotaInfoDto,
   RuntimeEntryDto,
-  TurnAttachmentDto,
-  TurnOutputImageDto,
   WorkspaceBrowseResponseDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
@@ -51,10 +56,18 @@ export interface EventBusPort {
 
 export interface SessionRepositoryPort {
   getSessionById(id: string): SessionRecord | null;
+  getSessionByChannelThread(
+    channel: ChannelId,
+    externalChatId: ExternalChatId,
+    externalThreadId?: ExternalThreadId,
+  ): SessionRecord | null;
   getSessionByThread(chatId: number, threadId?: number): SessionRecord | null;
   listSessions(options?: {
+    channel?: ChannelId;
+    externalChatId?: ExternalChatId;
+    ownerPrincipalId?: PrincipalId;
     chatId?: number;
-    ownerUserId?: number;
+    ownerUserId?: PrincipalId | number;
     includeArchived?: boolean;
     limit?: number;
   }): SessionRecord[];
@@ -63,9 +76,10 @@ export interface SessionRepositoryPort {
   setSessionCustomTitle(id: string, title: string | null): SessionRecord | null;
   setSessionAgentTitle(id: string, title: string): SessionRecord | null;
   archiveSessionRecord(id: string): SessionRecord | null;
-  getUserPrefs(userId: number): UserPrefsRecord | null;
+  getUserPrefs(userId: PrincipalId | number): UserPrefsRecord | null;
   upsertUserPrefs(input: {
-    userId: number;
+    principalId?: PrincipalId;
+    userId?: PrincipalId | number;
     defaultRuntimeId?: string | null;
     defaultWorkspace?: string | null;
     activeSessionId?: string | null;
@@ -73,7 +87,7 @@ export interface SessionRepositoryPort {
     showThinking?: boolean;
     showTools?: boolean;
   }): UserPrefsRecord;
-  listRecentWorkspaces(userId: number, limit?: number): RecentWorkspaceStat[];
+  listRecentWorkspaces(userId: PrincipalId | number, limit?: number): RecentWorkspaceStat[];
   appendEventLog(input: {
     sessionId?: string | null;
     kind: string;
@@ -118,65 +132,104 @@ export interface AgentRuntimePort {
   disposeAll(): Promise<void>;
 }
 
-export interface TurnStreamHandlePort {
-  start(): void;
-  onEvent(event: NormalizedAgentEvent): void;
-  onAutoApproved(info: ToolAutoApproveInfo): void;
-  finish(outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean }): Promise<void>;
+export interface TurnChannelDeliveryPort {
+  onStart?(snapshot: TurnSnapshot): void;
+  onUpdate?(snapshot: TurnSnapshot): void;
+  onTick?(snapshot: TurnSnapshot): void;
+  onFinish?(params: {
+    snapshot: TurnSnapshot;
+    savedTurn: TurnRecord | null;
+    outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean };
+  }): Promise<void>;
+  onDispose?(): void;
 }
 
-export interface CreateTurnStreamParams {
+export interface CreateTurnDeliveryParams {
   view: SessionRuntimeSnapshot;
-  chatId: number;
-  threadId: number;
-  replyToMessageId?: number;
+  target: ChannelTarget;
+  replyToMessageId?: string | number;
   userPrompt: string;
-  attachments?: TurnAttachmentDto[];
-  saveOutputImage?: (img: {
-    mimeType: string;
-    data: string;
-    index: number;
-  }) => Promise<TurnOutputImageDto | null>;
   onCancelRequested: () => Promise<void>;
-  onLiveDelta: (payload: LiveStreamDeltaDto) => void;
-  onTurnFinished: (turn: TurnRecord | null) => void;
+}
+
+export interface PermissionPromptPresenterHandle {
+  onResolved?(statusText: string): Promise<void> | void;
 }
 
 export interface ChannelPresenterPort {
-  createTopic(
-    chatId: number,
+  readonly channelId: ChannelId;
+  readonly capabilities: ChannelCapabilities;
+  createThread?(
+    target: ChannelTarget,
     title: string,
-  ): Promise<{ ok: true; threadId: number } | { ok: false; error: string }>;
-  reopenTopic?(chatId: number, threadId: number): Promise<void>;
-  closeTopic(chatId: number, threadId: number): Promise<void>;
+  ): Promise<
+    { ok: true; threadId: ExternalThreadId; legacyThreadId?: number } | { ok: false; error: string }
+  >;
+  reopenThread?(target: ChannelTarget): Promise<void>;
+  closeThread?(target: ChannelTarget): Promise<void>;
+  buildThreadJumpLink?(target: ChannelTarget): { label: string; url: string } | undefined;
+  getThreadCreatedHint?(): string | undefined;
   sendNotice(params: {
-    chatId: number;
-    threadId: number;
+    target: ChannelTarget;
     markdown: string;
     fallbackPlain: string;
     jumpUrl?: { label: string; url: string };
   }): Promise<void>;
-  sendAndPinControlPanel(sessionId: string): Promise<void>;
-  syncTopicTitle(sessionId: string): Promise<void>;
-  refreshControlPanel(sessionId: string): Promise<void>;
-  getBotUsername(): string | undefined;
-  createTurnStream(params: CreateTurnStreamParams): TurnStreamHandlePort;
-  cancelActiveTurn(sessionId: string): Promise<boolean>;
+  sendAndPinControlPanel?(sessionId: string): Promise<void>;
+  syncThreadTitle?(sessionId: string): Promise<void>;
+  refreshControlPanel?(sessionId: string): Promise<void>;
+  createTurnDelivery(params: CreateTurnDeliveryParams): TurnChannelDeliveryPort;
+  presentPermissionPrompt?(
+    session: SessionRecord,
+    prompt: PermissionPromptPayload,
+  ): Promise<PermissionPromptPresenterHandle | void>;
   sendSessionAlert(session: SessionRecord, alert: ChannelAlert): Promise<void>;
   sendDirectMessage(params: {
-    chatId: number;
-    threadId?: number;
+    target: ChannelTarget;
     title?: string;
     message: string;
   }): Promise<void>;
   sendDocument?(params: {
-    chatId: number;
-    threadId?: number;
+    target: ChannelTarget;
     fileName: string;
     mimeType: string;
     data: Buffer;
     caption?: string;
   }): Promise<{ ok: true } | { ok: false; error: string }>;
+}
+
+export interface ChannelRegistryPort {
+  register(presenter: ChannelPresenterPort): void;
+  get(channelId: ChannelId): ChannelPresenterPort | undefined;
+  list(): ChannelPresenterPort[];
+  getDefault(): ChannelPresenterPort | undefined;
+}
+
+export type WebAuthResult =
+  | { ok: true; user: AuthenticatedUser; isDevBypass?: boolean }
+  | { ok: false; status: 401 | 403; error: string };
+
+export interface WebAuthProviderPort {
+  readonly name: string;
+  authenticate(req: Request): WebAuthResult | null;
+}
+
+export interface WebAuthServicePort {
+  authenticateRequest(req: Request): WebAuthResult;
+}
+
+export interface ChannelHttpMount {
+  basePath: string;
+  fetch: (req: Request) => Response | Promise<Response>;
+}
+
+export interface ChannelPluginPort {
+  readonly channelId: ChannelId;
+  readonly presenter: ChannelPresenterPort;
+  readonly webAuthProvider?: WebAuthProviderPort;
+  readonly httpMount?: ChannelHttpMount;
+  start?(): Promise<void>;
+  stop?(): Promise<void>;
 }
 
 export interface MermaidRenderPort {
@@ -248,5 +301,9 @@ export interface PermissionBridgePort {
   resolvePermission(
     token: string,
     choice: { optionId?: string; cancel?: boolean },
+  ): { ok: true; statusText: string } | { ok: false; error: string };
+  resolvePermissionByIndex?(
+    token: string,
+    indexOrCancel: number | "cancel",
   ): { ok: true; statusText: string } | { ok: false; error: string };
 }

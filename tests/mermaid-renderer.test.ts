@@ -4,6 +4,7 @@ import {
   extractMermaidBlocks,
   MermaidRenderer,
   prepareSvgForRaster,
+  resolveBundledFontPath,
 } from "../src/telegram/mermaid-renderer";
 
 const SAMPLE_CN_DIAGRAM = `flowchart LR
@@ -52,6 +53,10 @@ describe("Mermaid native Pele + Resvg renderer", () => {
   });
 
   test("renders Chinese + <br/> subgraph diagram to valid PNG and caches result, degrading gracefully on invalid syntax", async () => {
+    const bundledFont = resolveBundledFontPath();
+    expect(bundledFont).not.toBeNull();
+    expect(bundledFont).toContain("NotoSansSC-Regular.otf");
+
     const renderer = new MermaidRenderer({ theme: "dark" });
     try {
       const res1 = await renderer.renderToPng(SAMPLE_CN_DIAGRAM);

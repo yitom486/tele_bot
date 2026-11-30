@@ -82,18 +82,22 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     throw new Error(`Config file not found: ${candidatePath}`);
   }
 
-  const tgRaw = ((rawObj.telegram as Record<string, unknown> | undefined) ?? {});
+  const tgRaw = rawObj.telegram as Record<string, unknown> | undefined;
   const envToken = env.TELEGRAM_BOT_TOKEN?.trim();
   const envAllowed = parseUserIdList(env.ALLOWED_USER_IDS);
 
   const mergedRaw: Record<string, unknown> = {
     ...rawObj,
-    telegram: {
-      ...tgRaw,
-      botToken: envToken || tgRaw.botToken,
-      allowedUserIds: envAllowed ?? tgRaw.allowedUserIds,
-    },
   };
+
+  if (tgRaw !== undefined || envToken || envAllowed) {
+    const tgObj = tgRaw ?? {};
+    mergedRaw.telegram = {
+      ...tgObj,
+      ...(envToken ? { botToken: envToken } : {}),
+      ...(envAllowed ? { allowedUserIds: envAllowed } : {}),
+    };
+  }
 
   if (env.TELE_BOT_DEFAULT_WORKSPACE?.trim()) {
     const wsRaw = (rawObj.workspaces as Record<string, unknown> | undefined) ?? {};
@@ -232,10 +236,11 @@ export function validateWorkspacePath(
   return { ok: true, path: realPath };
 }
 
-/** Redacted config summary safe to display in Telegram status messages. */
+/** Redacted config summary safe to display in channel status messages. */
 export function formatRedactedConfigSummary(config: AppConfig): Record<string, unknown> {
   return {
     telegram: {
+      enabled: config.telegram.enabled,
       botTokenConfigured: Boolean(config.telegram.botToken),
       allowedUserCount: config.telegram.allowedUserIds.length,
       enableTopicSidebar: config.telegram.enableTopicSidebar,
@@ -247,6 +252,11 @@ export function formatRedactedConfigSummary(config: AppConfig): Record<string, u
       streamThrottleMs: config.telegram.streamThrottleMs,
       draftHeartbeatMs: config.telegram.draftHeartbeatMs,
       longTaskNotifyAfterSec: config.telegram.longTaskNotifyAfterSec,
+    },
+    media: {
+      renderMermaidDiagrams:
+        config.media.renderMermaidDiagrams ?? config.telegram.renderMermaidDiagrams,
+      mermaidTheme: config.media.mermaidTheme ?? config.telegram.mermaidTheme,
     },
     workspaces: {
       defaultWorkspace: config.workspaces.defaultWorkspace,

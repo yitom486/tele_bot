@@ -161,6 +161,11 @@ describe("Telegram Rich Renderer", () => {
     const baseView: SessionRuntimeView = {
       record: {
         id: "sess-ui-1",
+        channel: "telegram",
+        externalChatId: "1",
+        externalThreadId: "100",
+        ownerPrincipalId: "telegram:1",
+        channelMetaJson: null,
         chatId: 1,
         ownerUserId: 1,
         threadId: 100,

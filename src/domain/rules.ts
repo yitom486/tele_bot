@@ -1,5 +1,63 @@
-import type { WorkspaceQuickEntryDto } from "../shared/contracts";
-import type { ApprovalMode, RecentWorkspaceStat, SessionRecord } from "./models";
+import type { ChannelId, PrincipalId, WorkspaceQuickEntryDto } from "../shared/contracts";
+import type { ApprovalMode, ChannelTarget, RecentWorkspaceStat, SessionRecord } from "./models";
+
+export function formatPrincipalId(channel: ChannelId, externalUserId: string | number): PrincipalId {
+  return `${channel}:${String(externalUserId)}`;
+}
+
+export function normalizePrincipalId(
+  id: PrincipalId | number,
+  defaultChannel: ChannelId = "telegram",
+): PrincipalId {
+  if (typeof id === "number") {
+    return formatPrincipalId(defaultChannel, id);
+  }
+  const trimmed = id.trim();
+  if (trimmed.includes(":")) {
+    return trimmed;
+  }
+  return formatPrincipalId(defaultChannel, trimmed);
+}
+
+export function parsePrincipalId(principalId: PrincipalId): {
+  channel: ChannelId;
+  externalUserId: string;
+} {
+  const idx = principalId.indexOf(":");
+  if (idx <= 0) {
+    return { channel: "telegram", externalUserId: principalId };
+  }
+  return {
+    channel: principalId.slice(0, idx) as ChannelId,
+    externalUserId: principalId.slice(idx + 1),
+  };
+}
+
+export function toLegacyNumericId(value: string | number | null | undefined): number {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) ? value : 0;
+  }
+  if (typeof value !== "string") return 0;
+  const trimmed = value.trim();
+  if (!trimmed) return 0;
+  const idx = trimmed.indexOf(":");
+  const raw = idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+  if (!/^-?\d+$/.test(raw)) return 0;
+  const num = Number(raw);
+  return Number.isSafeInteger(num) ? num : 0;
+}
+
+export function sessionToChannelTarget(
+  session: Pick<SessionRecord, "channel" | "externalChatId" | "externalThreadId" | "chatId" | "threadId">,
+): ChannelTarget {
+  return {
+    channel: session.channel ?? "telegram",
+    chatId: session.externalChatId || String(session.chatId),
+    threadId: session.externalThreadId || (session.threadId > 0 ? String(session.threadId) : ""),
+    legacyChatId: session.chatId,
+    legacyThreadId: session.threadId,
+  };
+}
 
 export function resolveSessionDisplayTitle(
   session: Pick<SessionRecord, "customTitle" | "agentTitle" | "title">,
@@ -26,10 +84,25 @@ export function nextApprovalModeCycle(current: ApprovalMode): ApprovalMode {
 }
 
 export function isSessionOwnedByUser(
-  session: Pick<SessionRecord, "ownerUserId" | "chatId">,
-  userId: number,
+  session: Pick<SessionRecord, "ownerUserId" | "chatId"> &
+    Partial<Pick<SessionRecord, "ownerPrincipalId" | "channel">>,
+  userId: PrincipalId | number,
 ): boolean {
-  return session.ownerUserId === userId || session.chatId === userId;
+  const normalized = normalizePrincipalId(userId, session.channel ?? "telegram");
+  if (session.ownerPrincipalId && session.ownerPrincipalId === normalized) {
+    return true;
+  }
+  if (typeof userId === "number" && (session.channel ?? "telegram") === "telegram") {
+    return session.ownerUserId === userId || session.chatId === userId;
+  }
+  const numeric = toLegacyNumericId(normalized);
+  if (
+    numeric > 0 &&
+    parsePrincipalId(normalized).channel === (session.channel ?? "telegram")
+  ) {
+    return session.ownerUserId === numeric || session.chatId === numeric;
+  }
+  return false;
 }
 
 export function clampTurnPagination(

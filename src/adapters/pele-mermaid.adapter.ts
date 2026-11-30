@@ -1,5 +1,5 @@
 import type { MermaidRenderPort } from "../ports/outbound";
-import type { MermaidRenderer } from "../telegram/mermaid-renderer";
+import type { MermaidRenderer } from "../media/mermaid-renderer";
 
 /**
  * Driven adapter wrapping native Pele + Resvg MermaidRenderer behind MermaidRenderPort.

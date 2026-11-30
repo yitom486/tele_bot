@@ -26,7 +26,8 @@
 ```mermaid
 flowchart LR
     subgraph Driving["Driving Adapters - 入站驱动层"]
-        TG_IN["Telegram Bot API 10.5 · src/telegram/commands + handlers"]
+        TG_IN["Telegram Plugin · src/telegram/plugin.ts + handlers/*"]
+        EXT_IN["Future Channel Plugins (e.g. WeCom) · ChannelPluginPort + httpMount"]
         HTTP_IN["Hono HTTP + Bun WS /ws · src/server/app.ts + routes/*"]
         WH_IN["Optional Standalone Webhook · src/notifications/event-bus.ts"]
     end
@@ -35,13 +36,14 @@ flowchart LR
         P_SESS["SessionUseCases"]
         P_TURN["TurnUseCases"]
         P_WS["WorkspaceUseCases"]
+        P_PERM["PermissionUseCases"]
         P_EXP["MediaExportUseCases"]
         P_TERM["TerminalUseCases"]
         P_NOTIF["NotificationUseCases"]
     end
 
     subgraph Core["Application & Domain Core - 纯业务逻辑与规则"]
-        APP["Application Services · Session / Turn / Workspace / Export / Terminal / Notification"]
+        APP["Services & Coordinators · TurnStreamCoordinator / PermissionCoordinator / ChannelRegistry"]
         DOM["Domain Core · src/domain/models.ts + rules.ts"]
         DTO["Shared Wire Contracts · src/shared/contracts.ts"]
     end
@@ -49,7 +51,8 @@ flowchart LR
     subgraph OutboundPorts["Outbound Ports - src/ports/outbound.ts"]
         O_REPO["SessionRepositoryPort"]
         O_ACP["AgentRuntimePort"]
-        O_CH["ChannelPresenterPort + TurnStreamHandlePort"]
+        O_CH["ChannelRegistryPort + ChannelPresenterPort + TurnChannelDeliveryPort"]
+        O_AUTH["WebAuthServicePort + WebAuthProviderPort"]
         O_MER["MermaidRenderPort"]
         O_TERM["TerminalPort"]
         O_FS["WorkspaceFsPort"]
@@ -59,8 +62,9 @@ flowchart LR
     subgraph Driven["Driven Adapters - 出站基础设施层 src/adapters/*"]
         A_SQL["SqliteRepositoryAdapter · src/storage/db.ts + repository.ts"]
         A_ACP["AcpRuntimeAdapter · src/acp/session-manager.ts + compatibility.ts"]
-        A_TG["TelegramChannelAdapter · rich-renderer / widget-panel / sendDocument"]
-        A_MER["PeleMermaidAdapter · src/telegram/mermaid-renderer.ts"]
+        A_TG["TelegramChannelAdapter + TelegramWebAuthProvider"]
+        A_NOOP["NoopChannelAdapter + DevBypassWebAuthProvider"]
+        A_MER["PeleMermaidAdapter · src/media/mermaid-renderer.ts"]
         A_TERM["BunTerminalAdapter · Bun.Terminal POSIX PTY"]
         A_FS["LocalWorkspaceFsAdapter · src/config/loader.ts + src/webapp/workspace-fs.ts"]
     end
@@ -69,17 +73,21 @@ flowchart LR
 
     TG_IN --> P_SESS
     TG_IN --> P_TURN
+    EXT_IN --> P_SESS
+    EXT_IN --> P_TURN
     HTTP_IN --> P_SESS
     HTTP_IN --> P_TURN
     HTTP_IN --> P_WS
+    HTTP_IN --> P_PERM
     HTTP_IN --> P_EXP
     HTTP_IN --> P_TERM
     HTTP_IN --> P_NOTIF
-    WH_IN --> TG_OUT_API["Telegram Bot API"]
+    WH_IN --> P_NOTIF
 
     P_SESS --> APP
     P_TURN --> APP
     P_WS --> APP
+    P_PERM --> APP
     P_EXP --> APP
     P_TERM --> APP
     P_NOTIF --> APP
@@ -96,10 +104,14 @@ flowchart LR
     A_SQL -.implements.-> O_REPO
     A_ACP -.implements.-> O_ACP
     A_TG -.implements.-> O_CH
+    A_NOOP -.implements.-> O_CH
+    A_TG -.implements.-> O_AUTH
+    A_NOOP -.implements.-> O_AUTH
     A_MER -.implements.-> O_MER
     A_TERM -.implements.-> O_TERM
     A_FS -.implements.-> O_FS
     O_BUS -.notifies.-> HTTP_IN
+    O_AUTH -.protects.-> HTTP_IN
 
     ROOT -.wires.-> Driving
     ROOT -.wires.-> APP
@@ -110,13 +122,14 @@ flowchart LR
 
 | 分层 | 目录 / 文件 | 核心职责 |
 | :--- | :--- | :--- |
-| **共享契约层** | `src/shared/contracts.ts` | 前后端共享纯 TypeScript DTO 与 WebSocket 实时事件契约，零运行时依赖 |
-| **领域核心层** | `src/domain/models.ts`, `src/domain/rules.ts` | 领域实体、`NormalizedAgentEvent` 联合类型、领域错误（如 `SessionNotFoundError`）与纯业务规则（标题解析、路径规则） |
-| **端口定义层** | `src/ports/inbound.ts`, `src/ports/outbound.ts` | 六边形入站用例接口与出站端口接口，`AppEvent` 事件总线契约 |
-| **应用用例层** | `src/application/*.ts` | `SessionService`、`TurnService`、`WorkspaceService`、`MediaExportService`、`TerminalService`、`NotificationService`、`AppEventBus` |
-| **出站适配器** | `src/adapters/*.ts` | 将 `storage`、`acp`、`telegram`、`mermaid-renderer`、`Bun.Terminal` PTY、`workspace-fs` 适配为端口实现 |
-| **入站驱动层** | `src/server/*`, `src/telegram/commands/*`, `src/telegram/handlers/*` | Hono REST/Webhook/WS 网关、静态前端托管、Telegram 中间件与指令/按钮/Widget 路由 |
-| **组合根与入口** | `src/bootstrap/container.ts`, `src/index.ts` | `createAppContainer()` 装配真实或 Mock 依赖，支撑优雅启停与黑盒集成测试 |
+| **共享契约层** | `src/shared/contracts.ts` | 前后端共享纯 TypeScript DTO（含 `ChannelId`、`PrincipalId`、`ExternalChatId`、`ExternalThreadId`）与 WS 事件契约，零运行时依赖 |
+| **领域核心层** | `src/domain/models.ts`, `src/domain/rules.ts` | 领域实体（`AuthenticatedUser`、`ChannelCapabilities`、`ChannelTarget`、`TurnSnapshot`）、`NormalizedAgentEvent` 与纯身份/所有权规则 |
+| **端口定义层** | `src/ports/inbound.ts`, `src/ports/outbound.ts` | 六边形入站用例接口与出站端口接口（`ChannelPluginPort`、`ChannelRegistryPort`、`TurnChannelDeliveryPort`、`WebAuthProviderPort`） |
+| **应用用例层** | `src/application/*.ts` | 通道无关编排：`ChannelRegistry`、`TurnStreamCoordinator`、`PermissionCoordinator`、`CompositeWebAuthService` 及各 `*Service` |
+| **媒体与通知** | `src/media/*`, `src/notifications/*` | 通道无关的 Pele+Resvg Mermaid 渲染与异步告警 / Webhook 调度（不依赖 `grammy` 或 `src/telegram/*`） |
+| **出站适配器** | `src/adapters/*.ts` | 将 `storage`、`acp`、`telegram`、`noop/web`、`auth`、`mermaid-renderer`、`Bun.Terminal`、`workspace-fs` 适配为端口实现 |
+| **通道与入站驱动** | `src/server/*`, `src/telegram/plugin.ts`, `src/telegram/handlers/*` | 通道无关的 Hono REST/Webhook/WS 网关（支持 `channelHttpMounts`）、可插拔 Telegram 插件与其它通道扩展点 |
+| **组合根与入口** | `src/bootstrap/container.ts`, `src/index.ts` | `createAppContainer()` 按配置装配通道插件（支持 `telegram.enabled: false` 无头运行）与 Web 鉴权链 |
 
 ---
 
@@ -128,9 +141,10 @@ flowchart LR
 | :--- | :--- | :--- |
 | `src/domain/*` | `src/shared/contracts.ts` | `grammy`、`hono`、`bun:sqlite`、`@yitom/acp-client`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`ports`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
 | `src/ports/*` | `src/domain/*`、`src/shared/contracts.ts`、`src/config/*`（类型） | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
-| `src/application/*` | `src/domain/*`、`src/ports/*`、`src/shared/*`、`src/config/*` | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
-| `src/server/*` | `src/ports/inbound.ts`、`src/ports/outbound.ts`、`src/domain/models.ts`、`src/shared/contracts.ts`、`src/webapp/auth.ts`、`hono`、`zod` | `grammy`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`telegram`、`storage`、`acp`、`notifications`、`adapters`、`bootstrap` |
-| `src/adapters/*` | 对应 outbound port + 下游基础设施（`storage` / `acp` / `telegram` / `webapp`） | `hono`、`src/server`、`src/bootstrap` |
+| `src/application/*` | `src/domain/*`、`src/ports/*`、`src/shared/*`、`src/config/*` | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap`（且禁止出现 `config.telegram` 或 `t.me/`） |
+| `src/server/*` | `src/ports/inbound.ts`、`src/ports/outbound.ts`、`src/domain/*`、`src/shared/contracts.ts`、`src/webapp/auth.ts`、`hono`、`zod` | `grammy`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`telegram`、`storage`、`acp`、`notifications`、`adapters`、`bootstrap` |
+| `src/notifications/*`, `src/media/*` | `src/ports/*`、`src/domain/*`、`src/config/*`、`pele`、`@resvg/resvg-js` | `grammy`、`hono`、`bun:sqlite`、`src/telegram`、`src/adapters`、`src/bootstrap` |
+| `src/adapters/*` | 对应 outbound port + 下游基础设施（`storage` / `acp` / `telegram` / `media` / `webapp`） | `hono`、`src/server`、`src/bootstrap` |
 | `src/bootstrap/*` | 所有层（唯一允许交叉装配的组合根） | 禁止在 `bootstrap` 之外再次构建全局单例 |
 
 ---
@@ -142,40 +156,37 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     autonumber
-    participant User as User (Telegram Topic / Mini App)
-    participant Driver as Driving Adapter (grammY Handler / Hono Route)
-    participant TurnSvc as TurnService (Application)
+    participant User as User (IM Channel / Web Workbench)
+    participant Driver as Driving Adapter (Channel Handler / Hono Route)
+    participant TurnSvc as TurnService + TurnStreamCoordinator
     participant ACP as AcpRuntimeAdapter + SessionManager
-    participant TGStream as TelegramStreamTurn
+    participant Delivery as ChannelPresenterPort (TelegramTurnDelivery / WeCom / Noop)
     participant Bus as AppEventBus + AppHttpServer WS
     participant DB as SqliteRepositoryAdapter
 
-    User->>Driver: 发送 Prompt (消息或 POST /api/sessions/:id/prompt)
+    User->>Driver: 发送 Prompt (IM 消息或 POST /api/sessions/:id/prompt)
     Driver->>TurnSvc: executeTurn(ExecuteTurnParams)
-    TurnSvc->>TGStream: channel.createTurnStream(...)
-    TGStream-->>TurnSvc: start() 启动心跳计时器 (15s) 与状态跟踪
+    TurnSvc->>Delivery: channel.createTurnDelivery(...)
+    TurnSvc->>TurnSvc: coordinator.start() 启动状态跟踪与定时 tick
     TurnSvc->>ACP: openOrRestoreSession(sessionId) + sendPrompt(...)
 
-    loop ACP 实时流式事件循环 (WS 0ms 透传 · Telegram Draft 首帧直推+节流合并)
+    loop ACP 实时流式事件循环 (WS 0ms 透传 · 通道按能力节流呈现)
         ACP-->>TurnSvc: NormalizedAgentEvent (thought_delta / tool_call / message_delta)
-        TurnSvc->>TGStream: onEvent(event)
-        par Telegram 侧预览 (250ms HTTP 节流 + 429 自动退避)
-            TGStream->>TGStream: sendRichMessageDraft(tg-thinking + 正文预览)
-        and Mini App 侧实时推流 (0ms 无防抖增量 delta)
-            TGStream->>Bus: onLiveDelta(thoughtDelta / answerDelta)
+        TurnSvc->>TurnSvc: coordinator.onEvent(event) 聚合 segments
+        par 通道侧呈现 (如 Telegram Draft 250ms 节流 / 其它通道可选实现)
+            TurnSvc->>Delivery: onUpdate(TurnSnapshot)
+        and Web 工作台实时推流 (0ms 无防抖增量 delta)
+            TurnSvc->>Bus: onLiveDelta(thoughtDelta / answerDelta / segmentDelta)
             Bus->>Bus: 缓存全量快照供 hello 恢复 · 对在线 WS 发射紧凑增量 turn_delta
             Bus-->>User: WebSocket 推送 -> Streamdown 原生 fadeIn 逐词流式动画
         end
     end
 
     ACP-->>TurnSvc: Prompt 回合结束 (done / stopped / error)
-    TurnSvc->>TGStream: finish(outcome)
-    opt 正文含 ```mermaid 代码块且开启 renderMermaidDiagrams
-        TGStream->>TGStream: Pele + Resvg 渲染 2x PNG (SHA-256 LRU 缓存)
-    end
-    TGStream->>User: sendRichMessageSafe (<= 32,768 chars 分片 / 超长附 .md / HTML 降级)
-    TGStream->>DB: onTurnFinished -> saveTurnRecord(turns 表)
-    TGStream->>Bus: 必然发射 turn.finished 并清理 activeStreams
+    TurnSvc->>TurnSvc: coordinator.finish(outcome)
+    TurnSvc->>DB: saveTurnRecord(turns 表)
+    TurnSvc->>Bus: 必然发射 turn.finished 并清理 activeStreams
+    TurnSvc->>Delivery: onFinish({ snapshot, savedTurn, outcome })
 ```
 
 ### 关键可靠性设计
@@ -252,9 +263,14 @@ flowchart LR
 erDiagram
     sessions {
         TEXT id PK "会话 UUID"
-        INTEGER chat_id "Telegram Chat ID"
-        INTEGER owner_user_id "会话归属用户 ID (多白名单隔离校验)"
-        INTEGER thread_id "Topic Thread ID (私聊主窗口为 0)"
+        TEXT channel "通道标识 (telegram | wecom | web)"
+        TEXT external_chat_id "通道会话/群聊 ID (字符串)"
+        TEXT external_thread_id "通道子话题/会话槽位 ID (字符串)"
+        TEXT owner_principal_id "归属主体标识 (<channel>:<externalUserId>)"
+        TEXT channel_meta_json "通道扩展元数据 JSON"
+        INTEGER chat_id "兼容旧版数字 Chat ID 投影"
+        INTEGER owner_user_id "兼容旧版数字用户 ID 投影"
+        INTEGER thread_id "兼容旧版数字 Topic ID 投影"
         TEXT runtime_id "ACP 运行时标识"
         TEXT workspace_root "绑定工作区绝对路径"
         TEXT acp_session_id "底层 ACP 会话 ID"
@@ -270,7 +286,7 @@ erDiagram
         TEXT custom_title "用户 /rename 手动标题"
         TEXT agent_title "Agent 自动归纳标题"
         INTEGER title_locked "是否锁定标题不被自动覆盖"
-        INTEGER archived "0=活跃 (chat_id, thread_id 唯一), 1=已归档"
+        INTEGER archived "0=活跃 (channel, external_chat_id, external_thread_id 唯一), 1=已归档"
         INTEGER created_at "创建时间毫秒时间戳"
         INTEGER updated_at "更新时间毫秒时间戳"
     }
@@ -296,7 +312,8 @@ erDiagram
     }
 
     user_prefs {
-        INTEGER user_id PK "Telegram 用户 ID"
+        TEXT principal_id PK "用户主体标识 (<channel>:<externalUserId>)"
+        INTEGER user_id "兼容旧版数字用户 ID"
         TEXT default_runtime_id "默认运行时"
         TEXT default_workspace "默认工作区"
         TEXT active_session_id FK "Mini App / 快捷上下文默认会话"
@@ -320,7 +337,7 @@ erDiagram
     user_prefs }o--o| sessions : "指向用户当前活跃会话"
 ```
 
-最近常用工作区（Mini App bootstrap 中的 `recentWorkspaces`）不单独建表，而是按 `sessions.workspace_root` 与 `owner_user_id` 聚合得出，再与 `user_prefs.pinned_workspaces_json` 合并展示。
+最近常用工作区（Mini App bootstrap 中的 `recentWorkspaces`）不单独建表，而是按 `sessions.workspace_root` 与 `owner_principal_id` 聚合得出，再与 `user_prefs.pinned_workspaces_json` 合并展示。
 
 ---
 
@@ -360,11 +377,15 @@ flowchart LR
 
 ### 9.2 扩展开发标准路径
 
+- **接入新 IM 通道（如企业微信 / Slack / 飞书）**：
+  1. 实现 [`ChannelPluginPort`](../src/ports/outbound.ts)：提供 `presenter: ChannelPresenterPort`（含 `TurnChannelDeliveryPort`、可选 `presentPermissionPrompt`、`sendDocument`）、可选 `webAuthProvider: WebAuthProviderPort` 与可选 `httpMount: ChannelHttpMount`（如 `/channels/wecom` 回调路由）；
+  2. 在 `createAppContainer({ channels: [...], webAuthProviders: [...] })` 中注入插件（支持 `telegram.enabled: false` 独立无头运行）；
+  3. 前端 `webapp/src/lib/platform.ts` 按宿主环境扩展请求头/认证参数，复用全部工作台 UI。
 - **新增业务能力 / 用例**：
   1. 在 [`src/domain/models.ts`](../src/domain/models.ts) / [`src/shared/contracts.ts`](../src/shared/contracts.ts) 增补纯类型与 DTO；
   2. 若需要新的外部能力，先在 [`src/ports/outbound.ts`](../src/ports/outbound.ts) 定义接口，再在 `src/adapters/` 实现；
   3. 在 [`src/ports/inbound.ts`](../src/ports/inbound.ts) 声明用例接口，在 `src/application/*-service.ts` 编写纯编排逻辑；
-  4. 在 `src/server/routes/*` 和/或 `src/telegram/handlers/*` 接入调用；
-  5. 在 [`tests/integration/hexagonal-blackbox.test.ts`](../tests/integration/hexagonal-blackbox.test.ts) 补全黑盒端到端用例，并确保 `bun test`（含架构边界检查）全绿。
+  4. 在 `src/server/routes/*` 和/或通道插件中接入调用；
+  5. 在 [`tests/integration/hexagonal-blackbox.test.ts`](../tests/integration/hexagonal-blackbox.test.ts) 与 [`tests/multi-channel-decoupling.test.ts`](../tests/multi-channel-decoupling.test.ts) 补全黑盒端到端用例，并确保 `bun test`（含架构边界检查）全绿。
 - **新增 Mini App UI 组件**：
   - 在 `webapp/` 目录下执行官方 CLI：`bunx shadcn@latest add <component>`（使用 `webapp/components.json` 中的 `base-nova` + `@assistant-ui` registry，禁止任何 `@radix-ui/*`）。

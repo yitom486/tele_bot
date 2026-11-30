@@ -5,7 +5,12 @@ import type { ServerWebSocket } from "bun";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import type { AppConfig } from "../config/schema";
-import { InvalidAllowedRootsError, SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
+import {
+  InvalidAllowedRootsError,
+  SessionAccessDeniedError,
+  SessionNotFoundError,
+  type PrincipalId,
+} from "../domain/models";
 import type {
   MediaExportUseCases,
   NotificationUseCases,
@@ -15,7 +20,12 @@ import type {
   TurnUseCases,
   WorkspaceUseCases,
 } from "../ports/inbound";
-import type { AppEvent, EventBusPort } from "../ports/outbound";
+import type {
+  AppEvent,
+  ChannelHttpMount,
+  EventBusPort,
+  WebAuthServicePort,
+} from "../ports/outbound";
 import type {
   LiveStreamDeltaDto,
   TerminalClientMessage,
@@ -23,7 +33,7 @@ import type {
   WebAppRealtimeEvent,
 } from "../shared/contracts";
 import { authorizeWebAppRequest } from "../webapp/auth";
-import { type AppHonoEnv, createTelegramAuthMiddleware } from "./middleware/auth";
+import { type AppHonoEnv, createWebAuthMiddleware } from "./middleware/auth";
 import { createBootstrapRoutes } from "./routes/bootstrap";
 import { createDownloadRoutes, createExportRoutes } from "./routes/downloads";
 import { createSessionRoutes } from "./routes/sessions";
@@ -34,10 +44,10 @@ import { createWorkspaceRoutes } from "./routes/workspace";
 import { HttpRequestError } from "./validation";
 
 type WsClientData =
-  | { kind: "events"; userId: number }
+  | { kind: "events"; principalId: PrincipalId }
   | {
       kind: "terminal";
-      userId: number;
+      principalId: PrincipalId;
       sessionId: string;
       clientId: string;
       cols: number;
@@ -54,7 +64,17 @@ export interface AppHttpServerDeps {
   mediaExportUseCases?: MediaExportUseCases;
   terminalUseCases?: TerminalUseCases;
   eventBus: EventBusPort;
+  webAuth?: WebAuthServicePort;
+  channelHttpMounts?: ChannelHttpMount[];
   distDir?: string;
+}
+
+function resolveWebAuthService(deps: AppHttpServerDeps): WebAuthServicePort {
+  return (
+    deps.webAuth ?? {
+      authenticateRequest: (req) => authorizeWebAppRequest(req, deps.config),
+    }
+  );
 }
 
 function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
@@ -87,6 +107,7 @@ function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
 export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
   const distDir = deps.distDir ?? resolve(process.cwd(), "webapp", "dist");
   const app = new Hono<AppHonoEnv>();
+  const webAuth = resolveWebAuthService(deps);
 
   app.use("*", compress());
 
@@ -133,7 +154,14 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
     }),
   );
 
-  app.use("/api/*", createTelegramAuthMiddleware(deps.config));
+  for (const mount of deps.channelHttpMounts ?? []) {
+    const cleanBase = mount.basePath.replace(/\/+$/, "");
+    if (!cleanBase) continue;
+    app.all(cleanBase, (c) => mount.fetch(c.req.raw));
+    app.all(`${cleanBase}/*`, (c) => mount.fetch(c.req.raw));
+  }
+
+  app.use("/api/*", createWebAuthMiddleware(webAuth));
   app.route("/api", createBootstrapRoutes(deps.sessionUseCases));
   app.route(
     "/api",
@@ -160,27 +188,29 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
  */
 export class AppHttpServer {
   readonly app: Hono<AppHonoEnv>;
+  private readonly webAuth: WebAuthServicePort;
   private server: ReturnType<typeof Bun.serve<WsClientData>> | null = null;
   private readonly wsClients = new Set<ServerWebSocket<WsClientData>>();
   private readonly activeStreams = new Map<
     string,
-    { delta: LiveStreamDeltaDto; ownerUserId: number | null }
+    { delta: LiveStreamDeltaDto; ownerPrincipalId: PrincipalId | null }
   >();
   private unsubscribeBus: (() => void) | null = null;
 
   constructor(private readonly deps: AppHttpServerDeps) {
-    this.app = createHttpApp(deps);
+    this.webAuth = resolveWebAuthService(deps);
+    this.app = createHttpApp({ ...deps, webAuth: this.webAuth });
   }
 
   get port(): number | undefined {
     return this.server?.port;
   }
 
-  private resolveSessionOwner(sessionId?: string): number | null {
+  private resolveSessionOwner(sessionId?: string): PrincipalId | null {
     if (!sessionId) return null;
     return (
-      this.deps.sessionUseCases.getSessionOwnerId(sessionId) ??
-      this.activeStreams.get(sessionId)?.ownerUserId ??
+      this.deps.sessionUseCases.getSessionOwnerPrincipal(sessionId) ??
+      this.activeStreams.get(sessionId)?.ownerPrincipalId ??
       null
     );
   }
@@ -195,7 +225,7 @@ export class AppHttpServer {
           ev.type === "turn.delta" || ev.type === "permission.requested"
             ? ev.payload.sessionId
             : ev.sessionId;
-        const ownerUserId = this.resolveSessionOwner(sessionId);
+        const ownerPrincipalId = this.resolveSessionOwner(sessionId);
 
         if (ev.type === "turn.delta") {
           const prevEntry = this.activeStreams.get(ev.payload.sessionId);
@@ -210,7 +240,7 @@ export class AppHttpServer {
           } = ev.payload;
           this.activeStreams.set(ev.payload.sessionId, {
             delta: fullSnapshot,
-            ownerUserId,
+            ownerPrincipalId,
           });
 
           const canSendIncremental =
@@ -241,14 +271,14 @@ export class AppHttpServer {
               }
             : fullSnapshot;
 
-          this.broadcast({ type: "turn_delta", payload: wirePayload }, ownerUserId);
+          this.broadcast({ type: "turn_delta", payload: wirePayload }, ownerPrincipalId);
           return;
         }
 
         if (ev.type === "turn.finished") {
           this.activeStreams.delete(ev.sessionId);
         }
-        this.broadcast(mapAppEventToWs(ev), ownerUserId);
+        this.broadcast(mapAppEventToWs(ev), ownerPrincipalId);
       });
     }
 
@@ -258,19 +288,19 @@ export class AppHttpServer {
       fetch: (req, server) => {
         const url = new URL(req.url);
         if (url.pathname === "/ws") {
-          const auth = authorizeWebAppRequest(req, this.deps.config);
+          const auth = this.webAuth.authenticateRequest(req);
           if (!auth.ok) {
             return Response.json({ ok: false, error: auth.error }, { status: auth.status });
           }
           const upgraded = server.upgrade(req, {
-            data: { kind: "events", userId: auth.user.id },
+            data: { kind: "events", principalId: auth.user.principalId },
           });
           if (upgraded) return undefined;
           return Response.json({ ok: false, error: "WebSocket upgrade failed" }, { status: 400 });
         }
 
         if (url.pathname === "/ws/terminal") {
-          const auth = authorizeWebAppRequest(req, this.deps.config);
+          const auth = this.webAuth.authenticateRequest(req);
           if (!auth.ok) {
             return Response.json({ ok: false, error: auth.error }, { status: auth.status });
           }
@@ -281,7 +311,10 @@ export class AppHttpServer {
           if (!sessionId) {
             return Response.json({ ok: false, error: "sessionId query parameter required" }, { status: 400 });
           }
-          const check = this.deps.terminalUseCases.authorizeSessionTerminal(sessionId, auth.user.id);
+          const check = this.deps.terminalUseCases.authorizeSessionTerminal(
+            sessionId,
+            auth.user.principalId,
+          );
           if (!check.ok) {
             return Response.json({ ok: false, error: check.error }, { status: check.status });
           }
@@ -290,7 +323,7 @@ export class AppHttpServer {
           const upgraded = server.upgrade(req, {
             data: {
               kind: "terminal",
-              userId: auth.user.id,
+              principalId: auth.user.principalId,
               sessionId,
               clientId: randomUUID(),
               cols: Number.isFinite(cols) ? cols : 80,
@@ -309,11 +342,12 @@ export class AppHttpServer {
             this.wsClients.add(ws);
             const visibleStreams = [...this.activeStreams.values()]
               .filter(
-                (entry) => entry.ownerUserId === null || entry.ownerUserId === ws.data.userId,
+                (entry) =>
+                  entry.ownerPrincipalId === null || entry.ownerPrincipalId === ws.data.principalId,
               )
               .map((entry) => entry.delta);
             const pendingPermissions =
-              this.deps.permissionUseCases?.listPendingForUser(ws.data.userId) ?? [];
+              this.deps.permissionUseCases?.listPendingForUser(ws.data.principalId) ?? [];
             ws.send(
               JSON.stringify({
                 type: "hello",
@@ -326,7 +360,7 @@ export class AppHttpServer {
           }
 
           if (ws.data.kind === "terminal" && this.deps.terminalUseCases) {
-            const { sessionId, userId, clientId, cols, rows } = ws.data;
+            const { sessionId, principalId, clientId, cols, rows } = ws.data;
             const sendTerm = (msg: TerminalServerMessage) => {
               try {
                 ws.send(JSON.stringify(msg));
@@ -337,7 +371,7 @@ export class AppHttpServer {
             try {
               const attached = this.deps.terminalUseCases.attachClient({
                 sessionId,
-                userId,
+                userId: principalId,
                 clientId,
                 cols,
                 rows,
@@ -378,7 +412,7 @@ export class AppHttpServer {
             ) {
               this.deps.terminalUseCases.resize(ws.data.sessionId, parsed.cols, parsed.rows);
             } else if (parsed.type === "restart") {
-              const res = this.deps.terminalUseCases.restart(ws.data.sessionId, ws.data.userId);
+              const res = this.deps.terminalUseCases.restart(ws.data.sessionId, ws.data.principalId);
               ws.send(
                 JSON.stringify({
                   type: "ready",
@@ -426,14 +460,14 @@ export class AppHttpServer {
     this.wsClients.clear();
   }
 
-  broadcast(event: WebAppRealtimeEvent, targetUserId?: number | null): void {
+  broadcast(event: WebAppRealtimeEvent, targetPrincipalId?: PrincipalId | null): void {
     if (this.wsClients.size === 0) return;
     const raw = JSON.stringify(event);
     for (const ws of this.wsClients) {
       if (
-        targetUserId !== undefined &&
-        targetUserId !== null &&
-        ws.data.userId !== targetUserId
+        targetPrincipalId !== undefined &&
+        targetPrincipalId !== null &&
+        ws.data.principalId !== targetPrincipalId
       ) {
         continue;
       }

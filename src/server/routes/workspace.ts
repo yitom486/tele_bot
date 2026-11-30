@@ -29,7 +29,7 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
       return c.json({ ok: false, error: "Invalid pin payload" }, 400);
     }
     const result = workspaceUseCases.togglePinnedWorkspace(
-      user.id,
+      user.principalId,
       parsed.data.path,
       parsed.data.pinned,
     );
@@ -41,7 +41,7 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     const listing = await workspaceUseCases.listSessionFiles(
       c.req.param("id"),
       c.req.query("path") ?? "",
-      user.id,
+      user.principalId,
     );
     return c.json(listing);
   });
@@ -51,14 +51,14 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     const file = await workspaceUseCases.readSessionFile(
       c.req.param("id"),
       c.req.query("path") ?? "",
-      user.id,
+      user.principalId,
     );
     return c.json(file);
   });
 
   route.get("/sessions/:id/git-diff", async (c) => {
     const user = c.get("user");
-    const diff = await workspaceUseCases.getSessionGitDiff(c.req.param("id"), user.id);
+    const diff = await workspaceUseCases.getSessionGitDiff(c.req.param("id"), user.principalId);
     return c.json(diff);
   });
 
@@ -90,7 +90,7 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     const attachment = await workspaceUseCases.uploadSessionAttachment(
       sessionId,
       { fileName, mimeType, data },
-      user.id,
+      user.principalId,
     );
     return c.json({ ok: true, attachment }, 201);
   });
@@ -99,7 +99,11 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     const user = c.get("user");
     const sessionId = c.req.param("id");
     const attachmentId = c.req.param("attachmentId");
-    const found = await workspaceUseCases.readSessionAttachment(sessionId, attachmentId, user.id);
+    const found = await workspaceUseCases.readSessionAttachment(
+      sessionId,
+      attachmentId,
+      user.principalId,
+    );
     if (!found) {
       return c.json({ ok: false, error: "Attachment not found" }, 404);
     }

@@ -40,7 +40,7 @@ describe("Zero-downtime hot update & Mermaid strict security", () => {
       "utf8",
     );
     const backendSrc = readFileSync(
-      resolve(process.cwd(), "src/telegram/mermaid-renderer.ts"),
+      resolve(process.cwd(), "src/media/mermaid-renderer.ts"),
       "utf8",
     );
     expect(rendererSrc).not.toMatch(/securityLevel\s*:\s*["']loose["']/);

@@ -1,4 +1,4 @@
-import { SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
+import { SessionAccessDeniedError, SessionNotFoundError, type PrincipalId } from "../domain/models";
 import { buildQuickWorkspaceEntries, isSessionOwnedByUser } from "../domain/rules";
 import type { WorkspaceUseCases } from "../ports/inbound";
 import type { SessionRepositoryPort, WorkspaceFsPort } from "../ports/outbound";
@@ -15,7 +15,7 @@ export class WorkspaceService implements WorkspaceUseCases {
     return this.deps.workspace.browseDirectories(targetPath, options);
   }
 
-  togglePinnedWorkspace(userId: number, workspacePath: string, pinned: boolean) {
+  togglePinnedWorkspace(userId: PrincipalId | number, workspacePath: string, pinned: boolean) {
     const prefs = this.deps.repo.getUserPrefs(userId);
     const existing = prefs?.pinnedWorkspaces ?? [];
     let normalizedPath = workspacePath.trim();
@@ -50,7 +50,7 @@ export class WorkspaceService implements WorkspaceUseCases {
     };
   }
 
-  private requireActiveSession(sessionId: string, userId?: number) {
+  private requireActiveSession(sessionId: string, userId?: PrincipalId | number) {
     const session = this.deps.repo.getSessionById(sessionId);
     if (!session || session.archived) {
       throw new SessionNotFoundError(sessionId);
@@ -61,17 +61,17 @@ export class WorkspaceService implements WorkspaceUseCases {
     return session;
   }
 
-  listSessionFiles(sessionId: string, relPath: string, userId?: number) {
+  listSessionFiles(sessionId: string, relPath: string, userId?: PrincipalId | number) {
     const session = this.requireActiveSession(sessionId, userId);
     return this.deps.workspace.listDir(session.workspaceRoot, relPath);
   }
 
-  readSessionFile(sessionId: string, relPath: string, userId?: number) {
+  readSessionFile(sessionId: string, relPath: string, userId?: PrincipalId | number) {
     const session = this.requireActiveSession(sessionId, userId);
     return this.deps.workspace.readFile(session.workspaceRoot, relPath);
   }
 
-  getSessionGitDiff(sessionId: string, userId?: number) {
+  getSessionGitDiff(sessionId: string, userId?: PrincipalId | number) {
     const session = this.requireActiveSession(sessionId, userId);
     return this.deps.workspace.getGitDiff(session.workspaceRoot);
   }
@@ -79,7 +79,7 @@ export class WorkspaceService implements WorkspaceUseCases {
   async uploadSessionAttachment(
     sessionId: string,
     input: { fileName: string; mimeType: string; data: Buffer },
-    userId?: number,
+    userId?: PrincipalId | number,
   ) {
     const session = this.requireActiveSession(sessionId, userId);
     const saved = await this.deps.workspace.saveSessionAttachment(session.workspaceRoot, input);
@@ -93,7 +93,11 @@ export class WorkspaceService implements WorkspaceUseCases {
     };
   }
 
-  async readSessionAttachment(sessionId: string, attachmentId: string, userId?: number) {
+  async readSessionAttachment(
+    sessionId: string,
+    attachmentId: string,
+    userId?: PrincipalId | number,
+  ) {
     const session = this.requireActiveSession(sessionId, userId);
     const found = await this.deps.workspace.resolveSessionAttachment(
       session.workspaceRoot,

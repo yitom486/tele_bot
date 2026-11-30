@@ -166,9 +166,47 @@ describe("SQLite repository", () => {
     const repo = new BotRepository(db);
     const loaded = repo.getSessionById("legacy-1");
     expect(loaded).not.toBeNull();
+    expect(loaded!.channel).toBe("telegram");
+    expect(loaded!.externalChatId).toBe("55");
+    expect(loaded!.externalThreadId).toBe("99");
+    expect(loaded!.ownerPrincipalId).toBe("telegram:55");
     expect(loaded!.customTitle).toBeNull();
     expect(loaded!.agentTitle).toBeNull();
     expect(loaded!.titleLocked).toBe(false);
+
+    // Non-numeric string channel principals & chat IDs (e.g. WeCom) coexist in the same DB
+    const wecomSess = repo.createSessionRecord({
+      channel: "wecom",
+      externalChatId: "wrOgQhAA_room1",
+      externalThreadId: "s:alpha",
+      ownerPrincipalId: "wecom:zhangsan",
+      runtimeId: "antigravity-cli",
+      workspaceRoot: "/tmp/wecom-ws",
+      title: "WeCom Session",
+    });
+    expect(wecomSess.channel).toBe("wecom");
+    expect(wecomSess.externalChatId).toBe("wrOgQhAA_room1");
+    expect(wecomSess.externalThreadId).toBe("s:alpha");
+    expect(wecomSess.ownerPrincipalId).toBe("wecom:zhangsan");
+    expect(repo.getSessionByChannelThread("wecom", "wrOgQhAA_room1", "s:alpha")?.id).toBe(
+      wecomSess.id,
+    );
+
+    const wecomPrefs = repo.upsertUserPrefs({
+      principalId: "wecom:zhangsan",
+      activeSessionId: wecomSess.id,
+      pinnedWorkspaces: ["/tmp/wecom-ws"],
+    });
+    expect(wecomPrefs.principalId).toBe("wecom:zhangsan");
+    expect(wecomPrefs.activeSessionId).toBe(wecomSess.id);
+    expect(repo.getUserPrefs("wecom:zhangsan")?.pinnedWorkspaces).toEqual(["/tmp/wecom-ws"]);
+    expect(repo.listRecentWorkspaces("wecom:zhangsan").map((r) => r.workspaceRoot)).toEqual([
+      "/tmp/wecom-ws",
+    ]);
+
+    // Re-running migrateDatabase is idempotent and preserves non-telegram externalThreadId
+    migrateDatabase(db);
+    expect(repo.getSessionById(wecomSess.id)?.externalThreadId).toBe("s:alpha");
     db.close();
   });
 });

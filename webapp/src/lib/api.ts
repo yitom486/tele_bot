@@ -22,7 +22,7 @@ import type {
   WorkspaceGitDiffDto,
   WorkspaceQuickEntryDto,
 } from "@shared/contracts";
-import { getTelegramInitData, isDevBypassEnabled } from "./telegram";
+import { appendAuthQueryParams, getAuthHeaders } from "./platform";
 
 export type RuntimeEntry = RuntimeEntryDto;
 export type ContextUsageInfo = ContextUsageDto;
@@ -51,9 +51,7 @@ export function buildAttachmentUrl(
   options?: { download?: boolean },
 ): string {
   const params = new URLSearchParams();
-  const initData = getTelegramInitData();
-  if (initData) params.set("initData", initData);
-  if (isDevBypassEnabled()) params.set("devBypass", "1");
+  appendAuthQueryParams(params);
   if (options?.download) params.set("download", "1");
   const qs = params.toString();
   return `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}${qs ? `?${qs}` : ""}`;
@@ -61,9 +59,9 @@ export function buildAttachmentUrl(
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  const initData = getTelegramInitData();
-  if (initData) headers.set("x-telegram-init-data", initData);
-  if (isDevBypassEnabled()) headers.set("x-dev-bypass", "1");
+  for (const [k, v] of Object.entries(getAuthHeaders())) {
+    headers.set(k, v);
+  }
   const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
   if (init?.body && !isFormData && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
@@ -164,9 +162,9 @@ export const api = {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", url);
       xhr.timeout = 90_000;
-      const initData = getTelegramInitData();
-      if (initData) xhr.setRequestHeader("x-telegram-init-data", initData);
-      if (isDevBypassEnabled()) xhr.setRequestHeader("x-dev-bypass", "1");
+      for (const [k, v] of Object.entries(getAuthHeaders())) {
+        xhr.setRequestHeader(k, v);
+      }
 
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && ev.total > 0) {

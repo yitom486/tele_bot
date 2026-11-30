@@ -1,5 +1,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { AppConfig } from "../config/schema";
+import type { AuthenticatedUser } from "../domain/models";
+import {
+  formatPrincipalId,
+  normalizePrincipalId,
+  parsePrincipalId,
+  toLegacyNumericId,
+} from "../domain/rules";
 
 export interface TelegramWebAppUser {
   id: number;
@@ -87,21 +94,38 @@ export function authorizeWebAppRequest(
   req: Request,
   config: AppConfig,
 ):
-  | { ok: true; user: TelegramWebAppUser; isDevBypass: boolean }
+  | { ok: true; user: AuthenticatedUser; isDevBypass: boolean }
   | { ok: false; status: 401 | 403; error: string } {
   const url = new URL(req.url);
   const initData =
     req.headers.get("x-telegram-init-data")?.trim() || url.searchParams.get("initData")?.trim() || "";
 
   if (initData) {
+    if (!config.telegram.enabled || !config.telegram.botToken.trim()) {
+      return { ok: false, status: 401, error: "Telegram authentication is disabled" };
+    }
     const verified = verifyTelegramInitData(initData, config.telegram.botToken);
     if (!verified.ok) {
       return { ok: false, status: 401, error: verified.error };
     }
-    if (!config.telegram.allowedUserIds.includes(verified.data.user.id)) {
+    const principalId = formatPrincipalId("telegram", verified.data.user.id);
+    const allowed =
+      config.telegram.allowedUserIds.includes(verified.data.user.id) ||
+      config.webapp.allowedPrincipals.includes(principalId);
+    if (!allowed) {
       return { ok: false, status: 403, error: "User is not in allowedUserIds" };
     }
-    return { ok: true, user: verified.data.user, isDevBypass: false };
+    return {
+      ok: true,
+      user: {
+        ...verified.data.user,
+        principalId,
+        channel: "telegram",
+        externalUserId: String(verified.data.user.id),
+        displayName: verified.data.user.first_name ?? verified.data.user.username,
+      },
+      isDevBypass: false,
+    };
   }
 
   const hasTunnelOrProxyHeader =
@@ -111,18 +135,37 @@ export function authorizeWebAppRequest(
 
   const devBypassRequested =
     req.headers.get("x-dev-bypass") === "1" || url.searchParams.get("devBypass") === "1";
-  if (
-    devBypassRequested &&
-    !hasTunnelOrProxyHeader &&
-    config.webapp.host === "127.0.0.1" &&
-    config.webapp.devBypassUserId &&
-    config.telegram.allowedUserIds.includes(config.webapp.devBypassUserId)
-  ) {
-    return {
-      ok: true,
-      user: { id: config.webapp.devBypassUserId, first_name: "LocalDev" },
-      isDevBypass: true,
-    };
+
+  if (devBypassRequested && !hasTunnelOrProxyHeader && config.webapp.host === "127.0.0.1") {
+    const rawPrincipal =
+      config.webapp.devBypassPrincipalId?.trim() ||
+      (config.webapp.devBypassUserId
+        ? formatPrincipalId("telegram", config.webapp.devBypassUserId)
+        : "");
+    if (rawPrincipal) {
+      const principalId = normalizePrincipalId(rawPrincipal, "telegram");
+      const parsed = parsePrincipalId(principalId);
+      const numericId = toLegacyNumericId(principalId);
+      const allowedByPrincipals = config.webapp.allowedPrincipals.includes(principalId);
+      const allowedByTelegram =
+        parsed.channel === "telegram" &&
+        numericId > 0 &&
+        config.telegram.allowedUserIds.includes(numericId);
+      if (allowedByPrincipals || allowedByTelegram) {
+        return {
+          ok: true,
+          user: {
+            principalId,
+            channel: parsed.channel,
+            externalUserId: parsed.externalUserId,
+            id: numericId,
+            displayName: "LocalDev",
+            first_name: "LocalDev",
+          },
+          isDevBypass: true,
+        };
+      }
+    }
   }
 
   return { ok: false, status: 401, error: "Missing Telegram WebApp initData" };

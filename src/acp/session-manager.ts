@@ -16,8 +16,9 @@ import {
   type Result,
 } from "@yitom/acp-client";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
+import type { SessionRecord } from "../domain/models";
+import type { SessionRepositoryPort } from "../ports/outbound";
 import { acpClientEnvWithGatewaySecretsRemoved } from "../shared/gateway-env";
-import type { BotRepository, SessionRecord } from "../storage/repository";
 import {
   authenticateCompat,
   extractSessionMeta,
@@ -124,7 +125,7 @@ export class SessionManager {
 
   constructor(
     private readonly config: AppConfig,
-    private readonly repo: BotRepository,
+    private readonly repo: SessionRepositoryPort,
     private readonly listener: SessionLifecycleListener = {},
     private readonly clientFactory: AcpClientFactory = (opts) => new AcpClient(opts),
   ) {}

@@ -1,7 +1,12 @@
 import type {
   ApprovalMode,
+  AuthenticatedUser,
   ChannelAlert,
+  ChannelId,
   CodeModeSetting,
+  ExternalChatId,
+  ExternalThreadId,
+  PrincipalId,
   PromptImageInput,
   SessionRecord,
   SessionRuntimeSnapshot,
@@ -23,13 +28,19 @@ import type {
 } from "../shared/contracts";
 
 export interface CreateIsolatedSessionParams {
-  chatId: number;
+  channel?: ChannelId;
+  externalChatId?: ExternalChatId;
+  currentExternalThreadId?: ExternalThreadId;
+  ownerPrincipalId?: PrincipalId;
+  chatId?: number;
   userId?: number;
-  currentThreadId: number;
+  currentThreadId?: number;
   isPrivateChat: boolean;
   runtimeId: string;
   workspacePath: string;
+  notifyChannel?: boolean;
   notifyTelegram?: boolean;
+  allowMultipleInChat?: boolean;
 }
 
 export type CreateIsolatedSessionResult =
@@ -37,6 +48,7 @@ export type CreateIsolatedSessionResult =
       ok: true;
       record: SessionRecord;
       targetThreadId: number;
+      targetExternalThreadId: ExternalThreadId;
       topicCreated: boolean;
       topicError?: string;
       openError?: { code: string; message: string };
@@ -53,40 +65,59 @@ export interface UpdateSessionConfigPatch {
 }
 
 export interface ExecuteTurnParams {
-  chatId: number;
-  inboundThreadId: number;
+  channel?: ChannelId;
+  externalChatId?: ExternalChatId;
+  inboundExternalThreadId?: ExternalThreadId;
+  chatId?: number;
+  inboundThreadId?: number;
   sessionId: string;
   promptText: string;
   displayPrompt?: string;
   images?: PromptImageInput[];
   attachments?: TurnAttachmentDto[];
   attachmentIds?: string[];
-  replyToMessageId?: number;
+  replyToMessageId?: string | number;
 }
 
 export interface ExternalNotificationInput {
   sessionId?: string;
+  channel?: ChannelId;
+  externalChatId?: ExternalChatId;
+  externalThreadId?: ExternalThreadId;
   chatId?: number;
   threadId?: number;
   title?: string;
   message: string;
 }
 
-export interface SessionUseCases {
-  listRuntimeCatalog(): RuntimeEntryDto[];
-  listEnrichedSessions(userId: number, limit?: number): SessionSummaryDto[];
-  getBootstrapData(
-    user: {
+export type BootstrapUserInput =
+  | AuthenticatedUser
+  | {
       id: number;
+      principalId?: PrincipalId;
+      channel?: ChannelId;
+      externalUserId?: string;
+      displayName?: string;
       first_name?: string;
       username?: string;
-    },
+    };
+
+export interface SessionUseCases {
+  listRuntimeCatalog(): RuntimeEntryDto[];
+  listEnrichedSessions(userId: PrincipalId | number, limit?: number): SessionSummaryDto[];
+  getBootstrapData(
+    user: BootstrapUserInput,
     options?: { sessionId?: string },
   ): BootstrapResponseDto;
   getActiveSessionRecord(sessionId: string): SessionRecord | null;
+  getSessionOwnerPrincipal(sessionId: string): PrincipalId | null;
   getSessionOwnerId(sessionId: string): number | null;
-  getLatestChatId(userId?: number): number | null;
-  setActiveSession(userId: number | undefined, sessionId: string): void;
+  getLatestExternalChatId(
+    userId: PrincipalId | number,
+    channel?: ChannelId,
+  ): { channel: ChannelId; externalChatId: ExternalChatId } | null;
+  getLatestChatId(userId?: PrincipalId | number): number | null;
+  setActiveSession(userId: PrincipalId | number | undefined, sessionId: string): void;
   createIsolatedSession(params: CreateIsolatedSessionParams): Promise<CreateIsolatedSessionResult>;
   getSessionState(
     sessionId: string,
@@ -119,7 +150,7 @@ export interface TurnUseCases {
   listTurns(sessionId: string, limit?: number, offset?: number): TurnRecord[];
   getTurnDetail(
     turnId: string,
-    userId?: number,
+    userId?: PrincipalId | number,
   ): {
     turn: TurnRecord;
     session: SessionRuntimeSnapshot | null;
@@ -132,7 +163,7 @@ export interface WorkspaceUseCases {
     options?: { showHidden?: boolean },
   ): Promise<WorkspaceBrowseResponseDto>;
   togglePinnedWorkspace(
-    userId: number,
+    userId: PrincipalId | number,
     workspacePath: string,
     pinned: boolean,
   ): {
@@ -142,34 +173,34 @@ export interface WorkspaceUseCases {
   listSessionFiles(
     sessionId: string,
     relPath: string,
-    userId?: number,
+    userId?: PrincipalId | number,
   ): Promise<{ relPath: string; entries: WorkspaceDirEntryDto[] }>;
   readSessionFile(
     sessionId: string,
     relPath: string,
-    userId?: number,
+    userId?: PrincipalId | number,
   ): Promise<WorkspaceFileContentDto>;
-  getSessionGitDiff(sessionId: string, userId?: number): Promise<WorkspaceGitDiffDto>;
+  getSessionGitDiff(sessionId: string, userId?: PrincipalId | number): Promise<WorkspaceGitDiffDto>;
   uploadSessionAttachment(
     sessionId: string,
     input: { fileName: string; mimeType: string; data: Buffer },
-    userId?: number,
+    userId?: PrincipalId | number,
   ): Promise<TurnAttachmentDto>;
   readSessionAttachment(
     sessionId: string,
     attachmentId: string,
-    userId?: number,
+    userId?: PrincipalId | number,
   ): Promise<{ fileName: string; mimeType: string; size: number; data: Buffer } | null>;
 }
 
 export interface PermissionUseCases {
-  listPendingForUser(userId: number): PendingPermissionDto[];
-  listPendingForSession(sessionId: string, userId: number): PendingPermissionDto[];
+  listPendingForUser(userId: PrincipalId | number): PendingPermissionDto[];
+  listPendingForSession(sessionId: string, userId: PrincipalId | number): PendingPermissionDto[];
   respondToPermission(
     sessionId: string,
     token: string,
     choice: { optionId?: string; cancel?: boolean },
-    userId: number,
+    userId: PrincipalId | number,
   ): { ok: true; statusText: string } | { ok: false; status: 400 | 403 | 404; error: string };
 }
 
@@ -181,7 +212,7 @@ export interface NotificationUseCases {
 }
 
 export interface ExportMermaidInput {
-  userId: number;
+  userId: PrincipalId | number;
   format: MermaidExportFormat;
   source: string;
   svg?: string;
@@ -217,11 +248,11 @@ export interface TerminalAttachSink {
 export interface TerminalUseCases {
   authorizeSessionTerminal(
     sessionId: string,
-    userId: number,
+    userId: PrincipalId | number,
   ): { ok: true; cwd: string } | { ok: false; status: 403 | 404 | 503; error: string };
   attachClient(params: {
     sessionId: string;
-    userId: number;
+    userId: PrincipalId | number;
     clientId: string;
     cols?: number;
     rows?: number;
@@ -229,7 +260,7 @@ export interface TerminalUseCases {
   }): { cwd: string; cols: number; rows: number; history: string };
   writeInput(sessionId: string, data: string): void;
   resize(sessionId: string, cols: number, rows: number): void;
-  restart(sessionId: string, userId: number): { cwd: string; cols: number; rows: number };
+  restart(sessionId: string, userId: PrincipalId | number): { cwd: string; cols: number; rows: number };
   detachClient(sessionId: string, clientId: string): void;
   closeSessionTerminal(sessionId: string): void;
 }

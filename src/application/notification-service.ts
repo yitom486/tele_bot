@@ -1,19 +1,20 @@
 import type { AppConfig } from "../config/schema";
 import type { ChannelAlert } from "../domain/models";
+import { toLegacyNumericId } from "../domain/rules";
 import type { ExternalNotificationInput, NotificationUseCases } from "../ports/inbound";
-import type { ChannelPresenterPort, SessionRepositoryPort } from "../ports/outbound";
+import type { ChannelRegistryPort, SessionRepositoryPort } from "../ports/outbound";
 
 export interface NotificationServiceDeps {
   config: AppConfig;
   repo: SessionRepositoryPort;
-  channel: ChannelPresenterPort;
+  channels: ChannelRegistryPort;
 }
 
 export class NotificationService implements NotificationUseCases {
   constructor(private readonly deps: NotificationServiceDeps) {}
 
   async emitSessionAlert(alert: ChannelAlert): Promise<void> {
-    const { config, repo, channel } = this.deps;
+    const { config, repo, channels } = this.deps;
     if (alert.kind === "disconnected" && !config.notifications.notifyOnDisconnect) return;
     if (alert.kind === "error" && !config.notifications.notifyOnError) return;
     if (alert.kind === "quota_warning" && !config.notifications.notifyOnQuotaWarning) return;
@@ -27,7 +28,8 @@ export class NotificationService implements NotificationUseCases {
       summary: alert.message.slice(0, 400),
     });
 
-    await channel.sendSessionAlert(session, alert);
+    const channel = channels.get(session.channel);
+    await channel?.sendSessionAlert(session, alert);
   }
 
   async sendExternalNotification(
@@ -45,15 +47,32 @@ export class NotificationService implements NotificationUseCases {
       });
       return { ok: true };
     }
-    if (typeof input.chatId === "number") {
-      await this.deps.channel.sendDirectMessage({
-        chatId: input.chatId,
-        threadId: input.threadId,
+
+    const externalChatId =
+      input.externalChatId?.trim() || (typeof input.chatId === "number" ? String(input.chatId) : "");
+    if (externalChatId) {
+      const targetChannelId = input.channel ?? "telegram";
+      const channel = this.deps.channels.get(targetChannelId) ?? this.deps.channels.getDefault();
+      if (!channel) {
+        return { ok: false, status: 503, error: `Channel not available: ${targetChannelId}` };
+      }
+      const externalThreadId =
+        input.externalThreadId ??
+        (typeof input.threadId === "number" && input.threadId > 0 ? String(input.threadId) : undefined);
+      await channel.sendDirectMessage({
+        target: {
+          channel: channel.channelId,
+          chatId: externalChatId,
+          threadId: externalThreadId,
+          legacyChatId: input.chatId ?? toLegacyNumericId(externalChatId),
+          legacyThreadId: input.threadId ?? toLegacyNumericId(externalThreadId),
+        },
         title: input.title,
         message: input.message,
       });
       return { ok: true };
     }
-    return { ok: false, status: 400, error: "sessionId or chatId is required" };
+
+    return { ok: false, status: 400, error: "sessionId, externalChatId, or chatId is required" };
   }
 }
