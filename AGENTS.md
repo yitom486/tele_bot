@@ -119,7 +119,9 @@ bun run start           # bun src/index.ts
 - All Telegram updates (`message`, `callback_query`, `widget_query`, `stopped_message_generation`) must pass through the `telegram.allowedUserIds` allowlist middleware in `src/telegram/commands/router.ts`, and long-running turns MUST be dispatched via non-blocking `hctx.dispatchTurn()` so sequential `getUpdates` polling never blocks `/stop`, `stopped_message_generation`, or approval callbacks.
    - Multi-user allowlist scoping: enforce `isSessionOwnedByUser(session, userId)` across REST endpoints, terminal WS upgrades, media exports, and WS stream filtering (`ownerUserId`).
    - Keep the Cloudflare/proxy-header check (`cf-connecting-ip`, `cf-ray`, `x-forwarded-for`) blocking `devBypass` in `src/webapp/auth.ts`.
-   - Validate all user-entered paths via `validateWorkspacePath()`.
+   - Validate all user-entered paths via `validateWorkspacePath()` (realpath against allowedRoots; invalid configured roots must not fall back to `$HOME`).
+   - Strip gateway/deploy secrets (`TELEGRAM_BOT_TOKEN`, `TELE_BOT_*`, `TUNNEL_TOKEN`, ...) from PTY and ACP child environments without removing runtime API keys.
+   - `POST /webhook/notify` must never skip authentication; require a secret when `publicUrl` is https, and compare with `timingSafeEqual`.
    - Never commit `.env`, `config.yaml`, `data/`, `*.sqlite*`, real domains/tokens, or personal emails.
 6. **Frontend UI & Community-First Policy (`webapp/`)**:
    - **Strictly forbidden** to hand-write shadcn / Base UI components or build custom UI wrappers on top of `@radix-ui/*`. Do **NOT** install `@radix-ui/*` in `webapp/`.

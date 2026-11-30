@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bot } from "grammy";
 import { createAppContainer } from "../src/bootstrap/container";
@@ -348,6 +348,100 @@ describe("Hono AppHttpServer endpoints", () => {
       expect(unpinJson.pinnedWorkspaces).toEqual([]);
     } finally {
       await container.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects /webhook/notify when no secret is configured, even if a header is sent", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-webhook-none-"));
+    const ws = join(dir, "repo");
+    mkdirSync(ws);
+    const botToken = "111111:test-webhook-none";
+    const config = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [42] },
+      workspaces: { defaultWorkspace: ws, allowedRoots: [ws] },
+      notifications: { webhook: { enabled: false } },
+      webapp: { enabled: true, host: "127.0.0.1", port: 8788, publicUrl: "" },
+    });
+    config.webapp.port = 0;
+    const bot = new Bot(botToken);
+    bot.api.config.use(async () => ({ ok: true, result: { message_id: 1 } }) as any);
+    const container = createAppContainer({ config, dbPath: ":memory:", bot, mermaidRenderer: null });
+    const port = container.startHttpOnly();
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const missing = await fetch(`${base}/webhook/notify`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chatId: 42, message: "hello" }),
+      });
+      expect(missing.status).toBe(401);
+
+      const guessed = await fetch(`${base}/webhook/notify`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-webhook-secret": "anything" },
+        body: JSON.stringify({ chatId: 42, message: "hello" }),
+      });
+      expect(guessed.status).toBe(401);
+    } finally {
+      await container.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses to browse when configured allowedRoots are all invalid, but empty allowedRoots still browses HOME", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-ws-roots-"));
+    const ws = join(dir, "repo");
+    mkdirSync(ws);
+    const botToken = "222222:test-roots";
+    const ownerId = 42;
+
+    const missingCfg = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [ownerId] },
+      workspaces: { defaultWorkspace: ws, allowedRoots: [join(dir, "does-not-exist")], allowCustomPaths: true },
+      webapp: { enabled: true, host: "127.0.0.1", port: 8788, publicUrl: "" },
+    });
+    missingCfg.webapp.port = 0;
+    const bot = new Bot(botToken);
+    bot.api.config.use(async () => ({ ok: true, result: { message_id: 1 } }) as any);
+    const missingContainer = createAppContainer({
+      config: missingCfg,
+      dbPath: ":memory:",
+      bot,
+      mermaidRenderer: null,
+    });
+    const missingPort = missingContainer.startHttpOnly();
+    const authHeaders = { "x-telegram-init-data": signInitData(botToken, ownerId) };
+    try {
+      const res = await fetch(`http://127.0.0.1:${missingPort}/api/workspaces/browse`, { headers: authHeaders });
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as { error: string };
+      expect(body.error).toMatch(/allowedRoots are missing or invalid/);
+    } finally {
+      await missingContainer.dispose();
+    }
+
+    const homeCfg = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [ownerId] },
+      workspaces: { defaultWorkspace: ws, allowedRoots: [], allowCustomPaths: true },
+      webapp: { enabled: true, host: "127.0.0.1", port: 8788, publicUrl: "" },
+    });
+    homeCfg.webapp.port = 0;
+    const homeContainer = createAppContainer({
+      config: homeCfg,
+      dbPath: ":memory:",
+      bot,
+      mermaidRenderer: null,
+    });
+    const homePort = homeContainer.startHttpOnly();
+    try {
+      const res = await fetch(`http://127.0.0.1:${homePort}/api/workspaces/browse`, { headers: authHeaders });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { currentPath: string; homePath: string };
+      expect(body.currentPath).toBe(realpathSync(homedir()));
+      expect(body.homePath).toBe(realpathSync(homedir()));
+    } finally {
+      await homeContainer.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   });

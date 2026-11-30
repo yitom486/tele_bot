@@ -16,6 +16,7 @@ import {
   type Result,
 } from "@yitom/acp-client";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
+import { acpClientEnvWithGatewaySecretsRemoved } from "../shared/gateway-env";
 import type { BotRepository, SessionRecord } from "../storage/repository";
 import {
   authenticateCompat,
@@ -282,7 +283,7 @@ export class SessionManager {
       dataDir: this.config.session.dataDir,
       clientInfo: { name: "tele_bot", version: "0.1.0" },
       proxy: override?.proxy,
-      env: override?.env,
+      env: acpClientEnvWithGatewaySecretsRemoved(override?.env, process.env),
       requestTimeoutMs: this.config.session.requestTimeoutMs,
       promptIdleTimeoutMs: this.config.session.promptIdleTimeoutMs,
       promptMaxDurationMs: this.config.session.promptMaxDurationMs,

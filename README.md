@@ -132,11 +132,11 @@ bun run dev
 配置模板见 [config.example.yaml](./config.example.yaml)，支持 `${ENV_VAR}` 与 `${ENV_VAR:-default}` 插值，完整校验规则见 [src/config/schema.ts](./src/config/schema.ts)：
 
 1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `250`，仅控制 Telegram HTTP Draft 频率；Mini App WebSocket 为 0ms 增量直推）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
-2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录）。
+2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录。未配置时 Mini App 浏览回退到 `$HOME`；若配置了根但全部无效则浏览返回错误，不会静默回退到整个家目录。自定义路径绑定会 `realpath`，以阻止白名单根下的外逃 symlink）。
 3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`、`claude`、`cursor-cli`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`defaultConfigOptions`）。
 4. **`session`**：`defaultApprovalMode`（默认 `auto_all`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
 5. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及可选独立 `webhook`（`enabled`、`host`、`port`、`secret`）。
-6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）、`enableTerminal`（默认 `true`，允许在工作区页签内启动绑定工作区的 POSIX PTY 终端）。
+6. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）、`enableTerminal`（默认 `true`，允许在工作区页签内启动绑定工作区的 POSIX PTY 终端；会剥离 `TELEGRAM_BOT_TOKEN`、`TUNNEL_TOKEN` 与全部 `TELE_BOT_*` 等网关密钥，保留 `OPENAI_API_KEY` 等运行时密钥。终端以交互式非登录 Shell 启动，用户 rc 仍可能再次导出密钥）。
 
 ---
 
@@ -166,7 +166,7 @@ bun run dev
 主进程开启 `webapp.enabled: true`（默认监听 `127.0.0.1:8788`）后，自动开放统一 **Hono** 网关：
 
 - 健康检查：`GET http://127.0.0.1:8788/health`
-- 统一通知 Webhook：`POST http://127.0.0.1:8788/webhook/notify`（若配置了 `notifications.webhook.secret`，需携带请求头 `X-Webhook-Secret`）
+- 统一通知 Webhook：`POST http://127.0.0.1:8788/webhook/notify`（必须配置 `notifications.webhook.secret` / `TELE_BOT_WEBHOOK_SECRET` 并携带请求头 `X-Webhook-Secret`；未配置或密钥错误一律 `401`。当 `webapp.publicUrl` 为 `https://` 或启用独立 webhook 端口时，启动阶段就会因缺少密钥而失败）
 - Mini App REST & WS：`/api/bootstrap`、`/api/sessions/*`、`/api/turns/*`、`/ws`
 
 ```json
@@ -245,6 +245,7 @@ tele_bot/
 ├── docs/                        # 规范化架构设计文档（含 Mermaid 图）与运维手册
 │   ├── ARCHITECTURE.md          # 六边形架构、时序图、隔离策略、ER 图与测试说明
 │   └── OPERATIONS.md            # HTTP/WS 协议、零 VPS Cloudflare Tunnel 与部署排障
+├── LICENSE                      # MIT 许可证
 ├── config.example.yaml          # 全量配置模板
 ├── .env.example                 # 环境变量模板
 ├── deploy/                      # systemd 与 Cloudflare Tunnel 模板
@@ -279,3 +280,9 @@ bun run web:typecheck   # Mini App 前端 TypeScript 检查
 bun run web:build       # Mini App 前端生产构建（输出到 webapp/dist/）
 bun run smoke:runtimes  # 本地运行时可用性、配额探针与 Widget 压缩体积检查
 ```
+
+---
+
+## 📄 License
+
+本项目采用 [MIT License](./LICENSE) 发布。

@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bot } from "grammy";
+import { buildSanitizedTerminalEnv } from "../src/adapters/bun-terminal.adapter";
 import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema } from "../src/config/schema";
 import type { TerminalServerMessage } from "../src/shared/contracts";
@@ -138,5 +139,28 @@ describe("Workspace PTY Terminal (/ws/terminal)", () => {
       await container.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("sanitized PTY env drops gateway secrets and keeps runtime API keys", () => {
+    const sanitized = buildSanitizedTerminalEnv({
+      PATH: "/usr/bin",
+      SHELL: "/bin/bash",
+      TELEGRAM_BOT_TOKEN: "bot-secret",
+      TELE_BOT_WEBHOOK_SECRET: "hook-secret",
+      TUNNEL_TOKEN: "tunnel-secret",
+      TELE_BOT_WEBAPP_URL: "https://agent.example.com",
+      OPENAI_API_KEY: "openai-keep",
+      ANTHROPIC_API_KEY: "anthropic-keep",
+      CURSOR_API_KEY: "cursor-keep",
+    });
+    expect(sanitized.TERM).toBe("xterm-256color");
+    expect(sanitized.COLORTERM).toBe("truecolor");
+    expect(sanitized.OPENAI_API_KEY).toBe("openai-keep");
+    expect(sanitized.ANTHROPIC_API_KEY).toBe("anthropic-keep");
+    expect(sanitized.CURSOR_API_KEY).toBe("cursor-keep");
+    expect(sanitized).not.toHaveProperty("TELEGRAM_BOT_TOKEN");
+    expect(sanitized).not.toHaveProperty("TELE_BOT_WEBHOOK_SECRET");
+    expect(sanitized).not.toHaveProperty("TUNNEL_TOKEN");
+    expect(sanitized).not.toHaveProperty("TELE_BOT_WEBAPP_URL");
   });
 });

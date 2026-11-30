@@ -4,6 +4,7 @@
   "description": "Multi-runtime ACP Agent Telegram Bot using @yitom/acp-client and Telegram Bot API 10.5",
   "type": "module",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "start": "bun src/index.ts",

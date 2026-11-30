@@ -327,7 +327,7 @@ flowchart LR
         G1["Telegram 守卫 · allowedUserIds 拦截全部 4 类 update"]
         G2["多用户归属隔离 · HTTP REST 与 WS 按 ownerUserId 强校验与广播过滤"]
         G3["代理降级封堵 · 存在 cf-ray / cf-connecting-ip / x-forwarded-for 时强禁 devBypass"]
-        G4["沙箱与子进程隔离 · validateWorkspacePath + symlink 逃逸拦截 + 终端环境变量脱敏"]
+        G4["沙箱与子进程隔离 · realpath 白名单 + 无效 allowedRoots 报错 + 网关密钥从 PTY/ACP 环境剥离"]
     end
 
     HONO --> Security

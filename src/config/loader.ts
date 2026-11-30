@@ -1,7 +1,9 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve, sep } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
+import { isPathInsideRoot, realpathExistingDirectory, resolveValidAllowedRoots } from "./fs-paths";
+import { isHttpsPublicUrl } from "./secret-compare";
 import { AppConfigSchema, type AppConfig } from "./schema";
 
 /** Expand `${VAR}` or `${VAR:-default}` references from env. */
@@ -110,6 +112,19 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     };
   }
 
+  const envWebhookSecret = env.TELE_BOT_WEBHOOK_SECRET?.trim();
+  if (envWebhookSecret) {
+    const notifRaw = (mergedRaw.notifications as Record<string, unknown> | undefined) ?? {};
+    const webhookRaw = (notifRaw.webhook as Record<string, unknown> | undefined) ?? {};
+    mergedRaw.notifications = {
+      ...notifRaw,
+      webhook: {
+        ...webhookRaw,
+        secret: envWebhookSecret,
+      },
+    };
+  }
+
   const config = AppConfigSchema.parse(mergedRaw);
 
   // Normalize all filesystem paths to absolute paths
@@ -131,7 +146,7 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     }
   }
 
-  return {
+  const normalized: AppConfig = {
     ...config,
     workspaces: {
       ...config.workspaces,
@@ -147,7 +162,33 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
       ...config.session,
       dataDir: resolveConfiguredPath(config.session.dataDir, baseDir),
     },
+    notifications: {
+      ...config.notifications,
+      webhook: {
+        ...config.notifications.webhook,
+        secret: config.notifications.webhook.secret?.trim() || undefined,
+      },
+    },
   };
+  assertWebhookSecretPolicy(normalized);
+  return normalized;
+}
+
+/** Fail fast when a publicly reachable or standalone webhook is enabled without a secret. */
+export function assertWebhookSecretPolicy(config: AppConfig): void {
+  const secret = config.notifications.webhook.secret?.trim() ?? "";
+  const exposed = config.webapp.enabled && isHttpsPublicUrl(config.webapp.publicUrl);
+  const standalone = config.notifications.webhook.enabled;
+  if ((exposed || standalone) && !secret) {
+    if (exposed) {
+      throw new Error(
+        "notifications.webhook.secret (or TELE_BOT_WEBHOOK_SECRET) is required when webapp.publicUrl is an https URL",
+      );
+    }
+    throw new Error(
+      "notifications.webhook.secret (or TELE_BOT_WEBHOOK_SECRET) is required when notifications.webhook.enabled is true",
+    );
+  }
 }
 
 /** Validate a user-supplied or preset workspace path against config policy. */
@@ -167,31 +208,36 @@ export function validateWorkspacePath(
     return { ok: false, reason: "当前配置禁止自定义工作区路径，请从预设工作区选择" };
   }
 
+  if (!existsSync(resolved)) {
+    return { ok: false, reason: `目录不存在: ${resolved}` };
+  }
+
+  const realPath = realpathExistingDirectory(resolved);
+  if (!realPath) {
+    return { ok: false, reason: `目标路径不是目录: ${resolved}` };
+  }
+
+  // Custom paths are checked against realpath'd allowed roots (symlink-escape safe).
+  // Presets remain an explicit admin exception and may sit outside allowedRoots,
+  // but are still persisted as their real path.
   if (!presetMatch && config.workspaces.allowedRoots.length > 0) {
-    const insideAllowedRoot = config.workspaces.allowedRoots.some((root) => {
-      const normRoot = resolve(root);
-      return resolved === normRoot || resolved.startsWith(normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`);
-    });
+    const validRoots = resolveValidAllowedRoots(config.workspaces.allowedRoots);
+    if (validRoots.length === 0) {
+      return {
+        ok: false,
+        reason: `configured allowedRoots are missing or invalid: ${config.workspaces.allowedRoots.join(", ")}`,
+      };
+    }
+    const insideAllowedRoot = validRoots.some((root) => isPathInsideRoot(realPath, root));
     if (!insideAllowedRoot) {
       return {
         ok: false,
-        reason: `路径不在 allowedRoots 白名单内: ${resolved}`,
+        reason: `路径不在 allowedRoots 白名单内: ${realPath}`,
       };
     }
   }
 
-  if (!existsSync(resolved)) {
-    return { ok: false, reason: `目录不存在: ${resolved}` };
-  }
-  try {
-    if (!statSync(resolved).isDirectory()) {
-      return { ok: false, reason: `目标路径不是目录: ${resolved}` };
-    }
-  } catch (err) {
-    return { ok: false, reason: `无法访问目录: ${err instanceof Error ? err.message : String(err)}` };
-  }
-
-  return { ok: true, path: resolved };
+  return { ok: true, path: realPath };
 }
 
 /** Redacted config summary safe to display in Telegram status messages. */

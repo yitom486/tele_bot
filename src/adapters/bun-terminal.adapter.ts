@@ -1,5 +1,6 @@
 import type { Subprocess } from "bun";
 import type { TerminalClientSink, TerminalPort } from "../ports/outbound";
+import { omitGatewaySecretEnv } from "../shared/gateway-env";
 
 const MAX_HISTORY_BYTES = 64 * 1024;
 const MAX_CONCURRENT_TERMINALS = 8;
@@ -29,19 +30,10 @@ function clampRows(n: number | undefined): number {
   return Math.max(5, Math.min(160, v));
 }
 
-function buildSanitizedTerminalEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue;
-    if (
-      k === "TELEGRAM_BOT_TOKEN" ||
-      k === "TELE_BOT_WEBHOOK_SECRET" ||
-      k === "TUNNEL_TOKEN"
-    ) {
-      continue;
-    }
-    env[k] = v;
-  }
+export function buildSanitizedTerminalEnv(
+  source: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const env = omitGatewaySecretEnv(source);
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";
   return env;
@@ -109,7 +101,11 @@ export class BunTerminalAdapter implements TerminalPort {
       },
     });
 
-    const proc = Bun.spawn([shell, "-il"], {
+    // Interactive (-i) keeps TUI-friendly shell features. Avoid login (-l),
+    // which sources profile files that may re-export gateway secrets.
+    // Interactive rc files (bashrc/zshrc) can still re-introduce secrets;
+    // that residual risk is documented rather than disabling the user's shell.
+    const proc = Bun.spawn([shell, "-i"], {
       terminal,
       cwd,
       env: buildSanitizedTerminalEnv(),

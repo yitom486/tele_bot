@@ -16,6 +16,7 @@ import { SessionService } from "../application/session-service";
 import { TerminalService } from "../application/terminal-service";
 import { TurnService } from "../application/turn-service";
 import { WorkspaceService } from "../application/workspace-service";
+import { assertWebhookSecretPolicy } from "../config/loader";
 import type { AppConfig } from "../config/schema";
 import { NotificationBus } from "../notifications/event-bus";
 import type {
@@ -70,6 +71,8 @@ export interface AppContainer {
  * Hexagonal Composition Root wiring Domain/Application core, Driven Adapters, and Driving Adapters.
  */
 export function createAppContainer(options: CreateAppContainerOptions): AppContainer {
+  assertWebhookSecretPolicy(options.config);
+
   const { config } = options;
   const dbPath = options.dbPath ?? join(config.session.dataDir, "tele_bot.sqlite");
   const { db, repo, repository } = createSqliteRepository(dbPath);

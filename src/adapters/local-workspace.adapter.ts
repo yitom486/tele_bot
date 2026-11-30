@@ -1,6 +1,6 @@
 import { validateWorkspacePath } from "../config/loader";
 import type { AppConfig } from "../config/schema";
-import type { WorkspaceValidationResult } from "../domain/models";
+import { InvalidAllowedRootsError, type WorkspaceValidationResult } from "../domain/models";
 import type { WorkspaceFsPort } from "../ports/outbound";
 import {
   browseWorkspaceDirectories,
@@ -28,7 +28,14 @@ export class LocalWorkspaceFsAdapter implements WorkspaceFsPort {
   }
 
   getBrowseRoots() {
-    return resolveBrowseRoots(this.config.workspaces.allowedRoots);
+    try {
+      return resolveBrowseRoots(this.config.workspaces.allowedRoots);
+    } catch (err) {
+      if (err instanceof InvalidAllowedRootsError) {
+        return { homePath: err.homePath, rootPaths: [] };
+      }
+      throw err;
+    }
   }
 
   browseDirectories(targetPath?: string, options?: { showHidden?: boolean }) {

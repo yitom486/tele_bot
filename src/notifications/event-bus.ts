@@ -1,5 +1,6 @@
 import type { Api, RawApi } from "grammy";
 import type { RuntimeCapabilities } from "../acp/compatibility";
+import { timingSafeEqualText } from "../config/secret-compare";
 import type { AppConfig } from "../config/schema";
 import type { BotRepository } from "../storage/repository";
 import { sendRichMessageSafe } from "../telegram/bot-api-10";
@@ -90,11 +91,10 @@ export class NotificationBus {
           return Response.json({ ok: true, service: "tele_bot" });
         }
         if (req.method === "POST" && url.pathname === "/notify") {
-          if (wh.secret) {
-            const provided = req.headers.get("x-webhook-secret") ?? "";
-            if (provided !== wh.secret) {
-              return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-            }
+          const secret = wh.secret?.trim() ?? "";
+          const provided = req.headers.get("x-webhook-secret") ?? "";
+          if (!secret || !timingSafeEqualText(provided, secret)) {
+            return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
           }
           try {
             const body = (await req.json()) as {

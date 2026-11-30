@@ -3,7 +3,11 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { isPathInsideRoot, resolveValidAllowedRoots, safeRealpath } from "../config/fs-paths";
+import { InvalidAllowedRootsError } from "../domain/models";
 import type { WorkspaceBrowseEntryDto, WorkspaceBrowseResponseDto } from "../shared/contracts";
+
+export { directoryExistsSync } from "../config/fs-paths";
 
 const IGNORED_NAMES = new Set([".git", "node_modules", ".tele_bot_uploads", ".DS_Store"]);
 const IGNORED_BROWSE_DIRS = new Set([
@@ -386,42 +390,22 @@ export async function resolveWorkspaceAttachment(
   };
 }
 
-function safeRealpath(p: string): string {
-  try {
-    return realpathSync(resolve(p));
-  } catch {
-    return resolve(p);
-  }
-}
-
-function isPathInsideRoot(target: string, root: string): boolean {
-  const rootWithSep = root.endsWith(sep) ? root : `${root}${sep}`;
-  return target === root || target.startsWith(rootWithSep);
-}
-
-export function directoryExistsSync(absPath: string): boolean {
-  try {
-    return existsSync(absPath) && statSync(absPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 export function resolveBrowseRoots(allowedRoots: string[]): {
   homePath: string;
   rootPaths: string[];
 } {
   const homePath = safeRealpath(homedir());
-  if (allowedRoots.length > 0) {
-    const validRoots = Array.from(
-      new Set(allowedRoots.map((r) => safeRealpath(r)).filter((r) => directoryExistsSync(r))),
-    );
-    return {
-      homePath,
-      rootPaths: validRoots.length > 0 ? validRoots : [homePath],
-    };
+  // Unconfigured allowedRoots: browsing is intentionally limited to $HOME.
+  if (allowedRoots.length === 0) {
+    return { homePath, rootPaths: [homePath] };
   }
-  return { homePath, rootPaths: [homePath] };
+  const validRoots = resolveValidAllowedRoots(allowedRoots);
+  if (validRoots.length === 0) {
+    const err = new InvalidAllowedRootsError(allowedRoots, homePath);
+    console.error("[tele_bot]", err.message);
+    throw err;
+  }
+  return { homePath, rootPaths: validRoots };
 }
 
 export async function browseWorkspaceDirectories(params: {
