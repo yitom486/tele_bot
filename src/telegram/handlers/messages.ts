@@ -5,6 +5,15 @@ import { buildRuntimePickerKeyboard } from "../commands/pickers";
 import { buildStatusRichMessage } from "../rich-renderer";
 import type { TelegramHandlerContext } from "./context";
 
+async function downloadTelegramFileBuffer(botToken: string, filePath: string): Promise<Buffer> {
+  const url = `https://api.telegram.org/file/bot${botToken}/${filePath}`;
+  const resp = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  if (!resp.ok) {
+    throw new Error(`Telegram 文件下载失败 (HTTP ${resp.status})`);
+  }
+  return Buffer.from(await resp.arrayBuffer());
+}
+
 export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
   const {
     deps: { bot, config, sessionManager, sessionService, turnService },
@@ -123,58 +132,78 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
     const view = sessionManager.getRuntimeView(session.id);
 
     if (ctx.message.photo?.length) {
-      const largest = ctx.message.photo[ctx.message.photo.length - 1];
-      const file = await bot.api.getFile(largest.file_id);
-      if (file.file_path) {
-        const url = `https://api.telegram.org/file/bot${config.telegram.botToken}/${file.file_path}`;
-        const resp = await fetch(url);
-        const buf = Buffer.from(await resp.arrayBuffer());
-        const saved = await saveWorkspaceAttachment(session.workspaceRoot, {
-          fileName: `photo-${Date.now()}.jpg`,
-          mimeType: "image/jpeg",
-          data: buf,
-        });
-        attachments.push({
-          id: saved.id,
-          kind: saved.kind,
-          name: saved.name,
-          mimeType: saved.mimeType,
-          size: saved.size,
-          relPath: saved.relPath,
-        });
-        if (view?.capabilities.supportsImages) {
-          images.push({ mimeType: "image/jpeg", data: buf.toString("base64") });
-        } else {
-          appendedRefs.push(`[用户上传图片已保存至: ${saved.absPath}]`);
+      try {
+        const largest = ctx.message.photo[ctx.message.photo.length - 1];
+        const file = await bot.api.getFile(largest.file_id);
+        if (file.file_path) {
+          const buf = await downloadTelegramFileBuffer(config.telegram.botToken, file.file_path);
+          const saved = await saveWorkspaceAttachment(session.workspaceRoot, {
+            fileName: `photo-${Date.now()}.jpg`,
+            mimeType: "image/jpeg",
+            data: buf,
+          });
+          attachments.push({
+            id: saved.id,
+            kind: saved.kind,
+            name: saved.name,
+            mimeType: saved.mimeType,
+            size: saved.size,
+            relPath: saved.relPath,
+          });
+          if (view?.capabilities.supportsImages) {
+            images.push({ mimeType: "image/jpeg", data: buf.toString("base64") });
+          } else {
+            appendedRefs.push(`[用户上传图片已保存至: ${saved.absPath}]`);
+          }
         }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: { markdown: `❌ **图片保存失败**：${msg}` },
+          fallbackPlain: `❌ 图片保存失败：${msg}`,
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
       }
     }
 
     if (ctx.message.document) {
-      const doc = ctx.message.document;
-      const file = await bot.api.getFile(doc.file_id);
-      if (file.file_path) {
-        const url = `https://api.telegram.org/file/bot${config.telegram.botToken}/${file.file_path}`;
-        const resp = await fetch(url);
-        const buf = Buffer.from(await resp.arrayBuffer());
-        const saved = await saveWorkspaceAttachment(session.workspaceRoot, {
-          fileName: doc.file_name ?? `file-${Date.now()}`,
-          mimeType: doc.mime_type ?? "application/octet-stream",
-          data: buf,
-        });
-        attachments.push({
-          id: saved.id,
-          kind: saved.kind,
-          name: saved.name,
-          mimeType: saved.mimeType,
-          size: saved.size,
-          relPath: saved.relPath,
-        });
-        if (saved.kind === "image" && view?.capabilities.supportsImages) {
-          images.push({ mimeType: saved.mimeType, data: buf.toString("base64") });
-        } else {
-          appendedRefs.push(`[用户上传文件已保存至: ${saved.absPath}]`);
+      try {
+        const doc = ctx.message.document;
+        const file = await bot.api.getFile(doc.file_id);
+        if (file.file_path) {
+          const buf = await downloadTelegramFileBuffer(config.telegram.botToken, file.file_path);
+          const saved = await saveWorkspaceAttachment(session.workspaceRoot, {
+            fileName: doc.file_name ?? `file-${Date.now()}`,
+            mimeType: doc.mime_type ?? "application/octet-stream",
+            data: buf,
+          });
+          attachments.push({
+            id: saved.id,
+            kind: saved.kind,
+            name: saved.name,
+            mimeType: saved.mimeType,
+            size: saved.size,
+            relPath: saved.relPath,
+          });
+          if (saved.kind === "image" && view?.capabilities.supportsImages) {
+            images.push({ mimeType: saved.mimeType, data: buf.toString("base64") });
+          } else {
+            appendedRefs.push(`[用户上传文件已保存至: ${saved.absPath}]`);
+          }
         }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: { markdown: `❌ **文件保存失败**：${msg}` },
+          fallbackPlain: `❌ 文件保存失败：${msg}`,
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
       }
     }
 

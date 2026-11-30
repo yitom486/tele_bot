@@ -41,38 +41,13 @@ import {
   useTogglePinnedWorkspace,
 } from "@/hooks/use-queries";
 import { haptic } from "@/lib/telegram";
+import { buildWorkspaceBreadcrumbs, isInsideAnyRoot } from "@/lib/workspace-browser";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
 interface QuickWorkspaceChip {
   path: string;
   label: string;
   kind: "pinned" | "recent" | "preset";
-}
-
-function buildBreadcrumbs(currentPath: string, homePath: string): Array<{ label: string; path: string }> {
-  const normCurrent = currentPath.replace(/\/+$/, "") || "/";
-  const normHome = homePath.replace(/\/+$/, "");
-
-  if (normHome && (normCurrent === normHome || normCurrent.startsWith(`${normHome}/`))) {
-    const rel = normCurrent.slice(normHome.length).replace(/^\/+/, "");
-    const parts = rel ? rel.split("/") : [];
-    const crumbs: Array<{ label: string; path: string }> = [{ label: "~", path: normHome }];
-    let acc = normHome;
-    for (const part of parts) {
-      acc = `${acc}/${part}`;
-      crumbs.push({ label: part, path: acc });
-    }
-    return crumbs;
-  }
-
-  const parts = normCurrent.split("/").filter(Boolean);
-  const crumbs: Array<{ label: string; path: string }> = [{ label: "/", path: "/" }];
-  let acc = "";
-  for (const part of parts) {
-    acc = `${acc}/${part}`;
-    crumbs.push({ label: part, path: acc });
-  }
-  return crumbs;
 }
 
 export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => void }) {
@@ -159,7 +134,11 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
 
   const breadcrumbs = useMemo(() => {
     if (!browseQuery.data) return [];
-    return buildBreadcrumbs(browseQuery.data.currentPath, browseQuery.data.homePath);
+    return buildWorkspaceBreadcrumbs(
+      browseQuery.data.currentPath,
+      browseQuery.data.homePath,
+      browseQuery.data.rootPaths,
+    );
   }, [browseQuery.data]);
 
   const openNewDialog = () => {
@@ -167,7 +146,7 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
       workspaces?.recentWorkspaces?.[0]?.path ?? workspaces?.defaultWorkspace ?? "";
     setNewRuntime(runtimes.find((r) => r.isDefault)?.id ?? runtimes[0]?.id ?? "antigravity-cli");
     setNewWorkspace(initialWs);
-    setBrowsePath(workspaces?.homePath || undefined);
+    setBrowsePath(workspaces?.defaultBrowsePath || undefined);
     setDirFilter("");
     setNewOpen(true);
   };
@@ -176,8 +155,11 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
     haptic("light");
     setNewWorkspace(dirPath);
     if (alsoBrowse) {
-      setBrowsePath(dirPath);
-      setDirFilter("");
+      const roots = browseQuery.data?.rootPaths;
+      if (!roots?.length || isInsideAnyRoot(dirPath, roots)) {
+        setBrowsePath(dirPath);
+        setDirFilter("");
+      }
     }
   };
 
@@ -388,14 +370,21 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
                       size="sm"
                       variant="ghost"
                       className="h-6 px-1.5 text-[11px] text-muted-foreground"
-                      title="回到用户根目录 (~)"
+                      title="回到允许根目录"
                       onClick={() => {
-                        const home = browseQuery.data?.homePath ?? workspaces?.homePath;
-                        if (home) selectDirectory(home, true);
-                        else setBrowsePath(undefined);
+                        const firstRoot = browseQuery.data?.rootPaths?.[0];
+                        if (firstRoot) {
+                          selectDirectory(firstRoot, true);
+                        } else {
+                          setBrowsePath(undefined);
+                          setDirFilter("");
+                        }
                       }}
                     >
-                      <Home className="size-3" /> ~
+                      <Home className="size-3" />{" "}
+                      {browseQuery.data?.rootPaths?.[0] === browseQuery.data?.homePath
+                        ? "~"
+                        : "根目录"}
                     </Button>
                     <Button
                       type="button"
@@ -470,8 +459,24 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
                       </div>
                     )}
                     {browseQuery.isError && (
-                      <div className="px-3 py-4 text-xs text-muted-foreground">
-                        目录浏览暂不可用（{browseQuery.error.message}），可直接点击上方常用目录或在下方输入路径。
+                      <div className="space-y-2 px-3 py-4 text-xs text-muted-foreground">
+                        <div>
+                          目录浏览暂不可用（{browseQuery.error.message}），可直接点击上方常用目录或在下方输入路径。
+                        </div>
+                        {browsePath !== undefined && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            onClick={() => {
+                              setBrowsePath(undefined);
+                              setDirFilter("");
+                            }}
+                          >
+                            回到允许根目录
+                          </Button>
+                        )}
                       </div>
                     )}
                     {browseQuery.data && filteredBrowseEntries.length === 0 && (

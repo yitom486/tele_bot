@@ -33,6 +33,8 @@ export interface TurnServiceDeps {
  */
 export class TurnService implements TurnUseCases {
   private readonly runningSessions = new Set<string>();
+  private draining = false;
+  private readonly drainWaiters = new Set<() => void>();
 
   constructor(private readonly deps: TurnServiceDeps) {}
 
@@ -40,8 +42,59 @@ export class TurnService implements TurnUseCases {
     return this.runningSessions.has(sessionId);
   }
 
+  getActiveTurnCount(): number {
+    return this.runningSessions.size;
+  }
+
+  isDraining(): boolean {
+    return this.draining;
+  }
+
+  beginDrain(): void {
+    this.draining = true;
+    if (this.runningSessions.size === 0) {
+      for (const resolve of this.drainWaiters) resolve();
+      this.drainWaiters.clear();
+    }
+  }
+
+  waitForDrain(timeoutMs = 120_000): Promise<boolean> {
+    if (this.runningSessions.size === 0) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (drained: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.drainWaiters.delete(onEmpty);
+        resolve(drained);
+      };
+      const onEmpty = () => done(true);
+      this.drainWaiters.add(onEmpty);
+      const timer = setTimeout(() => done(false), Math.max(10, timeoutMs));
+      timer.unref?.();
+    });
+  }
+
   async executeTurn(params: ExecuteTurnParams): Promise<void> {
     const { repo, runtime, channel, eventBus } = this.deps;
+
+    if (this.draining) {
+      const existing = repo.getSessionById(params.sessionId);
+      const targetThreadId =
+        params.inboundThreadId > 0 ? params.inboundThreadId : (existing?.threadId ?? 0);
+      await channel
+        .sendNotice({
+          chatId: params.chatId,
+          threadId: targetThreadId,
+          markdown: "🔄 服务正在平滑升级重启，待当前任务回复完成后立即切换（约 1~3 秒），请稍候重发。",
+          fallbackPlain: "🔄 服务正在平滑升级重启，待当前任务完成后立即切换，请稍候重发。",
+        })
+        .catch(() => undefined);
+      return;
+    }
 
     if (this.runningSessions.has(params.sessionId)) {
       const existing = repo.getSessionById(params.sessionId);
@@ -57,15 +110,20 @@ export class TurnService implements TurnUseCases {
     }
 
     this.runningSessions.add(params.sessionId);
+    let emittedFinished = false;
     try {
       const openRes = await runtime.openOrRestoreSession(params.sessionId);
       if (!openRes.ok) {
-        await channel.sendNotice({
-          chatId: params.chatId,
-          threadId: params.inboundThreadId,
-          markdown: `❌ **无法连接会话**：\`${openRes.error.code}\` ${openRes.error.message}`,
-          fallbackPlain: `❌ 无法连接会话 (${openRes.error.code}): ${openRes.error.message}`,
-        });
+        await channel
+          .sendNotice({
+            chatId: params.chatId,
+            threadId: params.inboundThreadId,
+            markdown: `❌ **无法连接会话**：\`${openRes.error.code}\` ${openRes.error.message}`,
+            fallbackPlain: `❌ 无法连接会话 (${openRes.error.code}): ${openRes.error.message}`,
+          })
+          .catch((err) => {
+            console.error("[tele_bot] Failed to send connection error notice:", err);
+          });
         return;
       }
 
@@ -157,7 +215,6 @@ export class TurnService implements TurnUseCases {
           }
         : undefined;
 
-      let emittedFinished = false;
       const streamer = channel.createTurnStream({
         view,
         chatId: params.chatId,
@@ -207,14 +264,20 @@ export class TurnService implements TurnUseCases {
           });
         }
       } finally {
-        if (!emittedFinished) {
-          eventBus.emit({ type: "turn.finished", turnId: "", sessionId: params.sessionId });
-        }
         await channel.refreshControlPanel(params.sessionId).catch(() => undefined);
         eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
       }
     } finally {
+      if (!emittedFinished) {
+        emittedFinished = true;
+        eventBus.emit({ type: "turn.finished", turnId: "", sessionId: params.sessionId });
+        eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
+      }
       this.runningSessions.delete(params.sessionId);
+      if (this.runningSessions.size === 0 && this.drainWaiters.size > 0) {
+        for (const resolve of this.drainWaiters) resolve();
+        this.drainWaiters.clear();
+      }
     }
   }
 

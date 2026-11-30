@@ -8,6 +8,12 @@ const DEFAULT_CHROME_PATHS = [
   "/usr/bin/google-chrome-stable",
   "/usr/bin/chromium",
   "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
 ];
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
@@ -314,6 +320,16 @@ export class MermaidRenderer {
     const browser = await this.getBrowser(executablePath);
     const page = await browser.newPage();
     try {
+      await page.setRequestInterception(true);
+      page.on("request", (req) => {
+        const u = req.url();
+        if (u.startsWith("about:") || u.startsWith("data:")) {
+          void req.continue();
+        } else {
+          void req.abort();
+        }
+      });
+
       await page.setViewport({ width: 1400, height: 900, deviceScaleFactor: 2 });
       const bg = this.theme === "dark" ? "#17212b" : "#ffffff";
       const html = `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -336,7 +352,7 @@ html,body{margin:0;padding:0;background:${bg};font-family:"Noto Sans CJK SC","No
           w.mermaid.initialize({
             startOnLoad: false,
             theme: themeName,
-            securityLevel: "loose",
+            securityLevel: "strict",
             flowchart: { htmlLabels: true, useMaxWidth: false },
             sequence: { useMaxWidth: false },
           });

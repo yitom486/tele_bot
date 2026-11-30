@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import { timingSafeEqualText } from "../../config/secret-compare";
 import type { AppConfig } from "../../config/schema";
 import type { NotificationUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
@@ -26,12 +27,10 @@ export function createWebhookRoutes(deps: WebhookRoutesDeps): Hono<AppHonoEnv> {
   const route = new Hono<AppHonoEnv>();
 
   route.post("/notify", async (c) => {
-    const secret = deps.config.notifications.webhook.secret;
-    if (secret) {
-      const provided = c.req.header("x-webhook-secret") ?? "";
-      if (provided !== secret) {
-        return c.json({ ok: false, error: "unauthorized" }, 401);
-      }
+    const secret = deps.config.notifications.webhook.secret?.trim() ?? "";
+    const provided = c.req.header("x-webhook-secret") ?? "";
+    if (!secret || !timingSafeEqualText(provided, secret)) {
+      return c.json({ ok: false, error: "unauthorized" }, 401);
     }
 
     const body = await parseJsonBody(c, NotifyBodySchema);

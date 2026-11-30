@@ -8,4 +8,6 @@ config.yaml
 .tele_bot_uploads/
 dist/
 webapp/node_modules/
-webapp/dist/
+webapp/dist
+webapp/.releases/
+webapp/.dist-*

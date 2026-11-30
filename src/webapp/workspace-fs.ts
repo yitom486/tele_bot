@@ -1,9 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { isPathInsideRoot, resolveValidAllowedRoots, safeRealpath } from "../config/fs-paths";
+import { InvalidAllowedRootsError } from "../domain/models";
 import type { WorkspaceBrowseEntryDto, WorkspaceBrowseResponseDto } from "../shared/contracts";
+
+export { directoryExistsSync } from "../config/fs-paths";
 
 const IGNORED_NAMES = new Set([".git", "node_modules", ".tele_bot_uploads", ".DS_Store"]);
 const IGNORED_BROWSE_DIRS = new Set([
@@ -151,7 +155,26 @@ export async function readWorkspaceFile(
     throw new Error("Target path is a directory");
   }
 
-  const rawBuf = await readFile(abs);
+  const readLen = Math.max(0, Math.min(st.size, maxBytes + 1));
+  let rawBuf: Buffer;
+  if (readLen === 0) {
+    rawBuf = Buffer.alloc(0);
+  } else {
+    const fh = await open(abs, "r");
+    try {
+      const buf = Buffer.alloc(readLen);
+      let totalRead = 0;
+      while (totalRead < readLen) {
+        const { bytesRead } = await fh.read(buf, totalRead, readLen - totalRead, totalRead);
+        if (bytesRead === 0) break;
+        totalRead += bytesRead;
+      }
+      rawBuf = totalRead === readLen ? buf : buf.subarray(0, totalRead);
+    } finally {
+      await fh.close();
+    }
+  }
+
   const head = rawBuf.subarray(0, Math.min(8192, rawBuf.length));
   const isBinary = head.includes(0);
   const normRel = relative(realpathSync(resolve(workspaceRoot)), abs).replace(/\\/g, "/");
@@ -167,8 +190,8 @@ export async function readWorkspaceFile(
     };
   }
 
-  const truncated = rawBuf.byteLength > maxBytes;
-  const slice = truncated ? rawBuf.subarray(0, maxBytes) : rawBuf;
+  const truncated = st.size > maxBytes || rawBuf.byteLength > maxBytes;
+  const slice = rawBuf.byteLength > maxBytes ? rawBuf.subarray(0, maxBytes) : rawBuf;
   return {
     relPath: normRel,
     content: slice.toString("utf8"),
@@ -386,42 +409,22 @@ export async function resolveWorkspaceAttachment(
   };
 }
 
-function safeRealpath(p: string): string {
-  try {
-    return realpathSync(resolve(p));
-  } catch {
-    return resolve(p);
-  }
-}
-
-function isPathInsideRoot(target: string, root: string): boolean {
-  const rootWithSep = root.endsWith(sep) ? root : `${root}${sep}`;
-  return target === root || target.startsWith(rootWithSep);
-}
-
-export function directoryExistsSync(absPath: string): boolean {
-  try {
-    return existsSync(absPath) && statSync(absPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 export function resolveBrowseRoots(allowedRoots: string[]): {
   homePath: string;
   rootPaths: string[];
 } {
   const homePath = safeRealpath(homedir());
-  if (allowedRoots.length > 0) {
-    const validRoots = Array.from(
-      new Set(allowedRoots.map((r) => safeRealpath(r)).filter((r) => directoryExistsSync(r))),
-    );
-    return {
-      homePath,
-      rootPaths: validRoots.length > 0 ? validRoots : [homePath],
-    };
+  // Unconfigured allowedRoots: browsing is intentionally limited to $HOME.
+  if (allowedRoots.length === 0) {
+    return { homePath, rootPaths: [homePath] };
   }
-  return { homePath, rootPaths: [homePath] };
+  const validRoots = resolveValidAllowedRoots(allowedRoots);
+  if (validRoots.length === 0) {
+    const err = new InvalidAllowedRootsError(allowedRoots, homePath);
+    console.error("[tele_bot]", err.message);
+    throw err;
+  }
+  return { homePath, rootPaths: validRoots };
 }
 
 export async function browseWorkspaceDirectories(params: {

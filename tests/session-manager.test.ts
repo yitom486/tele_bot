@@ -362,4 +362,92 @@ describe("SessionManager isolation & approval routing", () => {
     await manager.disposeAll();
     db.close();
   });
+
+  test("strips gateway secrets from AcpClient env while keeping runtime API keys", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+      runtimes: {
+        defaultRuntime: "antigravity-cli",
+        enabled: ["antigravity-cli"],
+        overrides: {
+          "antigravity-cli": {
+            env: {
+              OPENAI_API_KEY: "runtime-openai",
+              CURSOR_API_KEY: "runtime-cursor",
+              TELEGRAM_BOT_TOKEN: "must-not-pass",
+            },
+          },
+        },
+      },
+    });
+
+    const previous = {
+      TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
+      TELE_BOT_WEBHOOK_SECRET: process.env.TELE_BOT_WEBHOOK_SECRET,
+      TUNNEL_TOKEN: process.env.TUNNEL_TOKEN,
+    };
+    process.env.TELEGRAM_BOT_TOKEN = "inherited-bot-token";
+    process.env.TELE_BOT_WEBHOOK_SECRET = "inherited-webhook";
+    process.env.TUNNEL_TOKEN = "inherited-tunnel";
+
+    const spawnedOptions: AcpClientOptions[] = [];
+    const manager = new SessionManager(config, repo, {}, (opts) => {
+      spawnedOptions.push(opts);
+      return {
+        isConnected: true,
+        currentStatus: "connected",
+        initializeResponse: { protocolVersion: 1, agentCapabilities: {} },
+        resourceReport: null,
+        connect: async () => ({
+          ok: true,
+          value: { status: "connected", init: { protocolVersion: 1, agentCapabilities: {} } },
+        }),
+        createSession: async () => ({
+          ok: true,
+          value: {
+            sessionId: "acp-env",
+            restoreMethod: "new",
+            configOptions: [],
+            prompt: async () => ({ ok: true, value: {} }),
+            cancel: async () => ({ ok: true, value: undefined }),
+            setConfigOption: async () => ({ ok: true, value: {} }),
+            getQuota: async () => null,
+            availableCommands: [],
+          },
+        }),
+        getQuota: async () => null,
+        getAvailableCommands: () => [],
+        disconnect: async () => undefined,
+      } as unknown as AcpClientLike;
+    });
+
+    try {
+      const session = repo.createSessionRecord({
+        chatId: 1,
+        ownerUserId: 1,
+        threadId: 1,
+        runtimeId: "antigravity-cli",
+        workspaceRoot: process.cwd(),
+        title: "env",
+      });
+      const res = await manager.openOrRestoreSession(session.id);
+      expect(res.ok).toBe(true);
+      expect(spawnedOptions).toHaveLength(1);
+      const env = spawnedOptions[0]?.env ?? {};
+      expect(env.OPENAI_API_KEY).toBe("runtime-openai");
+      expect(env.CURSOR_API_KEY).toBe("runtime-cursor");
+      expect(env.TELEGRAM_BOT_TOKEN).toBeUndefined();
+      expect(env.TELE_BOT_WEBHOOK_SECRET).toBeUndefined();
+      expect(env.TUNNEL_TOKEN).toBeUndefined();
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await manager.disposeAll();
+      db.close();
+    }
+  });
 });

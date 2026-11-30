@@ -47,6 +47,7 @@ export interface SpawnedFakeClientRecord {
 export class FakeAcpController {
   readonly spawned: SpawnedFakeClientRecord[] = [];
   supportsImages = true;
+  failNextConnect: string | null = null;
   nextScript: FakeAcpPromptScript = { answerChunks: ["Default mock answer."] };
   quotaValue: AcpAgentQuota = {
     runtimeId: "antigravity-cli",
@@ -269,6 +270,14 @@ export class FakeAcpController {
         } as any,
         resourceReport: null,
         async connect() {
+          if (controller.failNextConnect) {
+            const msg = controller.failNextConnect;
+            controller.failNextConnect = null;
+            return {
+              ok: false,
+              error: { code: "ACP_NOT_CONNECTED", message: msg },
+            };
+          }
           connected = true;
           return {
             ok: true,

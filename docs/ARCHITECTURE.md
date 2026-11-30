@@ -6,7 +6,7 @@
 
 ## 1. 系统定位：将 Telegram 打造为多层 AI Agent 交互平台
 
-`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.1.16` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
+`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.2.1` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
 
 | 优先级 | Telegram / Web 能力 | 典型应用场景 | 对应模块 |
 | :---: | :--- | :--- | :--- |
@@ -184,7 +184,7 @@ sequenceDiagram
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
-5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@0.1.16` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时。
+5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.2.1` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时。
 6. **重连状态恢复与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端断线重连后在 WebSocket `hello` 帧中立即收到属于自己的进行中流状态；无论回合成功、被 `/stop` 中断或异常失败，`finally` 路径必然触发 `turn.finished`。
 
 ---
@@ -203,7 +203,7 @@ flowchart TD
 
     CAPS --> TOOL["Agent 发起工具调用"]
     TOOL --> MODE{"会话审批策略 · approval_mode"}
-    MODE -->|"auto_all 默认"| AUTO["pickAutoApproveOptionId 自动放行并写入工具轨迹"]
+    MODE -->|"auto_all 有意默认"| AUTO["pickAutoApproveOptionId 自动放行写文件与执行命令并写入工具轨迹"]
     MODE -->|"auto_readonly"| RO{"isReadOnlyToolCall?"}
     RO -->|"只读工具"| AUTO
     RO -->|"写入 / 执行命令"| ASK["PermissionUiManager 发送 Inline Keyboard 弹窗 (绑定 AbortSignal)"]
@@ -212,6 +212,8 @@ flowchart TD
 ```
 
 - **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
+- **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话仍可通过 `/approval`、Widget 或 Mini App 改为 `auto_readonly` / `ask`。
+- **入站适配器的务实折中**：Telegram handlers / `PanelManager` 会直接调用 `SessionManager`（打开会话、改配置、鉴权、取运行时视图），而不全部经由入站端口；HTTP 路径则走用例端口。`AcpRuntimeAdapter` 本身仍将 `SessionManager` 适配为 `AgentRuntimePort`。
 - **优雅关闭保障**：进程收到 `SIGINT` / `SIGTERM` 时，`container.dispose()` 会依次停止 HTTP/WS 服务、释放无头 Chrome 渲染池、调用 `sessionManager.disposeAll()` 终止所有子进程并关闭 SQLite 连接。
 
 ---
@@ -256,10 +258,13 @@ erDiagram
         TEXT runtime_id "ACP 运行时标识"
         TEXT workspace_root "绑定工作区绝对路径"
         TEXT acp_session_id "底层 ACP 会话 ID"
+        TEXT title "合成展示标题"
         TEXT approval_mode "auto_all | auto_readonly | ask"
         TEXT code_mode "on | off"
         INTEGER show_thinking "流式与终稿是否展示思考"
         INTEGER show_tools "流式与终稿是否展示工具轨迹"
+        TEXT config_snapshot_json "最近一次配置项快照 JSON"
+        TEXT capabilities_json "运行时能力探测结果 JSON"
         INTEGER status_message_id "降级状态卡消息 ID"
         INTEGER widget_message_id "Bot API 10.4 Widget 消息 ID"
         TEXT custom_title "用户 /rename 手动标题"
@@ -278,6 +283,9 @@ erDiagram
         TEXT thought_text "思考过程全量文本"
         TEXT tools_json "ToolTraceItemDto[] JSON"
         TEXT plan_json "Plan 条目 JSON"
+        TEXT attachments_json "用户上传附件元数据 JSON"
+        TEXT output_images_json "Agent 产出图片元数据 JSON"
+        TEXT segments_json "回合分段（思考/正文/工具）JSON"
         TEXT model_label "当时模型显示名"
         TEXT thinking_label "当时思考等级显示名"
         TEXT mode_label "当时运行模式显示名"
@@ -292,6 +300,7 @@ erDiagram
         TEXT default_runtime_id "默认运行时"
         TEXT default_workspace "默认工作区"
         TEXT active_session_id FK "Mini App / 快捷上下文默认会话"
+        TEXT pinned_workspaces_json "收藏工作区路径 JSON 数组"
         INTEGER show_thinking "全局默认思考开关"
         INTEGER show_tools "全局默认工具开关"
         INTEGER updated_at "更新时间"
@@ -311,6 +320,8 @@ erDiagram
     user_prefs }o--o| sessions : "指向用户当前活跃会话"
 ```
 
+最近常用工作区（Mini App bootstrap 中的 `recentWorkspaces`）不单独建表，而是按 `sessions.workspace_root` 与 `owner_user_id` 聚合得出，再与 `user_prefs.pinned_workspaces_json` 合并展示。
+
 ---
 
 ## 8. 零 VPS 部署拓扑与纵深安全边界
@@ -327,7 +338,7 @@ flowchart LR
         G1["Telegram 守卫 · allowedUserIds 拦截全部 4 类 update"]
         G2["多用户归属隔离 · HTTP REST 与 WS 按 ownerUserId 强校验与广播过滤"]
         G3["代理降级封堵 · 存在 cf-ray / cf-connecting-ip / x-forwarded-for 时强禁 devBypass"]
-        G4["沙箱与子进程隔离 · validateWorkspacePath + symlink 逃逸拦截 + 终端环境变量脱敏"]
+        G4["沙箱与子进程隔离 · realpath 白名单 + 无效 allowedRoots 报错 + 网关密钥从 PTY/ACP 环境剥离"]
     end
 
     HONO --> Security

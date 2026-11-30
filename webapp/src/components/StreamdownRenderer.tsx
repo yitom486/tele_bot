@@ -6,6 +6,7 @@ import { Streamdown, type MermaidErrorComponentProps, type PluginConfig } from "
 import type { MermaidExportFormat } from "@shared/contracts";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
+import { createStreamdownMermaidConfig } from "@/lib/mermaid-config";
 import { haptic, triggerPlatformDownload } from "@/lib/telegram";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
@@ -34,11 +35,7 @@ async function loadStreamdownPlugin(key: PluginKey): Promise<void> {
       } else if (key === "mermaid") {
         const mod = await import("@streamdown/mermaid");
         cachedPlugins.mermaid = mod.createMermaidPlugin({
-          config: {
-            securityLevel: "loose",
-            suppressErrorRendering: true,
-            flowchart: { htmlLabels: true, useMaxWidth: true },
-          },
+          config: createStreamdownMermaidConfig(),
         });
       }
     })();
@@ -445,12 +442,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
 
   const mermaidOptions = useMemo(
     () => ({
-      config: {
-        theme: isDark ? "dark" : "default",
-        securityLevel: "loose",
-        suppressErrorRendering: true,
-        flowchart: { htmlLabels: true, useMaxWidth: true },
-      },
+      config: createStreamdownMermaidConfig(isDark ? "dark" : "default"),
       errorComponent: ErrorFallback,
     }),
     [isDark, ErrorFallback],

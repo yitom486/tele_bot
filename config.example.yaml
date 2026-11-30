@@ -33,8 +33,13 @@ workspaces:
     tele_bot: "/path/to/projects/tele_bot"
     my_app: "/path/to/projects/my_app"
   allowCustomPaths: true
-  allowedRoots:
-    - "/path/to/projects"
+  # Empty list permits browsing the user's $HOME (~) while the Mini App opens
+  # at the detected projects directory (e.g. ~/projects) by default.
+  # Uncomment below to restrict browsing and custom paths to specific roots (realpath-checked;
+  # if every configured root is missing, browse/bind fail instead of falling back to $HOME).
+  allowedRoots: []
+  # allowedRoots:
+  #   - "/path/to/projects"
 
 runtimes:
   # Primary default runtime
@@ -67,7 +72,9 @@ runtimes:
       defaultConfigOptions: {}
 
 session:
-  # Default per-session tool approval mode: auto_all | auto_readonly | ask
+  # Intentional default: auto-approve all tool calls, including writes and command execution.
+  # Designed for a personal local gateway behind telegram.allowedUserIds.
+  # Override per session via /approval or the Mini App: auto_all | auto_readonly | ask
   defaultApprovalMode: "auto_all"
   # Disconnect idle ACP child processes after 30 minutes (session ID stays saved for resume)
   idleTimeoutMs: 1800000
@@ -95,6 +102,8 @@ notifications:
     enabled: false
     host: "127.0.0.1"
     port: 8787
+    # Also used by POST /webhook/notify on the Mini App port (8788).
+    # Unconfigured secrets are rejected (401); required at startup when webhook.enabled is true.
     secret: "${TELE_BOT_WEBHOOK_SECRET}"
 
 webapp:
@@ -106,5 +115,7 @@ webapp:
   publicUrl: "${TELE_BOT_WEBAPP_URL}"
   # Automatically set chat menu button to launch the Mini App when publicUrl starts with https://
   setMenuButton: true
-  # Enable session-scoped interactive PTY terminal inside Workspace tab
+  # Enable session-scoped interactive PTY terminal inside Workspace tab (passwordless via Telegram initData).
+  # Gateway secrets (TELEGRAM_BOT_TOKEN, TELE_BOT_*, TUNNEL_TOKEN, ...) are stripped;
+  # runtime keys such as OPENAI_API_KEY are kept, and SHELL -il preserves user login PATH.
   enableTerminal: true

@@ -1,6 +1,8 @@
+import { realpathExistingDirectory } from "../config/fs-paths";
 import { validateWorkspacePath } from "../config/loader";
 import type { AppConfig } from "../config/schema";
-import type { WorkspaceValidationResult } from "../domain/models";
+import { InvalidAllowedRootsError, type WorkspaceValidationResult } from "../domain/models";
+import { resolveDefaultBrowsePath } from "../domain/rules";
 import type { WorkspaceFsPort } from "../ports/outbound";
 import {
   browseWorkspaceDirectories,
@@ -28,7 +30,25 @@ export class LocalWorkspaceFsAdapter implements WorkspaceFsPort {
   }
 
   getBrowseRoots() {
-    return resolveBrowseRoots(this.config.workspaces.allowedRoots);
+    try {
+      const roots = resolveBrowseRoots(this.config.workspaces.allowedRoots);
+      const defaultBrowsePath = resolveDefaultBrowsePath({
+        homePath: roots.homePath,
+        rootPaths: roots.rootPaths,
+        defaultWorkspace: this.config.workspaces.defaultWorkspace,
+        presets: this.config.workspaces.presets,
+        resolveRealDirectory: realpathExistingDirectory,
+      });
+      return {
+        ...roots,
+        ...(defaultBrowsePath ? { defaultBrowsePath } : {}),
+      };
+    } catch (err) {
+      if (err instanceof InvalidAllowedRootsError) {
+        return { homePath: err.homePath, rootPaths: [] };
+      }
+      throw err;
+    }
   }
 
   browseDirectories(targetPath?: string, options?: { showHidden?: boolean }) {

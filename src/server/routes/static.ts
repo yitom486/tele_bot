@@ -1,7 +1,15 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { Hono } from "hono";
 import type { AppHonoEnv } from "../middleware/auth";
+
+function isExistingFile(filePath: string): boolean {
+  try {
+    return existsSync(filePath) && statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
 
 const MIME_BY_EXT: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -39,7 +47,7 @@ export function createStaticRoutes(distDir: string): Hono<AppHonoEnv> {
     const candidate = resolve(resolvedDist, cleanRel);
     const isInside = candidate === resolvedDist || candidate.startsWith(rootWithSep);
 
-    if (isInside && existsSync(candidate)) {
+    if (isInside && isExistingFile(candidate)) {
       const ext = extname(candidate).toLowerCase();
       if (ext) {
         return new Response(Bun.file(candidate), {
@@ -51,6 +59,18 @@ export function createStaticRoutes(distDir: string): Hono<AppHonoEnv> {
           },
         });
       }
+    }
+
+    // Never fall back to index.html for missing hashed assets or explicit file extensions
+    const hasFileExt = Boolean(extname(cleanRel)) && cleanRel !== "index.html";
+    if (cleanRel.startsWith("assets/") || hasFileExt) {
+      return new Response("Not Found", {
+        status: 404,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      });
     }
 
     return new Response(Bun.file(indexHtml), {

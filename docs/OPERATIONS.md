@@ -16,16 +16,16 @@
   - WebSocket 连接通过查询参数 `/ws?initData=...` 鉴权；
   - 服务端使用 `telegram.botToken` 校验 HMAC-SHA256 签名及 `auth_date` 有效期（默认 24 小时），并校验解析出的 `user.id` 必须在 `telegram.allowedUserIds` 白名单内。
   - **代理防降级规则**：一旦请求存在 `cf-connecting-ip`、`cf-ray` 或 `x-forwarded-for` 代理请求头，`devBypass` 会被无条件拒绝（返回 `401`），仅纯本地直连 `127.0.0.1` 且显式配置 `webapp.devBypassUserId` 时才允许本地调试旁路。
-- **`/webhook/notify` 鉴权**：若配置了 `notifications.webhook.secret`（或 `TELE_BOT_WEBHOOK_SECRET`），请求头必须携带一致的 `X-Webhook-Secret`，否则返回 `401`。
+- **`/webhook/notify` 鉴权**：该端点与 Mini App 共用 `127.0.0.1:8788`。必须配置非空的 `notifications.webhook.secret`（或 `TELE_BOT_WEBHOOK_SECRET`），请求头 `X-Webhook-Secret` 使用 SHA-256 恒定时间比对校验；未配置或密钥错误一律返回 `401`（不再跳过鉴权）。当开启独立 Webhook 服务（`notifications.webhook.enabled: true`）且未配置密钥时，会在启动阶段直接拒绝启动；仅启用 Mini App（包括 HTTPS Tunnel）时不会阻断启动，`/webhook/notify` 保持 `401` 关闭状态。
 
 ### 1.2 REST API 端点速查
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | :--- | :--- | :---: | :--- |
-| `GET` | `/health` | 公开 | 健康检查，返回 `{ ok: true, service: "tele_bot_webapp", hasDist: boolean }` |
+| `GET` | `/health` | 公开 | 健康检查，返回 `{ ok: true, service: "tele_bot_webapp", hasDist: boolean, draining: boolean, activeTurns: number }` |
 | `POST` | `/webhook/notify` | `X-Webhook-Secret` | 外部主动通知推送（校验 `sessionId` 或 `chatId` + 可选 `threadId`/`title` + `message`） |
-| `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表、运行时列表及会话摘要 |
-| `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览 `$HOME`（或 `allowedRoots` 白名单）下的子目录（`?path=&hidden=0\|1`，防逃逸校验 + Git 仓库识别） |
+| `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表（含 `homePath` 与智能默认浏览目录 `defaultBrowsePath`）、运行时列表及会话摘要 |
+| `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览工作区根下的子目录（`?path=&hidden=0\|1`，`realpath` 防逃逸 + Git 仓库识别）。`allowedRoots` 非空且至少有一个有效根时只允许浏览这些根；未配置或为空数组时允许浏览 `$HOME`（Mini App 新建会话默认通过 `defaultBrowsePath` 自动定位到 `~/projects` 等项目根目录）；已配置但全部无效时返回 `503`，不会静默回退到家目录 |
 | `POST` | `/api/workspaces/pins` | Telegram `initData` | 收藏/取消收藏常用工作区目录（`{ path, pinned }`，持久化于 SQLite `user_prefs.pinned_workspaces_json`） |
 | `GET` | `/api/sessions` | Telegram `initData` | 列出当前活跃会话列表 |
 | `POST` | `/api/sessions` | Telegram `initData` | 新建隔离会话（可选 `{ runtimeId, workspacePath, chatId }`） |
@@ -64,7 +64,7 @@
    - `{"type":"session_updated","sessionId":"..."}`
    - `{"type":"quota_updated","sessionId":"..."}`
 2. **会话工作区交互式终端（`/ws/terminal?sessionId=...&initData=...&cols=80&rows=24`）**：
-   - 基于 `Bun.Terminal` 原生 POSIX PTY 在绑定会话 `workspaceRoot` 下启动登录 Shell（可通过 `webapp.enableTerminal: false` 关闭），自动剥离敏感环境密钥；切换页签保留 64 KB 回放缓冲、15 分钟无连接自动清理、归档会话立即回收。
+   - 基于 `Bun.Terminal` 原生 POSIX PTY 在绑定会话 `workspaceRoot` 下启动交互式登录 Shell（`SHELL -il`，可通过 `webapp.enableTerminal: false` 关闭；通过 Telegram `initData` 自动鉴权，打开终端**无需再输入密码**）。启动子进程前会剥离网关/部署密钥（`TELEGRAM_BOT_TOKEN`、`TUNNEL_TOKEN`、全部 `TELE_BOT_*` 等），同时保留 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`CURSOR_API_KEY` 等运行时密钥。切换页签保留 64 KB 回放缓冲、15 分钟无连接自动清理、归档会话立即回收。
    - 客户端消息：`input` / `resize` / `restart`；服务端消息：`ready` / `output` / `exit` / `error`。
 
 ---
@@ -80,7 +80,10 @@
    - `ALLOWED_USER_IDS`（逗号分隔数字）-> `telegram.allowedUserIds`
    - `TELE_BOT_DEFAULT_WORKSPACE` -> `workspaces.defaultWorkspace`
    - `TELE_BOT_WEBAPP_URL` -> `webapp.publicUrl`
+   - `TELE_BOT_WEBHOOK_SECRET` -> `notifications.webhook.secret`
 4. **路径归一化**：`workspaces.defaultWorkspace`、`workspaces.presets.*`、`workspaces.allowedRoots`、`session.dataDir` 与 `runtimes.overrides.*.resources.directory` 会自动展开 `~` 并解析为绝对路径。
+5. **`allowedRoots` 与自定义路径**：`allowCustomPaths: false` 时只能使用预设工作区。`allowedRoots` 非空时，自定义路径必须落在至少一个真实存在且经 `realpath` 解析的根之内（阻止白名单根下的外逃 symlink）；已配置但根全部无效时绑定失败。未配置 `allowedRoots` 时不施加根目录限制。预设路径仍可作为显式配置例外，但会保存为 `realpath` 后的绝对路径。
+6. **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话可通过 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`。
 
 ---
 
@@ -166,14 +169,21 @@ systemctl --user enable --now tele-bot.service
 journalctl --user -u tele-bot.service -f
 ```
 
-### 4.2 代码更新与前端重建
+### 4.2 代码更新与无痛热更新发布流程
+
+`tele_bot` 支持**前端零停机原子切换**与**后端优雅排空重连（`SIGUSR2`）**：
 
 ```bash
 bun install
-bun run web:install && bun run web:build
-bun run typecheck && bun test && bun run smoke:runtimes
-systemctl --user restart tele-bot.service
+bun run web:install
+bun run deploy
+# 或分步执行：
+# bun run typecheck && bun test && bun run web:typecheck
+# bun run web:build     # 先构建到 webapp/.releases/rel-*，硬链接保留前 3 版的哈希静态分块，再原子切换 webapp/dist 软链
+# bun run deploy:reload # 向运行中的 tele_bot 发送 SIGUSR2：等当前进行中的对话回合完整回复并落库后，自动退出并由 systemd 毫秒级拉起新版
 ```
+
+> **提示**：首次启用热更新前需执行一次 `systemctl --user restart tele-bot.service` 让旧进程写入 `data/tele_bot.pid` 并加载 `SIGUSR2` 处理器；此后即使直接在 Telegram 对话里让 Agent 改代码并执行 `bun run deploy`，当前回合也能先把最终回复发回 Telegram 再平滑切换进程。
 
 ---
 
@@ -186,3 +196,12 @@ systemctl --user restart tele-bot.service
 | 左下角未出现 `🖥️ 工作台` 按钮 | `curl http://127.0.0.1:8788/health` | 确认 `webapp.enabled: true`、`setMenuButton: true`、`publicUrl` 以 `https://` 开头并重启 `tele_bot`（Telegram 可能需要重新打开对话窗口刷新缓存） |
 | Mermaid 未在 Telegram 群聊转图片 | 查看控制台 Chrome 检测日志 | 确认本机已安装 Chrome/Chromium，或在 `config.yaml` 显式指定 `telegram.chromeExecutablePath` |
 | Widget 发送/更新失败 | `bun test tests/widget-panel.test.ts` | 确保 HTML 源码无 NUL 且 `zlib-9` 压缩体积 `<= 4,096` 字节、`chat_data <= 1,024` 字节 |
+
+---
+
+## 6. 多用户安全边界与跨平台可迁移性说明
+
+- **多用户 OS 级隔离边界**：`tele_bot` 在应用层按 `ownerUserId` 严格隔离会话、历史回合、附件与 WebSocket 事件流，但底层交互式终端（`Bun.Terminal` POSIX PTY）与各 ACP CLI 子进程均以服务宿主机用户权限运行，`workspaceRoot` 仅作为初始工作目录而非 OS 沙箱。若服务面向**互不信任的多人**开放，建议配合系统级用户/容器隔离，或显式配置 `webapp.enableTerminal: false` 与 `session.defaultApprovalMode: "ask"`（启动检测到多白名单用户且开启终端或 `auto_all` 时会在日志输出安全提示）。
+- **跨平台可迁移性**：
+  - 后端/前端纯业务层采用 Bun + Hono + React 19，Mermaid 渲染器自动探测 Linux / macOS / Windows 常见 Chrome/Edge 路径（也可通过 `CHROME_PATH` 或 `telegram.chromeExecutablePath` 覆盖）；
+  - `Bun.Terminal` 原生 PTY 依赖 POSIX 环境（Linux / macOS，Windows 建议通过 WSL2 部署或关闭 `webapp.enableTerminal`）。

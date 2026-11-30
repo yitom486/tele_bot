@@ -5,7 +5,7 @@ import type { ServerWebSocket } from "bun";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import type { AppConfig } from "../config/schema";
-import { SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
+import { InvalidAllowedRootsError, SessionAccessDeniedError, SessionNotFoundError } from "../domain/models";
 import type {
   MediaExportUseCases,
   NotificationUseCases,
@@ -106,6 +106,9 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
     if (err instanceof SessionAccessDeniedError) {
       return c.json({ ok: false, error: err.message }, 403);
     }
+    if (err instanceof InvalidAllowedRootsError) {
+      return c.json({ ok: false, error: err.message }, 503);
+    }
     const msg = err instanceof Error ? err.message : String(err);
     const isForbidden = /escapes workspace root/i.test(msg);
     const status = isForbidden ? 403 : 400;
@@ -117,6 +120,8 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
       ok: true,
       service: "tele_bot_webapp",
       hasDist: existsSync(join(distDir, "index.html")),
+      draining: deps.turnUseCases.isDraining(),
+      activeTurns: deps.turnUseCases.getActiveTurnCount(),
     });
   });
 

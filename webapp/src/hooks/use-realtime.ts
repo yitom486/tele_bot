@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { TurnRecordDto, WebAppRealtimeEvent } from "@shared/contracts";
 import { useQueryClient } from "@tanstack/react-query";
+import { computeReconnectInvalidations } from "@/lib/realtime-sync";
 import { getTelegramInitData, isDevBypassEnabled } from "@/lib/telegram";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
@@ -19,6 +20,7 @@ export function useRealtimeSocket(): void {
 
   useEffect(() => {
     let closed = false;
+    let hasConnectedOnce = false;
     let ws: WebSocket | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -48,8 +50,26 @@ export function useRealtimeSocket(): void {
         try {
           const data = JSON.parse(String(ev.data)) as WsEvent;
           if (data.type === "hello") {
-            hydrateLiveStreams(data.activeStreams ?? []);
+            const storeSnapshot = useWorkbenchStore.getState();
+            const prevLiveStreamSessionIds = Object.keys(storeSnapshot.liveStreams);
+            const activeStreams = data.activeStreams ?? [];
+            hydrateLiveStreams(activeStreams);
             hydratePendingPermissions(data.pendingPermissions ?? []);
+            const sync = computeReconnectInvalidations({
+              isReconnect: hasConnectedOnce,
+              prevLiveStreamSessionIds,
+              nextActiveStreams: activeStreams,
+              selectedSessionId: storeSnapshot.selectedSessionId,
+            });
+            hasConnectedOnce = true;
+            if (sync.invalidateBootstrapAndSessions) {
+              void qc.invalidateQueries({ queryKey: ["sessions"] });
+              void qc.invalidateQueries({ queryKey: ["bootstrap"] });
+              for (const sid of sync.sessionIdsToRefresh) {
+                void qc.invalidateQueries({ queryKey: ["session-turns", sid] });
+                void qc.invalidateQueries({ queryKey: ["session-state", sid] });
+              }
+            }
           } else if (data.type === "permission_requested") {
             upsertPendingPermission(data.payload);
           } else if (data.type === "permission_resolved") {

@@ -155,17 +155,24 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     if (!turnUseCases) {
       return c.json({ ok: false, error: "Turn service unavailable" }, 503);
     }
+    if (turnUseCases.isDraining()) {
+      return c.json({ ok: false, error: "服务正在平滑升级重启，请几秒后重试" }, 503);
+    }
     if (turnUseCases.isSessionTurnRunning(session.id)) {
       return c.json({ ok: false, error: "当前会话正在生成中，请先停止或等待完成" }, 409);
     }
     sessionUseCases.setActiveSession(user.id, session.id);
-    void turnUseCases.executeTurn({
-      chatId: session.chatId,
-      inboundThreadId: session.threadId,
-      sessionId: session.id,
-      promptText: (body.prompt ?? "").trim(),
-      attachmentIds: body.attachmentIds,
-    });
+    void turnUseCases
+      .executeTurn({
+        chatId: session.chatId,
+        inboundThreadId: session.threadId,
+        sessionId: session.id,
+        promptText: (body.prompt ?? "").trim(),
+        attachmentIds: body.attachmentIds,
+      })
+      .catch((err) => {
+        console.error("[tele_bot] Background Mini App turn error:", err);
+      });
     return c.json({ ok: true, accepted: true }, 202);
   });
 

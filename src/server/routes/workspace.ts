@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type { WorkspaceUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
@@ -61,7 +62,13 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     return c.json(diff);
   });
 
-  route.post("/sessions/:id/attachments", async (c) => {
+  route.post(
+    "/sessions/:id/attachments",
+    bodyLimit({
+      maxSize: 27 * 1024 * 1024,
+      onError: (c) => c.json({ ok: false, error: "上传请求体超过 25 MB 上限" }, 413),
+    }),
+    async (c) => {
     const user = c.get("user");
     const sessionId = c.req.param("id");
     let form: FormData;

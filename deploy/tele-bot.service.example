@@ -9,9 +9,9 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/projects/javascript/tele_bot
-ExecStart=%h/.bun/bin/bun run start
+ExecStart=%h/.bun/bin/bun src/index.ts
 Restart=always
-RestartSec=3
+RestartSec=1
 TimeoutStopSec=15
 KillSignal=SIGTERM
 Environment=PATH=%h/.bun/bin:%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin

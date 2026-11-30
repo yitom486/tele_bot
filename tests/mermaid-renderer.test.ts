@@ -55,6 +55,14 @@ describe("Mermaid headless Chrome renderer", () => {
 
       const invalid = await renderer.renderToPng("not valid %%% mermaid ??? syntax");
       expect(invalid.ok).toBe(false);
+
+      const xssLike = await renderer.renderToPng(
+        `flowchart LR\n  A["<img src='http://127.0.0.1:1/x' onerror='window.__xss=1'>Safe"] --> B["End"]\n  click A "javascript:alert(1)"`,
+      );
+      expect(xssLike.ok).toBe(true);
+      if (xssLike.ok) {
+        expect(xssLike.png.byteLength).toBeGreaterThan(1000);
+      }
     } finally {
       await renderer.dispose();
     }

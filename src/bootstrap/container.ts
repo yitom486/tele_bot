@@ -16,7 +16,9 @@ import { SessionService } from "../application/session-service";
 import { TerminalService } from "../application/terminal-service";
 import { TurnService } from "../application/turn-service";
 import { WorkspaceService } from "../application/workspace-service";
+import { assertWebhookSecretPolicy } from "../config/loader";
 import type { AppConfig } from "../config/schema";
+import { isHttpsPublicUrl } from "../config/secret-compare";
 import { NotificationBus } from "../notifications/event-bus";
 import type {
   NotificationUseCases,
@@ -63,6 +65,10 @@ export interface AppContainer {
   startHttpOnly: () => number | undefined;
   start: () => Promise<void>;
   stop: () => Promise<void>;
+  gracefulStop: (options?: {
+    drainTimeoutMs?: number;
+    flushGraceMs?: number;
+  }) => Promise<{ drained: boolean; remainingTurns: number }>;
   dispose: () => Promise<void>;
 }
 
@@ -70,6 +76,7 @@ export interface AppContainer {
  * Hexagonal Composition Root wiring Domain/Application core, Driven Adapters, and Driving Adapters.
  */
 export function createAppContainer(options: CreateAppContainerOptions): AppContainer {
+  assertWebhookSecretPolicy(options.config);
   const { config } = options;
   const dbPath = options.dbPath ?? join(config.session.dataDir, "tele_bot.sqlite");
   const { db, repo, repository } = createSqliteRepository(dbPath);
@@ -228,6 +235,26 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     await dispose();
   };
 
+  const gracefulStop = async (options?: {
+    drainTimeoutMs?: number;
+    flushGraceMs?: number;
+  }): Promise<{ drained: boolean; remainingTurns: number }> => {
+    turnService.beginDrain();
+    const hadActive = turnService.getActiveTurnCount() > 0;
+    const drained = hadActive
+      ? await turnService.waitForDrain(options?.drainTimeoutMs ?? 120_000)
+      : true;
+    if (hadActive && drained) {
+      const flushMs = options?.flushGraceMs ?? 300;
+      if (flushMs > 0) {
+        await new Promise((r) => setTimeout(r, flushMs));
+      }
+    }
+    const remainingTurns = turnService.getActiveTurnCount();
+    await stop();
+    return { drained, remainingTurns };
+  };
+
   const start = async (): Promise<void> => {
     sessionManager.startHealthLoop();
     notificationBus.startWebhook();
@@ -273,6 +300,27 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
       `[tele_bot] Starting bot (defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,
     );
 
+    if (
+      config.webapp.enabled &&
+      isHttpsPublicUrl(config.webapp.publicUrl) &&
+      !config.notifications.webhook.secret?.trim()
+    ) {
+      console.info(
+        "[tele_bot] notifications.webhook.secret is unset; POST /webhook/notify stays disabled (401).",
+      );
+    }
+
+    if (
+      config.telegram.allowedUserIds.length > 1 &&
+      (config.webapp.enableTerminal || config.session.defaultApprovalMode === "auto_all")
+    ) {
+      console.warn(
+        "[tele_bot] Multi-user allowlist detected with workspace PTY terminal or auto_all enabled. " +
+          "All allowed users share the service OS account privileges; for untrusted multi-tenant deployments, " +
+          "isolate per-user OS/container sandboxes or set webapp.enableTerminal=false and session.defaultApprovalMode='ask'.",
+      );
+    }
+
     await bot.start({
       allowed_updates: [
         "message",
@@ -303,6 +351,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     startHttpOnly,
     start,
     stop,
+    gracefulStop,
     dispose,
   };
 }

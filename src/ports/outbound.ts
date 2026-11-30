@@ -212,7 +212,7 @@ export interface TerminalPort {
 export interface WorkspaceFsPort {
   validateWorkspacePath(inputPath: string): WorkspaceValidationResult;
   directoryExists(absPath: string): boolean;
-  getBrowseRoots(): { homePath: string; rootPaths: string[] };
+  getBrowseRoots(): { homePath: string; rootPaths: string[]; defaultBrowsePath?: string };
   browseDirectories(
     targetPath?: string,
     options?: { showHidden?: boolean },

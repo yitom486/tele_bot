@@ -6,7 +6,7 @@
       "name": "tele-bot",
       "dependencies": {
         "@agentclientprotocol/sdk": "^2.9.1",
-        "@yitom/acp-client": "^0.2.0",
+        "@yitom/acp-client": "^0.2.1",
         "grammy": "^1.48.0",
         "hono": "^4.13.23",
         "mermaid": "^12.3.0",
@@ -119,7 +119,7 @@
 
     "@upsetjs/venn.js": ["@upsetjs/venn.js@2.0.0", "", { "optionalDependencies": { "d3-selection": "^3.0.0", "d3-transition": "^3.0.1" } }, "sha512-WbBhLrooyePuQ1VZxrJjtLvTc4NVfpOyKx0sKqioq9bX1C1m7Jgykkn8gLrtwumBioXIqam8DLxp88Adbue6Hw=="],
 
-    "@yitom/acp-client": ["@yitom/acp-client@0.2.0", "", { "dependencies": { "@agentclientprotocol/sdk": "^2.9.1" }, "bin": { "acp-engine": "dist/sidecar.cjs" } }, "sha512-j4RByHuuGlRei976HEJehITdHlSbN7MD3FM8XM1tPMGvf7MlQdmsXb2aIV04SuHD70T6FXdx59t++wMrrub9vQ=="],
+    "@yitom/acp-client": ["@yitom/acp-client@0.2.1", "", { "dependencies": { "@agentclientprotocol/sdk": "^2.9.1" }, "bin": { "acp-engine": "dist/sidecar.cjs" } }, "sha512-d6HjsJO5v9p6SDZXWV8VhrN5zHMAZ/BntgJySWzhPx8F0Q+0nzhCC9r4G5Ubik4/eeU4q1/etPzgUF/OcFFdXw=="],
 
     "abort-controller": ["abort-controller@3.0.0", "", { "dependencies": { "event-target-shim": "^5.0.0" } }, "sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg=="],
 

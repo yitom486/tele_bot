@@ -235,6 +235,7 @@ export interface BootstrapResponseDto {
     presets: Record<string, string>;
     allowCustomPaths: boolean;
     homePath?: string;
+    defaultBrowsePath?: string;
     pinnedWorkspaces?: string[];
     recentWorkspaces?: WorkspaceQuickEntryDto[];
   };

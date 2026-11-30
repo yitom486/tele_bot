@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { TurnRecord } from "../../src/domain/models";
 import type { BootstrapResponseDto, SessionSummaryDto } from "../../src/shared/contracts";
+import { computeReconnectInvalidations } from "../../webapp/src/lib/realtime-sync";
 import { createIntegrationHarness } from "./harness";
 
 describe("Hexagonal black-box end-to-end integration tests", () => {
@@ -556,6 +557,84 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
 
       wsA.close();
       wsB.close();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  test("10. WS reconnect catch-up sync & failed session open still clears Mini App optimistic stream", async () => {
+    // 1. Unit check for reconnect invalidation planner
+    expect(
+      computeReconnectInvalidations({
+        isReconnect: false,
+        prevLiveStreamSessionIds: ["s1"],
+        nextActiveStreams: [],
+        selectedSessionId: "s1",
+      }),
+    ).toEqual({ invalidateBootstrapAndSessions: false, sessionIdsToRefresh: [] });
+
+    expect(
+      computeReconnectInvalidations({
+        isReconnect: true,
+        prevLiveStreamSessionIds: ["s-finished-offline", "s-still-running"],
+        nextActiveStreams: [{ sessionId: "s-still-running" }],
+        selectedSessionId: "s-selected",
+      }),
+    ).toEqual({
+      invalidateBootstrapAndSessions: true,
+      sessionIdsToRefresh: ["s-selected", "s-finished-offline"],
+    });
+
+    const h = await createIntegrationHarness();
+    try {
+      await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+      const session = h.container.repo.listSessions({ chatId: h.ownerId })[0];
+
+      // 2. Turn starts while WS is connected, finishes while WS is disconnected -> reconnect hello has empty activeStreams and REST turns has completed turn
+      h.acp.resetGate();
+      h.acp.nextScript = { answerChunks: ["Completed while WS offline"], waitForGate: true };
+
+      const ws1 = await h.connectWs();
+      const promptRes = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Offline completion test" }),
+      });
+      expect(promptRes.status).toBe(202);
+      await h.acp.waitUntilGateEntered();
+      await ws1.waitForEvent((e) => e.type === "turn_delta");
+      ws1.close();
+
+      h.acp.releaseGate();
+      await h.waitForSessionIdle(session.id);
+
+      const ws2 = await h.connectWs();
+      const hello2 = ws2.events.find((e) => e.type === "hello");
+      expect(hello2?.type).toBe("hello");
+      if (hello2?.type === "hello") {
+        expect(hello2.activeStreams ?? []).toHaveLength(0);
+      }
+
+      const turnsRes = await h.apiFetch(`/api/sessions/${session.id}/turns`);
+      const turnsJson = (await turnsRes.json()) as { turns: TurnRecord[] };
+      expect(turnsJson.turns[0].answerMarkdown).toBe("Completed while WS offline");
+
+      // 3. Disconnected session where next connect() fails -> POST /prompt still emits turn_finished so UI optimistic state clears
+      await h.container.sessionManager.disconnectSession(session.id, "manual reconnect");
+      h.acp.failNextConnect = "Simulated runtime spawn failure";
+
+      const failedPromptRes = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Trigger connect failure" }),
+      });
+      expect(failedPromptRes.status).toBe(202);
+
+      const finishedEv = await ws2.waitForEvent(
+        (e) => e.type === "turn_finished" && e.sessionId === session.id,
+      );
+      expect(finishedEv.type).toBe("turn_finished");
+      await h.waitForSessionIdle(session.id);
+
+      ws2.close();
     } finally {
       await h.dispose();
     }

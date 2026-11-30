@@ -164,6 +164,9 @@ export class SessionService implements SessionUseCases {
         presets: this.deps.config.workspaces.presets,
         allowCustomPaths: this.deps.config.workspaces.allowCustomPaths,
         homePath: browseRoots.homePath,
+        ...(browseRoots.defaultBrowsePath
+          ? { defaultBrowsePath: browseRoots.defaultBrowsePath }
+          : {}),
         pinnedWorkspaces,
         recentWorkspaces,
       },

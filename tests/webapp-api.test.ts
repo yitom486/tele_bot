@@ -1,11 +1,12 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bot } from "grammy";
 import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema } from "../src/config/schema";
+import { readWorkspaceFile } from "../src/webapp/workspace-fs";
 
 function signInitData(botToken: string, userId: number): string {
   const params = new URLSearchParams();
@@ -80,7 +81,13 @@ describe("Hono AppHttpServer endpoints", () => {
 
       const health = await fetch(`${base}/health`);
       expect(health.status).toBe(200);
-      expect(await health.json()).toEqual({ ok: true, service: "tele_bot_webapp", hasDist: true });
+      expect(await health.json()).toEqual({
+        ok: true,
+        service: "tele_bot_webapp",
+        hasDist: true,
+        draining: false,
+        activeTurns: 0,
+      });
 
       const unauth = await fetch(`${base}/api/bootstrap`);
       expect(unauth.status).toBe(401);
@@ -348,6 +355,156 @@ describe("Hono AppHttpServer endpoints", () => {
       expect(unpinJson.pinnedWorkspaces).toEqual([]);
     } finally {
       await container.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("enforces fail-closed webhook without secret, bounded file reads, and 413 attachment bodyLimit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-hardening-"));
+    const ws = join(dir, "ws");
+    mkdirSync(ws, { recursive: true });
+    const bigText = "A".repeat(300 * 1024);
+    writeFileSync(join(ws, "big.txt"), bigText);
+
+    const limited = await readWorkspaceFile(ws, "big.txt", 256 * 1024);
+    expect(limited.truncated).toBe(true);
+    expect(limited.isBinary).toBe(false);
+    expect(limited.size).toBe(300 * 1024);
+    expect(Buffer.byteLength(limited.content, "utf8")).toBe(256 * 1024);
+
+    const botToken = "777777:test-hardening-token";
+    const config = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [55] },
+      workspaces: { defaultWorkspace: ws, allowedRoots: [ws] },
+      notifications: { webhook: { enabled: false } },
+      webapp: { enabled: true, host: "127.0.0.1", port: 8788, publicUrl: "" },
+    });
+    config.webapp.port = 0;
+
+    const bot = new Bot(botToken);
+    const container = createAppContainer({
+      config,
+      bot,
+      dbPath: ":memory:",
+      distDir: dir,
+    });
+    const session = container.repo.createSessionRecord({
+      chatId: 55,
+      ownerUserId: 55,
+      threadId: 0,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: ws,
+      title: "Hardening",
+    });
+    const port = container.startHttpOnly();
+
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const authHeaders = { "x-telegram-init-data": signInitData(botToken, 55) };
+
+      // 1. /webhook/notify without configured secret fails closed with 401 (both missing and guessed headers)
+      const whRes = await fetch(`${base}/webhook/notify`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: session.id, message: "ping" }),
+      });
+      expect(whRes.status).toBe(401);
+
+      const whGuessed = await fetch(`${base}/webhook/notify`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-webhook-secret": "anything" },
+        body: JSON.stringify({ sessionId: session.id, message: "ping" }),
+      });
+      expect(whGuessed.status).toBe(401);
+
+      // 2. Oversized attachment upload body (> 27 MB) is rejected upfront with 413
+      const oversized = new Uint8Array(28 * 1024 * 1024);
+      const upRes = await fetch(`${base}/api/sessions/${session.id}/attachments`, {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          "content-type": "application/octet-stream",
+        },
+        body: oversized,
+      });
+      expect(upRes.status).toBe(413);
+    } finally {
+      await container.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses to browse when configured allowedRoots are all invalid, while empty allowedRoots still browses HOME", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-ws-roots-"));
+    const ws = join(dir, "repo");
+    mkdirSync(ws);
+    const botToken = "222222:test-roots";
+    const ownerId = 42;
+
+    const missingCfg = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [ownerId] },
+      workspaces: { defaultWorkspace: ws, allowedRoots: [join(dir, "does-not-exist")], allowCustomPaths: true },
+      webapp: { enabled: true, host: "127.0.0.1", port: 8788, publicUrl: "" },
+    });
+    missingCfg.webapp.port = 0;
+    const bot = new Bot(botToken);
+    bot.api.config.use(async () => ({ ok: true, result: { message_id: 1 } }) as any);
+    const missingContainer = createAppContainer({
+      config: missingCfg,
+      dbPath: ":memory:",
+      bot,
+      mermaidRenderer: null,
+    });
+    const missingPort = missingContainer.startHttpOnly();
+    const authHeaders = { "x-telegram-init-data": signInitData(botToken, ownerId) };
+    try {
+      const res = await fetch(`http://127.0.0.1:${missingPort}/api/workspaces/browse`, { headers: authHeaders });
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as { error: string };
+      expect(body.error).toMatch(/allowedRoots are missing or invalid/);
+    } finally {
+      await missingContainer.dispose();
+    }
+
+    const homeCfg = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [ownerId] },
+      workspaces: { defaultWorkspace: ws, allowedRoots: [], allowCustomPaths: true },
+      webapp: { enabled: true, host: "127.0.0.1", port: 8788, publicUrl: "" },
+    });
+    homeCfg.webapp.port = 0;
+    const homeContainer = createAppContainer({
+      config: homeCfg,
+      dbPath: ":memory:",
+      bot,
+      mermaidRenderer: null,
+    });
+    const homePort = homeContainer.startHttpOnly();
+    try {
+      const res = await fetch(`http://127.0.0.1:${homePort}/api/workspaces/browse`, { headers: authHeaders });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { currentPath: string; homePath: string };
+      const realHome = realpathSync(homedir());
+      expect(body.currentPath).toBe(realHome);
+      expect(body.homePath).toBe(realHome);
+
+      const bootstrapRes = await fetch(`http://127.0.0.1:${homePort}/api/bootstrap`, { headers: authHeaders });
+      expect(bootstrapRes.status).toBe(200);
+      const bootstrapBody = (await bootstrapRes.json()) as {
+        workspaces: { homePath?: string; defaultBrowsePath?: string };
+      };
+      const defaultBrowsePath = bootstrapBody.workspaces.defaultBrowsePath;
+      expect(defaultBrowsePath).toBeTruthy();
+      expect(
+        defaultBrowsePath === realHome || defaultBrowsePath!.startsWith(`${realHome}/`),
+      ).toBe(true);
+
+      const browseDefaultRes = await fetch(
+        `http://127.0.0.1:${homePort}/api/workspaces/browse?path=${encodeURIComponent(defaultBrowsePath!)}`,
+        { headers: authHeaders },
+      );
+      expect(browseDefaultRes.status).toBe(200);
+    } finally {
+      await homeContainer.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   });

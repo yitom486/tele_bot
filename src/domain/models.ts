@@ -299,3 +299,16 @@ export class SessionAccessDeniedError extends DomainError {
     this.name = "SessionAccessDeniedError";
   }
 }
+
+export class InvalidAllowedRootsError extends DomainError {
+  constructor(
+    public readonly allowedRoots: string[],
+    public readonly homePath: string,
+  ) {
+    super(
+      "INVALID_ALLOWED_ROOTS",
+      `configured allowedRoots are missing or invalid: ${allowedRoots.join(", ")}`,
+    );
+    this.name = "InvalidAllowedRootsError";
+  }
+}

@@ -112,6 +112,10 @@ export interface TurnUseCases {
   executeTurn(params: ExecuteTurnParams): Promise<void>;
   cancelTurn(sessionId: string): Promise<void>;
   isSessionTurnRunning(sessionId: string): boolean;
+  getActiveTurnCount(): number;
+  isDraining(): boolean;
+  beginDrain(): void;
+  waitForDrain(timeoutMs?: number): Promise<boolean>;
   listTurns(sessionId: string, limit?: number, offset?: number): TurnRecord[];
   getTurnDetail(
     turnId: string,

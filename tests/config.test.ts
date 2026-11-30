@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { interpolateEnvPlaceholders, loadConfig, validateWorkspacePath } from "../src/config/loader";
+import {
+  assertWebhookSecretPolicy,
+  interpolateEnvPlaceholders,
+  loadConfig,
+  validateWorkspacePath,
+} from "../src/config/loader";
 import { AppConfigSchema } from "../src/config/schema";
 
 describe("config schema & loader", () => {
@@ -62,7 +67,7 @@ workspaces:
 
       expect(loaded.telegram.botToken).toBe("secret-123");
       expect(loaded.telegram.allowedUserIds).toEqual([42]);
-      expect(validateWorkspacePath("main", loaded)).toEqual({ ok: true, path: wsDir });
+      expect(validateWorkspacePath("main", loaded)).toEqual({ ok: true, path: realpathSync(wsDir) });
       expect(validateWorkspacePath("/tmp", loaded).ok).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -75,5 +80,84 @@ workspaces:
       { PRESENT: "ok" },
     );
     expect(res).toEqual({ a: "fallback", b: "ok" });
+  });
+
+  test("validateWorkspacePath rejects symlinks inside allowedRoots that escape outside", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-cfg-sym-"));
+    try {
+      const allowedRoot = join(dir, "allowed");
+      const outside = join(dir, "outside");
+      mkdirSync(allowedRoot, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      const escapeLink = join(allowedRoot, "escape-ws");
+      symlinkSync(outside, escapeLink);
+
+      const cfg = AppConfigSchema.parse({
+        telegram: { botToken: "test-token", allowedUserIds: [42] },
+        workspaces: {
+          defaultWorkspace: allowedRoot,
+          allowCustomPaths: true,
+          allowedRoots: [allowedRoot],
+        },
+      });
+
+      expect(validateWorkspacePath(allowedRoot, cfg).ok).toBe(true);
+      const escaped = validateWorkspacePath(escapeLink, cfg);
+      expect(escaped.ok).toBe(false);
+
+      const missingRoots = AppConfigSchema.parse({
+        telegram: { botToken: "t", allowedUserIds: [1] },
+        workspaces: {
+          defaultWorkspace: allowedRoot,
+          allowedRoots: [join(dir, "missing-root")],
+          allowCustomPaths: true,
+        },
+      });
+      expect(validateWorkspacePath(allowedRoot, missingRoots).ok).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("supports TELE_BOT_WEBHOOK_SECRET override and enforces secret only when standalone webhook is enabled", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-cfg-wh-"));
+    try {
+      const wsDir = join(dir, "repo");
+      mkdirSync(wsDir);
+      const cfgFile = join(dir, "config.yaml");
+      writeFileSync(
+        cfgFile,
+        `
+telegram:
+  botToken: "token"
+  allowedUserIds: [42]
+workspaces:
+  defaultWorkspace: "${wsDir}"
+webapp:
+  publicUrl: "https://agent.example.com"
+`,
+      );
+
+      // HTTPS Mini App without standalone webhook must NOT block startup (endpoint fails closed with 401)
+      const httpsNoSecret = loadConfig({ configPath: cfgFile, cwd: dir, env: {} });
+      expect(httpsNoSecret.notifications.webhook.secret).toBeUndefined();
+
+      // Direct TELE_BOT_WEBHOOK_SECRET env override works without YAML placeholder
+      const withEnvSecret = loadConfig({
+        configPath: cfgFile,
+        cwd: dir,
+        env: { TELE_BOT_WEBHOOK_SECRET: "from-env" },
+      });
+      expect(withEnvSecret.notifications.webhook.secret).toBe("from-env");
+
+      // Standalone webhook enabled without secret fails fast
+      const standalone = AppConfigSchema.parse({
+        telegram: { botToken: "t", allowedUserIds: [1] },
+        notifications: { webhook: { enabled: true } },
+      });
+      expect(() => assertWebhookSecretPolicy(standalone)).toThrow(/webhook\.enabled/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
