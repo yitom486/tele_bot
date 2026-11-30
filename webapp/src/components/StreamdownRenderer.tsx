@@ -2,10 +2,16 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type FC } from
 import { createPortal } from "react-dom";
 import { Check, Download, Loader2, RefreshCw, Send } from "lucide-react";
 import { cjk } from "@streamdown/cjk";
-import { Streamdown, type MermaidErrorComponentProps, type PluginConfig } from "streamdown";
+import {
+  defaultRehypePlugins,
+  Streamdown,
+  type MermaidErrorComponentProps,
+  type PluginConfig,
+} from "streamdown";
 import type { MermaidExportFormat } from "@shared/contracts";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
+import { normalizeStreamdownMarkdown } from "@/lib/markdown-preprocess";
 import {
   createPeleMermaidPlugin,
   createStreamdownMermaidConfig,
@@ -45,6 +51,19 @@ async function loadStreamdownPlugin(key: PluginKey): Promise<void> {
   await inflightLoads[key];
 }
 
+const [defaultHardenFn, defaultHardenOpts] = Array.isArray(defaultRehypePlugins.harden)
+  ? (defaultRehypePlugins.harden as [unknown, Record<string, unknown>])
+  : [defaultRehypePlugins.harden, {}];
+
+const streamdownRehypePlugins = [
+  defaultRehypePlugins.raw,
+  defaultRehypePlugins.sanitize,
+  ...(defaultRehypePlugins.undoubleClobberPrefix
+    ? [defaultRehypePlugins.undoubleClobberPrefix]
+    : []),
+  [defaultHardenFn, { ...defaultHardenOpts, linkBlockPolicy: "text-only" }],
+] as NonNullable<React.ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+
 const streamdownControls = {
   code: true,
   table: true,
@@ -64,21 +83,6 @@ function extractMermaidSources(md: string): string[] {
     if (src) sources.push(src);
   }
   return sources;
-}
-
-/**
- * Normalizes `\[...\]` and `\(...\)` LaTeX delimiters outside fenced code blocks so KaTeX renders cleanly.
- */
-function normalizeLatexOutsideFences(md: string): string {
-  const parts = md.split(/(```[\s\S]*?```)/g);
-  return parts
-    .map((segment, i) => {
-      if (i % 2 === 1) return segment;
-      return segment
-        .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
-        .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`);
-    })
-    .join("");
 }
 
 function makeMermaidErrorComponent(isStreaming: boolean): FC<MermaidErrorComponentProps> {
@@ -346,7 +350,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     };
   }, []);
 
-  const normalized = useMemo(() => normalizeLatexOutsideFences(markdown), [markdown]);
+  const normalized = useMemo(() => normalizeStreamdownMarkdown(markdown), [markdown]);
   const mermaidSources = useMemo(() => extractMermaidSources(normalized), [normalized]);
   const ErrorFallback = useMemo(() => makeMermaidErrorComponent(isStreaming), [isStreaming]);
 
@@ -472,6 +476,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
         caret={undefined}
         parseIncompleteMarkdown={isStreaming}
         plugins={activePlugins}
+        rehypePlugins={streamdownRehypePlugins}
         controls={streamdownControls}
         mermaid={mermaidOptions}
         shikiTheme={["github-light", "github-dark"]}

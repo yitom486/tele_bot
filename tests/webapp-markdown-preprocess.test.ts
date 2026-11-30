@@ -1,0 +1,37 @@
+import { describe, expect, test } from "bun:test";
+import { normalizeStreamdownMarkdown } from "../webapp/src/lib/markdown-preprocess";
+
+describe("normalizeStreamdownMarkdown", () => {
+  test("rewrites local file:// links into clean inline code citations with optional line ranges", () => {
+    const input = [
+      "Updated [session.ts](file:///home/tty123/src/session.ts#L41-L78),",
+      "[api-reference.md](file:///home/tty123/docs/api-reference.md),",
+      "[`router.ts`](file:///home/tty123/src/router.ts#L12),",
+      "and [相关实现](file:///home/tty123/src/handlers.ts#L190-L234).",
+    ].join(" ");
+
+    const out = normalizeStreamdownMarkdown(input);
+    expect(out).toContain("`session.ts:41-78`");
+    expect(out).toContain("`api-reference.md`");
+    expect(out).toContain("`router.ts:12`");
+    expect(out).toContain("相关实现 (`handlers.ts:190-234`)");
+    expect(out).not.toContain("file://");
+  });
+
+  test("preserves web links, images, inline code, fenced code blocks, and normalizes LaTeX", () => {
+    const input = [
+      "See [GitHub](https://github.com/yitom486/acp-client) and `keep [a.ts](file:///tmp/a.ts)` and \\(x^2\\).",
+      "![pic](file:///tmp/a.png)",
+      "```md",
+      "[inside-fence.ts](file:///tmp/inside.ts#L1)",
+      "```",
+    ].join("\n");
+
+    const out = normalizeStreamdownMarkdown(input);
+    expect(out).toContain("[GitHub](https://github.com/yitom486/acp-client)");
+    expect(out).toContain("`keep [a.ts](file:///tmp/a.ts)`");
+    expect(out).toContain("$x^2$");
+    expect(out).toContain("![pic](file:///tmp/a.png)");
+    expect(out).toContain("[inside-fence.ts](file:///tmp/inside.ts#L1)");
+  });
+});
