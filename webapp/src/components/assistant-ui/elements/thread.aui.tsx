@@ -171,12 +171,19 @@ export type ThreadProps = {
   autoFocus?: boolean | undefined;
   scrollerKey?: string | null | undefined;
   scrollToBottomSignal?: number | undefined;
+  onComposerTextChange?: ((text: string) => void) | undefined;
+  onBusyEnter?: ((mode: "follow_up" | "steer") => void) | undefined;
 };
 
 const EMPTY_COMPONENTS: ThreadComponents = {};
 
 const ThreadComponentsContext =
   createContext<ThreadComponents>(EMPTY_COMPONENTS);
+
+const ComposerHooksContext = createContext<{
+  onComposerTextChange?: ((text: string) => void) | undefined;
+  onBusyEnter?: ((mode: "follow_up" | "steer") => void) | undefined;
+}>({});
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
 // the composer mounts centered. Loads after startup keep the docked layout.
@@ -217,17 +224,21 @@ export const Thread: FC<ThreadProps> = ({
   autoFocus = true,
   scrollerKey,
   scrollToBottomSignal,
+  onComposerTextChange,
+  onBusyEnter,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
 
   return (
     <ThreadComponentsContext.Provider value={components}>
-      <ThreadRoot
-        isEmpty={isEmpty}
-        autoFocus={autoFocus}
-        scrollerKey={scrollerKey}
-        scrollToBottomSignal={scrollToBottomSignal}
-      />
+      <ComposerHooksContext.Provider value={{ onComposerTextChange, onBusyEnter }}>
+        <ThreadRoot
+          isEmpty={isEmpty}
+          autoFocus={autoFocus}
+          scrollerKey={scrollerKey}
+          scrollToBottomSignal={scrollToBottomSignal}
+        />
+      </ComposerHooksContext.Provider>
     </ThreadComponentsContext.Provider>
   );
 };
@@ -534,15 +545,36 @@ const ThreadSuggestionItem: FC = () => {
 };
 
 const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+  const { onComposerTextChange, onBusyEnter } = useContext(ComposerHooksContext);
+
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
       <ComposerPrimitive.AttachmentDropzone render={<div data-slot="aui_composer-shell" className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]" />}><ComposerAttachments /><ComposerPrimitive.Input
-                      placeholder="Send a message..."
+                      placeholder={
+                        isRunning
+                          ? "生成中可继续输入，按回车排队或点「⚡插队」..."
+                          : "输入指令或粘贴截图..."
+                      }
                       className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
                       rows={1}
                       autoFocus={autoFocus}
                       enterKeyHint="send"
                       aria-label="Message input"
+                      onChange={(e) => {
+                        onComposerTextChange?.(e.target.value);
+                      }}
+                      onCompositionEnd={(e) => {
+                        onComposerTextChange?.(e.currentTarget.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!isRunning || !onBusyEnter) return;
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          onBusyEnter(e.ctrlKey || e.metaKey ? "steer" : "follow_up");
+                        }
+                      }}
                     /><ComposerAction /></ComposerPrimitive.AttachmentDropzone>
     </ComposerPrimitive.Root>
   );

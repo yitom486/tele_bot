@@ -1,4 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FC } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FC,
+  type MutableRefObject,
+} from "react";
 import {
   AssistantRuntimeProvider,
   useAui,
@@ -317,74 +327,65 @@ const TeleBotWelcome: FC = () => (
 );
 
 /**
- * Keeps each session's unsent composer draft durably persisted in Zustand (`localStorage`)
- * so refreshes, restarts, or sudden WebView evictions restore the exact text in the input box,
- * and consumes one-shot draft snippets (e.g. from WorkspaceExplorer "引用到对话").
+ * Restores each session's Zustand-persisted composer draft on mount / session switch
+ * and handles external snippet drafts (e.g. from WorkspaceExplorer "引用到对话") and
+ * keyboard-triggered busy submit (Enter = follow_up, Ctrl/Cmd+Enter = steer).
+ *
+ * Draft writes happen synchronously inside `onComposerTextChange` (`onChange` / `onCompositionEnd`),
+ * NEVER inside an effect cleanup — eliminating React StrictMode & tab-unmount wipe races.
  */
-const ComposerDraftBridge: FC<{ sessionId: string }> = ({ sessionId }) => {
+const ComposerDraftBridge: FC<{
+  sessionId: string;
+  busySubmitTriggerRef: MutableRefObject<((mode: "follow_up" | "steer") => void) | null>;
+}> = ({ sessionId, busySubmitTriggerRef }) => {
   const aui = useAui();
-  const composerText = useAuiState((s) => s.composer.text);
+  const { onBusySubmit } = useContext(QuickComposerContext);
   const pendingDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
   const setPendingDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
   const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
 
-  const hydratedSessionRef = useRef<string | null>(null);
-  const latestTextRef = useRef<string>(composerText);
-  latestTextRef.current = composerText;
+  const auiRef = useRef(aui);
+  auiRef.current = aui;
 
-  // Hydrate saved draft whenever the active session changes
+  // Hydrate saved draft whenever the active session mounts or changes
   useEffect(() => {
     const saved = useWorkbenchStore.getState().composerDrafts[sessionId] ?? "";
-    hydratedSessionRef.current = sessionId;
-    if (aui.composer().getState().text !== saved) {
-      aui.composer().setText(saved);
+    if (auiRef.current.composer().getState().text !== saved) {
+      auiRef.current.composer().setText(saved);
     }
-    return () => {
-      // Flush latest text synchronously when leaving this session
-      const current = latestTextRef.current;
-      setComposerDraft(sessionId, current);
-    };
-  }, [aui, sessionId, setComposerDraft]);
+  }, [sessionId]);
 
-  // Debounced auto-save while typing (reads live composer state on fire to avoid stale-session races)
+  // Register Enter-key busy submit handler so keyboard Enter queues / Ctrl+Enter steers
   useEffect(() => {
-    if (hydratedSessionRef.current !== sessionId) return;
-    const timer = window.setTimeout(() => {
-      if (hydratedSessionRef.current !== sessionId) return;
-      setComposerDraft(sessionId, aui.composer().getState().text);
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [aui, sessionId, composerText, setComposerDraft]);
-
-  // Immediate flush on page hide / tab background / app exit so sudden kills keep the last word
-  useEffect(() => {
-    const flushNow = () => {
-      if (hydratedSessionRef.current !== sessionId) return;
-      setComposerDraft(sessionId, latestTextRef.current);
+    busySubmitTriggerRef.current = (mode) => {
+      const state = auiRef.current.composer().getState();
+      const text = state.text.trim();
+      const attachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
+      if (!text && attachmentIds.length === 0) return;
+      haptic(mode === "steer" ? "medium" : "light");
+      void onBusySubmit(mode, text, attachmentIds).then((ok) => {
+        if (ok) {
+          auiRef.current.composer().reset();
+        }
+      });
     };
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") flushNow();
-    };
-    window.addEventListener("pagehide", flushNow);
-    document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("pagehide", flushNow);
-      document.removeEventListener("visibilitychange", onVisibility);
+      busySubmitTriggerRef.current = null;
     };
-  }, [sessionId, setComposerDraft]);
+  }, [busySubmitTriggerRef, onBusySubmit]);
 
   // Consume external snippet drafts (e.g. "引用到对话")
   useEffect(() => {
     if (!pendingDraft) return;
     try {
-      const current = aui.composer().getState().text;
+      const current = auiRef.current.composer().getState().text;
       const merged = current.trim() ? `${current.trimEnd()}\n${pendingDraft}` : pendingDraft;
-      aui.composer().setText(merged);
+      auiRef.current.composer().setText(merged);
       setComposerDraft(sessionId, merged);
     } finally {
       setPendingDraft(null);
     }
-  }, [aui, pendingDraft, sessionId, setComposerDraft, setPendingDraft]);
+  }, [pendingDraft, sessionId, setComposerDraft, setPendingDraft]);
 
   return null;
 };
@@ -560,7 +561,7 @@ const StableComposerTop: FC = () => {
               variant="outline"
               className={
                 item.mode === "steer"
-                  ? "h-5 shrink-0 px-1.5 text-[10px] border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  ? "h-5 shrink-0 px-1.5 text-[10px] border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300"
                   : "h-5 shrink-0 px-1.5 text-[10px] border-border text-muted-foreground"
               }
             >
@@ -581,7 +582,7 @@ const StableComposerTop: FC = () => {
               variant="ghost"
               disabled={isMutatingQueue}
               title="立即中断当前回复并插队执行本条"
-              className="h-6 shrink-0 px-1.5 text-[11px] text-amber-400 hover:bg-amber-500/15 hover:text-amber-300"
+              className="h-6 shrink-0 px-1.5 text-[11px] text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 hover:text-amber-700 dark:hover:text-amber-300"
               onClick={() => {
                 haptic("medium");
                 onSteerQueued(item.id);
@@ -618,8 +619,6 @@ const StableComposerBusyActions: FC = () => {
     (s) => s.composer.text.trim().length > 0 || s.composer.attachments.length > 0,
   );
 
-  if (!canQueue) return null;
-
   const submitWithMode = async (mode: "follow_up" | "steer") => {
     const state = aui.composer().getState();
     const text = state.text.trim();
@@ -637,9 +636,9 @@ const StableComposerBusyActions: FC = () => {
       <Button
         type="button"
         size="sm"
-        variant="secondary"
-        disabled={isSubmittingBusy}
-        title="加入排队：本轮回复完成后自动执行"
+        variant={canQueue ? "secondary" : "ghost"}
+        disabled={!canQueue || isSubmittingBusy}
+        title="加入排队：本轮回复完成后自动执行（输入后直接回车也可排队）"
         className="h-7 shrink-0 gap-1 rounded-full px-2 text-[11px]"
         onClick={() => void submitWithMode("follow_up")}
       >
@@ -650,9 +649,9 @@ const StableComposerBusyActions: FC = () => {
         type="button"
         size="sm"
         variant="outline"
-        disabled={isSubmittingBusy}
+        disabled={!canQueue || isSubmittingBusy}
         title="立即中断当前任务并插队优先执行（ACP cancel + 队头优先）"
-        className="h-7 shrink-0 gap-1 rounded-full border-amber-500/40 bg-amber-500/15 px-2 text-[11px] text-amber-300 hover:bg-amber-500/25 hover:text-amber-200"
+        className="h-7 shrink-0 gap-1 rounded-full border-amber-500/40 bg-amber-500/15 px-2 text-[11px] text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-45"
         onClick={() => void submitWithMode("steer")}
       >
         <Zap className="size-3.5" />
@@ -752,7 +751,9 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
   const queuedPromptsMap = useWorkbenchStore((s) => s.queuedPrompts);
   const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
+  const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
   const clearComposerDraft = useWorkbenchStore((s) => s.clearComposerDraft);
+  const busySubmitTriggerRef = useRef<((mode: "follow_up" | "steer") => void) | null>(null);
 
   const turnsQuery = useSessionTurns(sessionId);
   const stateQuery = useSessionState(sessionId, false);
@@ -1127,6 +1128,18 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     ],
   );
 
+  const handleComposerTextChange = useCallback(
+    (text: string) => {
+      if (!sessionId) return;
+      setComposerDraft(sessionId, text);
+    },
+    [sessionId, setComposerDraft],
+  );
+
+  const handleBusyEnter = useCallback((mode: "follow_up" | "steer") => {
+    busySubmitTriggerRef.current?.(mode);
+  }, []);
+
   if (!sessionId) {
     return (
       <Card className="h-full flex items-center justify-center p-8 text-center text-sm text-muted-foreground">
@@ -1225,12 +1238,17 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       <Card className="flex-1 min-h-0 overflow-hidden py-0">
         <QuickComposerContext.Provider value={quickComposerValue}>
           <AssistantRuntimeProvider runtime={runtime}>
-            <ComposerDraftBridge sessionId={sessionId} />
+            <ComposerDraftBridge
+              sessionId={sessionId}
+              busySubmitTriggerRef={busySubmitTriggerRef}
+            />
             <Thread
               components={THREAD_COMPONENTS}
               autoFocus={false}
               scrollerKey={sessionId}
               scrollToBottomSignal={scrollToBottomSignal}
+              onComposerTextChange={handleComposerTextChange}
+              onBusyEnter={handleBusyEnter}
             />
           </AssistantRuntimeProvider>
         </QuickComposerContext.Provider>
