@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { openBotDatabase } from "../src/storage/db";
+import { BotRepository } from "../src/storage/repository";
 import {
   filterSlashCommands,
   formatSelectedSlashCommand,
@@ -50,5 +52,37 @@ describe("Mini App slash command autocomplete helpers", () => {
   test("formatSelectedSlashCommand normalizes leading slashes and appends a space", () => {
     expect(formatSelectedSlashCommand({ name: "compact", description: "" })).toBe("/compact ");
     expect(formatSelectedSlashCommand({ name: "/plan", description: "" })).toBe("/plan ");
+  });
+
+  test("BotRepository persists available_commands_json and provides latest per-runtime fallback", () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+
+    const s1 = repo.createSessionRecord({
+      chatId: 100,
+      threadId: 1,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: "/tmp/ws1",
+      title: "S1",
+    });
+    expect(repo.getLatestAvailableCommandsByRuntime("antigravity-cli")).toBeNull();
+
+    const serialized = JSON.stringify(SAMPLE_COMMANDS);
+    const updated = repo.updateSessionRecord(s1.id, { availableCommandsJson: serialized });
+    expect(updated?.availableCommandsJson).toBe(serialized);
+
+    // A brand-new session of the same runtime can immediately reuse the runtime's cached commands
+    const s2 = repo.createSessionRecord({
+      chatId: 100,
+      threadId: 2,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: "/tmp/ws2",
+      title: "S2",
+    });
+    expect(s2.availableCommandsJson).toBeNull();
+    expect(repo.getLatestAvailableCommandsByRuntime("antigravity-cli")).toBe(serialized);
+    expect(repo.getLatestAvailableCommandsByRuntime("codex-acp")).toBeNull();
+
+    db.close();
   });
 });

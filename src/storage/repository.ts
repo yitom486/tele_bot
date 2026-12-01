@@ -54,6 +54,7 @@ interface RawSessionRow {
   show_tools: number;
   config_snapshot_json: string | null;
   capabilities_json: string | null;
+  available_commands_json?: string | null;
   status_message_id: number | null;
   widget_message_id: number | null;
   archived: number;
@@ -103,6 +104,7 @@ function mapSessionRow(row: RawSessionRow): SessionRecord {
     showTools: Boolean(row.show_tools),
     configSnapshotJson: row.config_snapshot_json,
     capabilitiesJson: row.capabilities_json,
+    availableCommandsJson: row.available_commands_json ?? null,
     statusMessageId: row.status_message_id,
     widgetMessageId: row.widget_message_id,
     archived: Boolean(row.archived),
@@ -122,6 +124,21 @@ export class BotRepository implements SessionRepositoryPort {
       .query<RawSessionRow, [string]>("SELECT * FROM sessions WHERE id = ?")
       .get(id);
     return row ? mapSessionRow(row) : null;
+  }
+
+  getLatestAvailableCommandsByRuntime(runtimeId: string): string | null {
+    const row = this.db
+      .query<{ available_commands_json: string | null }, [string]>(
+        `SELECT available_commands_json FROM sessions
+         WHERE runtime_id = ?
+           AND available_commands_json IS NOT NULL
+           AND available_commands_json != ''
+           AND available_commands_json != '[]'
+         ORDER BY updated_at DESC
+         LIMIT 1`,
+      )
+      .get(runtimeId);
+    return row?.available_commands_json ?? null;
   }
 
   getSessionByChannelThread(
@@ -292,6 +309,10 @@ export class BotRepository implements SessionRepositoryPort {
     if (patch.capabilitiesJson !== undefined) {
       sets.push("capabilities_json = ?");
       params.push(patch.capabilitiesJson);
+    }
+    if (patch.availableCommandsJson !== undefined) {
+      sets.push("available_commands_json = ?");
+      params.push(patch.availableCommandsJson);
     }
     if (patch.channelMetaJson !== undefined) {
       sets.push("channel_meta_json = ?");

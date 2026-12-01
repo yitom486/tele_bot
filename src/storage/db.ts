@@ -34,6 +34,7 @@ export function migrateDatabase(db: Database): void {
       show_tools INTEGER NOT NULL DEFAULT 0,
       config_snapshot_json TEXT,
       capabilities_json TEXT,
+      available_commands_json TEXT,
       status_message_id INTEGER,
       widget_message_id INTEGER,
       archived INTEGER NOT NULL DEFAULT 0,
@@ -132,6 +133,7 @@ export function migrateDatabase(db: Database): void {
   ensureColumn(db, "sessions", "custom_title", "TEXT");
   ensureColumn(db, "sessions", "agent_title", "TEXT");
   ensureColumn(db, "sessions", "title_locked", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "sessions", "available_commands_json", "TEXT");
 
   db.exec(`
     UPDATE sessions SET channel = 'telegram' WHERE channel IS NULL OR channel = '';

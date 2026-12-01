@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import type {
+  AvailableCommandDto,
   LiveStreamDeltaDto,
   PendingPermissionDto,
   QueuedPromptDto,
@@ -84,6 +85,7 @@ interface WorkbenchStore {
   pendingPermissions: Record<string, PendingPermissionDto>;
   queuedPrompts: Record<string, QueuedPromptDto[]>;
   composerDrafts: Record<string, string>;
+  cachedCommandsByRuntime: Record<string, AvailableCommandDto[]>;
   pendingComposerDraft: string | null;
 
   setActiveTab: (tab: WorkbenchTab) => void;
@@ -103,6 +105,7 @@ interface WorkbenchStore {
   setSessionQueuedPrompts: (sessionId: string, items: QueuedPromptDto[]) => void;
   setComposerDraft: (sessionId: string, text: string) => void;
   clearComposerDraft: (sessionId: string) => void;
+  setRuntimeCommandsCache: (runtimeId: string, commands: AvailableCommandDto[]) => void;
   setPendingComposerDraft: (text: string | null) => void;
 }
 
@@ -122,6 +125,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       pendingPermissions: {},
       queuedPrompts: {},
       composerDrafts: {},
+      cachedCommandsByRuntime: {},
       pendingComposerDraft: null,
 
       setActiveTab: (activeTab) => set({ activeTab }),
@@ -273,12 +277,38 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           delete next[sessionId];
           return { composerDrafts: next };
         }),
+      setRuntimeCommandsCache: (runtimeId, commands) =>
+        set((s) => {
+          if (!runtimeId || commands.length === 0) return s;
+          const prev = s.cachedCommandsByRuntime[runtimeId];
+          if (
+            prev &&
+            prev.length === commands.length &&
+            prev.every(
+              (c, i) =>
+                c.name === commands[i]?.name &&
+                c.description === commands[i]?.description &&
+                (c.input?.hint ?? "") === (commands[i]?.input?.hint ?? ""),
+            )
+          ) {
+            return s;
+          }
+          return {
+            cachedCommandsByRuntime: {
+              ...s.cachedCommandsByRuntime,
+              [runtimeId]: commands,
+            },
+          };
+        }),
       setPendingComposerDraft: (pendingComposerDraft) => set({ pendingComposerDraft }),
     }),
     {
       name: "tele_bot:drafts:v1",
       storage: createJSONStorage(() => safeDraftStorage),
-      partialize: (state) => ({ composerDrafts: state.composerDrafts }),
+      partialize: (state) => ({
+        composerDrafts: state.composerDrafts,
+        cachedCommandsByRuntime: state.cachedCommandsByRuntime,
+      }),
       version: 1,
     },
   ),

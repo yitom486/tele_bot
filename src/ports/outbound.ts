@@ -77,6 +77,7 @@ export interface SessionRepositoryPort {
   }): SessionRecord[];
   createSessionRecord(input: CreateSessionInput): SessionRecord;
   updateSessionRecord(id: string, patch: UpdateSessionPatch): SessionRecord | null;
+  getLatestAvailableCommandsByRuntime?(runtimeId: string): string | null;
   setSessionCustomTitle(id: string, title: string | null): SessionRecord | null;
   setSessionAgentTitle(id: string, title: string): SessionRecord | null;
   archiveSessionRecord(id: string): SessionRecord | null;

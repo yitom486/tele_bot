@@ -31,6 +31,11 @@ export const SlashCommandMenu: FC = () => {
   } = useContext(QuickComposerContext);
   const composerText = useAuiState((s) => s.composer.text);
   const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
+  const setRuntimeCommandsCache = useWorkbenchStore((s) => s.setRuntimeCommandsCache);
+  const runtimeId = view?.record.runtimeId ?? "";
+  const cachedRuntimeCommands = useWorkbenchStore((s) =>
+    runtimeId ? s.cachedCommandsByRuntime[runtimeId] : undefined,
+  );
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [userNavigated, setUserNavigated] = useState(false);
@@ -41,7 +46,16 @@ export const SlashCommandMenu: FC = () => {
   auiRef.current = aui;
 
   const parsed = useMemo(() => parseSlashQuery(composerText), [composerText]);
-  const commands = view?.availableCommands ?? [];
+  const serverCommands = view?.availableCommands ?? [];
+  const commands = serverCommands.length > 0 ? serverCommands : (cachedRuntimeCommands ?? []);
+
+  // Persist freshly fetched runtime commands into Zustand localStorage cache for 0ms opens
+  useEffect(() => {
+    if (runtimeId && serverCommands.length > 0) {
+      setRuntimeCommandsCache(runtimeId, serverCommands);
+    }
+  }, [runtimeId, serverCommands, setRuntimeCommandsCache]);
+
   const matches = useMemo(
     () => (parsed ? filterSlashCommands(commands, parsed.query) : []),
     [commands, parsed],

@@ -115,6 +115,7 @@ export interface SessionRecord {
   showTools: boolean;
   configSnapshotJson: string | null;
   capabilitiesJson: string | null;
+  availableCommandsJson?: string | null;
   statusMessageId: number | null;
   widgetMessageId: number | null;
   archived: boolean;
@@ -156,6 +157,7 @@ export interface UpdateSessionPatch {
   showTools?: boolean;
   configSnapshotJson?: string | null;
   capabilitiesJson?: string | null;
+  availableCommandsJson?: string | null;
   channelMetaJson?: string | null;
   statusMessageId?: number | null;
   widgetMessageId?: number | null;

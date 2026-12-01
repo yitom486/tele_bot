@@ -125,8 +125,23 @@ interface ManagedSession {
 const INTENTIONAL_DISCONNECT_REASONS =
   /^(idle timeout|archived|manual reconnect|reconnecting|shutdown|closed|connect failed)$/i;
 
+function parseCachedCommands(raw?: string | null): AcpAvailableCommand[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is AcpAvailableCommand =>
+        Boolean(item) && typeof item === "object" && typeof (item as AcpAvailableCommand).name === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
 export class SessionManager {
   private readonly managed = new Map<string, ManagedSession>();
+  private readonly runtimeCommandsCache = new Map<string, AcpAvailableCommand[]>();
   private healthTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -171,13 +186,33 @@ export class SessionManager {
         }
       }
 
+      let cachedCommands = parseCachedCommands(record.availableCommandsJson);
+      if (cachedCommands.length > 0) {
+        if (!this.runtimeCommandsCache.has(record.runtimeId)) {
+          this.runtimeCommandsCache.set(record.runtimeId, cachedCommands);
+        }
+      } else {
+        const runtimeCached = this.runtimeCommandsCache.get(record.runtimeId);
+        if (runtimeCached && runtimeCached.length > 0) {
+          cachedCommands = runtimeCached;
+        } else {
+          const dbFallback = parseCachedCommands(
+            this.repo.getLatestAvailableCommandsByRuntime?.(record.runtimeId),
+          );
+          if (dbFallback.length > 0) {
+            this.runtimeCommandsCache.set(record.runtimeId, dbFallback);
+            cachedCommands = dbFallback;
+          }
+        }
+      }
+
       entry = {
         record,
         client: null,
         handle: null,
         capabilities: cachedCaps,
         configOptions: cachedConfig,
-        availableCommands: [],
+        availableCommands: cachedCommands,
         quota: null,
         contextUsage: null,
         resourceReport: null,
@@ -397,7 +432,12 @@ export class SessionManager {
     entry.lastOpenReport = openReport;
     entry.resourceReport = handle.resourceReport ?? client.resourceReport;
     entry.configOptions = parseAcpConfigOptions(handle.configOptions);
-    entry.availableCommands = handle.availableCommands ?? client.getAvailableCommands(handle.sessionId) ?? [];
+    const liveCommands =
+      handle.availableCommands ?? client.getAvailableCommands(handle.sessionId) ?? [];
+    if (liveCommands.length > 0) {
+      entry.availableCommands = liveCommands;
+      this.runtimeCommandsCache.set(record.runtimeId, liveCommands);
+    }
     entry.lastError = undefined;
     entry.lastActivityAt = Date.now();
 
@@ -437,6 +477,9 @@ export class SessionManager {
       acpSessionId: handle.sessionId,
       configSnapshotJson: JSON.stringify(entry.configOptions),
       capabilitiesJson: JSON.stringify(capabilities),
+      ...(entry.availableCommands.length > 0
+        ? { availableCommandsJson: JSON.stringify(entry.availableCommands) }
+        : {}),
     });
     if (updated) entry.record = updated;
 
@@ -567,12 +610,19 @@ export class SessionManager {
       void this.listener.onConfigOrMetaChanged?.(entry.record.id);
     } else if (event.type === "commands_updated") {
       entry.availableCommands = event.commands;
+      if (event.commands.length > 0) {
+        this.runtimeCommandsCache.set(entry.record.runtimeId, event.commands);
+      }
       if (entry.capabilities) {
         entry.capabilities = {
           ...entry.capabilities,
           supportsSlashCommands: event.commands.length > 0,
         };
       }
+      this.repo.updateSessionRecord(entry.record.id, {
+        availableCommandsJson: JSON.stringify(event.commands),
+        capabilitiesJson: entry.capabilities ? JSON.stringify(entry.capabilities) : undefined,
+      });
       void this.listener.onConfigOrMetaChanged?.(entry.record.id);
     } else if (event.type === "session_info_updated") {
       const incomingTitle = event.title?.trim();
