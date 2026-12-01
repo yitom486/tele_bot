@@ -18,23 +18,53 @@ export function isLocalFileUrl(url: string): boolean {
   return /^file:\/\//i.test(url);
 }
 
+const POSIX_LOCAL_ROOT_REGEX =
+  /^\/(?:home|Users|tmp|var|opt|etc|mnt|srv|root|workspace|workspaces|private)\//;
+
+/**
+ * Matches local filesystem references emitted by coding agents:
+ * - `file:///path/to/file.ts#L10-L20` (Antigravity / IDE agents)
+ * - `/home/user/repo/file.ts:42` or `/Users/dev/repo/file.ts:10-20` (Codex / Claude)
+ * - `C:/repo/file.ts:42` or `C:\repo\file.ts`
+ * - `./src/file.ts:12` or `../file.ts#L5`
+ */
+export function isLocalPathOrFileUrl(url: string): boolean {
+  if (!url || isWebOrAllowedLinkUrl(url)) return false;
+  if (isLocalFileUrl(url)) return true;
+  if (POSIX_LOCAL_ROOT_REGEX.test(url)) return true;
+  if (/^[A-Za-z]:[/\\]/.test(url)) return true;
+  if (/^\.{1,2}\//.test(url)) return true;
+  return false;
+}
+
 function normalizeSlashPath(p: string): string {
   return p.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
 export function extractLocalFileRef(url: string): ParsedLocalFileRef {
   const hashIdx = url.indexOf("#");
-  const rawPath = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  let rawPath = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
   const hash = hashIdx >= 0 ? url.slice(hashIdx + 1) : "";
 
-  const lineMatch = /^L(\d+)(?:-L?(\d+))?$/i.exec(hash);
-  const lineRange = lineMatch
-    ? lineMatch[2]
-      ? `${lineMatch[1]}-${lineMatch[2]}`
-      : lineMatch[1]
+  const hashLineMatch = /^L(\d+)(?:-L?(\d+))?$/i.exec(hash);
+  let lineRange: string | null = hashLineMatch
+    ? hashLineMatch[2]
+      ? `${hashLineMatch[1]}-${hashLineMatch[2]}`
+      : hashLineMatch[1]
     : null;
 
-  const withoutScheme = rawPath.replace(/^file:\/\//i, "").replace(/\/+$/, "");
+  let withoutScheme = rawPath.replace(/^file:\/\//i, "").replace(/\/+$/, "");
+  if (!lineRange) {
+    // Support Codex / Claude `:line`, `:line-end`, or `:line:col` suffixes (avoid matching Windows drive `C:`)
+    const colonLineMatch = /^(.+?):(\d+)(?:-(\d+))?(?::\d+)?$/.exec(withoutScheme);
+    if (colonLineMatch && colonLineMatch[1] && !/^[A-Za-z]$/.test(colonLineMatch[1])) {
+      withoutScheme = colonLineMatch[1];
+      lineRange = colonLineMatch[3]
+        ? `${colonLineMatch[2]}-${colonLineMatch[3]}`
+        : colonLineMatch[2];
+    }
+  }
+
   let decodedPath = withoutScheme;
   try {
     decodedPath = decodeURIComponent(withoutScheme);

@@ -1035,4 +1035,104 @@ describe("SessionManager isolation & approval routing", () => {
     await manager.disposeAll();
     db.close();
   });
+
+  test("runHealthCheckTick never reaps a slow-connecting (bunx) session with stale lastActivityAt", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+      session: { idleTimeoutMs: 60_000, healthCheckIntervalMs: 60_000, defaultCodeMode: "off" },
+    });
+
+    let connectEntered!: () => void;
+    const connectStarted = new Promise<void>((r) => {
+      connectEntered = r;
+    });
+    let releaseConnect!: () => void;
+    let disconnectCount = 0;
+
+    const manager = new SessionManager(
+      config,
+      repo,
+      {},
+      () => {
+        let connected = false;
+        return {
+          get isConnected() {
+            return connected;
+          },
+          get currentStatus() {
+            return connected ? "connected" : "connecting";
+          },
+          initializeResponse: null,
+          resourceReport: null,
+          async connect() {
+            connectEntered();
+            await new Promise<void>((r) => {
+              releaseConnect = r;
+            });
+            connected = true;
+            return {
+              ok: true as const,
+              value: {
+                status: "connected" as const,
+                init: {
+                  protocolVersion: 1,
+                  agentInfo: { name: "@agentclientprotocol/codex-acp", version: "2.12.1" },
+                  agentCapabilities: { loadSession: true },
+                },
+              },
+            };
+          },
+          async createSession() {
+            return {
+              ok: true as const,
+              value: {
+                sessionId: "codex-slow-1",
+                restoreMethod: "resume",
+                configOptions: [],
+                availableCommands: [],
+                prompt: async () => ({ ok: true, value: {} }),
+                cancel: async () => ({ ok: true, value: undefined }),
+                setConfigOption: async () => ({ ok: true, value: {} }),
+                getQuota: async () => null,
+              } as unknown as AcpSessionHandle,
+            };
+          },
+          getQuota: async () => null,
+          getAvailableCommands: () => [],
+          async disconnect() {
+            disconnectCount += 1;
+            connected = false;
+          },
+        };
+      },
+    );
+
+    const session = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 77,
+      runtimeId: "codex-acp",
+      workspaceRoot: process.cwd(),
+      acpSessionId: "codex-slow-1",
+      title: "slow-codex",
+    });
+    // Backdate updated_at so initial lastActivityAt is far older than idleTimeoutMs
+    db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(Date.now() - 600_000, session.id);
+
+    const openPromise = manager.openOrRestoreSession(session.id);
+    // Wait until connect() is genuinely in-flight, then run health check tick mid-handshake
+    await connectStarted;
+    await manager.runHealthCheckTick();
+    expect(disconnectCount).toBe(0);
+
+    releaseConnect();
+    const res = await openPromise;
+    expect(res.ok).toBe(true);
+    expect(disconnectCount).toBe(0);
+
+    await manager.disposeAll();
+    db.close();
+  });
 });

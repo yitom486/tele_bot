@@ -314,6 +314,7 @@ export type NormalizedAgentEvent =
       title: string;
       kind?: string;
       status: string;
+      detail?: string;
       rawInput?: unknown;
     }
   | {

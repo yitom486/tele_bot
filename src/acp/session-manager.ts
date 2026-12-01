@@ -316,6 +316,8 @@ export class SessionManager {
       return entry.connectLock;
     }
 
+    // Refresh activity before slow cold starts (e.g. bunx codex-acp / claude) so health checks never reap an in-flight connect
+    entry.lastActivityAt = Date.now();
     entry.connectLock = this.connectAndOpenInternal(entry).finally(() => {
       entry.connectLock = null;
     });
@@ -1282,6 +1284,7 @@ export class SessionManager {
     const idleTimeout = this.config.session.idleTimeoutMs;
 
     for (const [sessionId, entry] of this.managed) {
+      if (entry.connectLock) continue;
       if (!entry.client) continue;
 
       if (!entry.client.isConnected && entry.client.currentStatus !== "connecting") {

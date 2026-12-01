@@ -91,6 +91,25 @@ describe("ACP compatibility & normalizer", () => {
       },
     });
     expect(ev).toEqual({ type: "thought_delta", sessionId: "s1", text: "analyzing..." });
+
+    const longCmd =
+      "nl -ba node_modules/@yitom/acp-client/docs/api-reference.md | sed -n '49,69p'; rg -n 'codeMode' src/ tests/ | head -n 40";
+    const longTool = normalizeSessionUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "t2",
+        title: longCmd,
+        kind: "execute",
+        status: "in_progress",
+      },
+    });
+    expect(longTool?.type).toBe("tool_call");
+    if (longTool?.type === "tool_call") {
+      expect(longTool.title.length).toBeLessThanOrEqual(92);
+      expect(longTool.title.endsWith("…")).toBe(true);
+      expect(longTool.detail).toBe(longCmd);
+    }
   });
 
   test("probes 0.2.2 sessionCapabilities (resume/close/delete/list) and formats AppError guidance", () => {

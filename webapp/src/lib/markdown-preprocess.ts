@@ -1,9 +1,10 @@
-import { formatLocalFileLink } from "@shared/markdown-links";
+import { formatLocalFileLink, isLocalPathOrFileUrl } from "@shared/markdown-links";
 
 /**
- * Normalizes LaTeX delimiters (`\[...\]`, `\(...\)`) and local `file://`
- * markdown links outside fenced code blocks and inline code spans so
- * Streamdown/rehype-harden renders file citations cleanly without `[blocked]`.
+ * Normalizes LaTeX delimiters (`\[...\]`, `\(...\)`) and local file
+ * markdown links (`file://...`, `/home/.../a.ts:50`, `./a.ts`) outside fenced
+ * code blocks and inline code spans so Streamdown/rehype-harden renders file
+ * citations cleanly without `[blocked]`.
  */
 export function normalizeStreamdownMarkdown(md: string, workspaceRoot?: string): string {
   if (!md) return "";
@@ -38,10 +39,11 @@ export function normalizeStreamdownMarkdown(md: string, workspaceRoot?: string):
       continue;
     }
 
-    // Rewrite `[`code`](file://...)` before splitting inline code spans so backticked labels aren't split apart.
+    // Rewrite `[`code`](file://... or /home/...)` before splitting inline code spans so backticked labels aren't split apart.
     const withBacktickedFileLinks = line.replace(
-      /(?<!!)\[(`[^`\n]+`)\]\((file:\/\/[^)\s]+)\)/gi,
-      (_full, label: string, url: string) => formatLocalFileLink(label, url, workspaceRoot),
+      /(?<!!)\[(`[^`\n]+`)\]\(([^)\s]+)\)/g,
+      (full, label: string, url: string) =>
+        isLocalPathOrFileUrl(url) ? formatLocalFileLink(label, url, workspaceRoot) : full,
     );
 
     const parts = withBacktickedFileLinks.split(/(`[^`]*`)/g);
@@ -52,8 +54,9 @@ export function normalizeStreamdownMarkdown(md: string, workspaceRoot?: string):
           .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
           .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`)
           .replace(
-            /(?<!!)\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/gi,
-            (_full, label: string, url: string) => formatLocalFileLink(label, url, workspaceRoot),
+            /(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/g,
+            (full, label: string, url: string) =>
+              isLocalPathOrFileUrl(url) ? formatLocalFileLink(label, url, workspaceRoot) : full,
           );
       })
       .join("");

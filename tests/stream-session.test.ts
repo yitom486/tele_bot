@@ -413,4 +413,79 @@ describe("TelegramStreamTurn heartbeat & stop cancellation", () => {
     await turn.finish({ ok: true });
     expect(savedSegments).toEqual(lastSegs);
   });
+
+  test("handles Codex/Claude interleaved narration -> tool -> thought -> answer without gluing paragraphs or locking phase", async () => {
+    const phases: string[] = [];
+    let finalAnswer = "";
+    const mockApi = {
+      sendRichMessageDraft: async () => true,
+      sendChatAction: async () => true,
+      sendRichMessage: async () => ({ message_id: 2100 }),
+    } as unknown as Api<RawApi>;
+
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1], streamThrottleMs: 50 },
+    });
+    const view = {
+      record: {
+        id: "sess-codex-interleave",
+        runtimeId: "codex-acp",
+        approvalMode: "auto_all",
+        showThinking: true,
+        showTools: true,
+      },
+      runtimeName: "ChatGPT",
+      meta: { modelLabel: "codex/gpt-6.2-sol", thinkingLabel: "high", modeLabel: "auto" },
+    } as unknown as SessionRuntimeView;
+
+    const turn = new TelegramStreamTurn({
+      api: mockApi,
+      config,
+      view,
+      chatId: 100,
+      threadId: 12,
+      registry: new ActiveTurnRegistry(),
+      onCancelRequested: async () => undefined,
+      onLiveDelta: (delta) => {
+        phases.push(delta.phase);
+      },
+      onTurnFinished: (saved) => {
+        finalAnswer = saved?.answerMarkdown ?? "";
+      },
+      repo: {
+        saveTurnRecord: (input: { answerMarkdown: string }) => {
+          finalAnswer = input.answerMarkdown;
+          return { ...input, id: "t-interleave", createdAt: Date.now() };
+        },
+      } as unknown as ConstructorParameters<typeof TelegramStreamTurn>[0]["repo"],
+    });
+
+    turn.start();
+    turn.onEvent({ type: "message_delta", sessionId: "sess-codex-interleave", text: "我会先检查本地改动。" });
+    turn.onEvent({
+      type: "tool_call",
+      sessionId: "sess-codex-interleave",
+      toolCallId: "exec-1",
+      title: "git status",
+      kind: "execute",
+      status: "in_progress",
+    });
+    turn.onEvent({ type: "thought_delta", sessionId: "sess-codex-interleave", text: "Checking diff" });
+    turn.onEvent({
+      type: "tool_call_update",
+      sessionId: "sess-codex-interleave",
+      toolCallId: "exec-1",
+      status: "completed",
+    });
+    turn.onEvent({ type: "message_delta", sessionId: "sess-codex-interleave", text: "检查完成，没有回归。" });
+
+    await turn.finish({ ok: true });
+
+    // Phase must dynamically transition back to tooling and thinking even after opening narration
+    expect(phases).toContain("answering");
+    expect(phases).toContain("tooling");
+    expect(phases).toContain("thinking");
+    // Paragraphs separated by tool/thought segments must not glue together without spacing
+    expect(finalAnswer).toBe("我会先检查本地改动。\n\n检查完成，没有回归。");
+  });
 });

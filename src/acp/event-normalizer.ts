@@ -5,6 +5,21 @@ import { extractTextFromContent } from "./compatibility";
 
 export type { NormalizedAgentEvent };
 
+const MAX_TOOL_TITLE_CHARS = 92;
+
+function compactToolTitle(rawTitle: string): { title: string; overflowDetail?: string } {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return { title: "Tool Call" };
+  const singleLine = trimmed.replace(/\s+/g, " ");
+  if (singleLine.length <= MAX_TOOL_TITLE_CHARS && !trimmed.includes("\n")) {
+    return { title: singleLine };
+  }
+  return {
+    title: `${singleLine.slice(0, MAX_TOOL_TITLE_CHARS - 1).trimEnd()}…`,
+    overflowDetail: trimmed.slice(0, 1200),
+  };
+}
+
 function extractToolDetail(update: Record<string, unknown>): string | undefined {
   const parts: string[] = [];
   if (Array.isArray(update.content)) {
@@ -63,7 +78,9 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
 
     case "tool_call": {
       const toolCallId = typeof u.toolCallId === "string" ? u.toolCallId : String(u.id ?? "");
-      const title = typeof u.title === "string" ? u.title : "Tool Call";
+      const rawTitle = typeof u.title === "string" ? u.title : "Tool Call";
+      const { title, overflowDetail } = compactToolTitle(rawTitle);
+      const detail = extractToolDetail(u) ?? overflowDetail;
       return {
         type: "tool_call",
         sessionId,
@@ -71,20 +88,22 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
         title,
         kind: typeof u.kind === "string" ? u.kind : undefined,
         status: typeof u.status === "string" ? u.status : "pending",
+        ...(detail ? { detail } : {}),
         rawInput: u.rawInput,
       };
     }
 
     case "tool_call_update": {
       const toolCallId = typeof u.toolCallId === "string" ? u.toolCallId : String(u.id ?? "");
+      const compacted = typeof u.title === "string" ? compactToolTitle(u.title) : null;
       return {
         type: "tool_call_update",
         sessionId,
         toolCallId,
-        title: typeof u.title === "string" ? u.title : undefined,
+        title: compacted?.title,
         kind: typeof u.kind === "string" ? u.kind : undefined,
         status: typeof u.status === "string" ? u.status : undefined,
-        detail: extractToolDetail(u),
+        detail: extractToolDetail(u) ?? compacted?.overflowDetail,
       };
     }
 

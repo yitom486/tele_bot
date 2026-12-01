@@ -71,23 +71,26 @@ export class TurnStreamCoordinator {
   start(): void {
     this.emitLiveDelta();
     this.deps.delivery?.onStart?.(this.buildSnapshot(this.phase));
-
-    const tickMs = this.deps.thinkingTickMs ?? 2000;
-    if (tickMs > 0) {
-      this.thinkingTickTimer = setInterval(() => {
-        if (this.finished || this.answerMarkdown.trim()) {
-          this.stopThinkingTickTimer();
-          return;
-        }
-        this.emitLiveDelta();
-        this.deps.delivery?.onTick?.(this.buildSnapshot(this.phase));
-      }, tickMs);
-      this.thinkingTickTimer.unref?.();
-    }
+    this.startThinkingTickTimer();
   }
 
   markCancelledByUser(): void {
     this.cancelledByUser = true;
+  }
+
+  private startThinkingTickTimer(): void {
+    if (this.finished || this.thinkingTickTimer) return;
+    const tickMs = this.deps.thinkingTickMs ?? 2000;
+    if (tickMs <= 0) return;
+    this.thinkingTickTimer = setInterval(() => {
+      if (this.finished || this.phase === "answering") {
+        this.stopThinkingTickTimer();
+        return;
+      }
+      this.emitLiveDelta();
+      this.deps.delivery?.onTick?.(this.buildSnapshot(this.phase));
+    }, tickMs);
+    this.thinkingTickTimer.unref?.();
   }
 
   private stopThinkingTickTimer(): void {
@@ -182,6 +185,7 @@ export class TurnStreamCoordinator {
     }
     this.ensureToolSegment(id);
     this.phase = "tooling";
+    this.startThinkingTickTimer();
     this.scheduleDeferredPersist();
     this.emitLiveDelta();
     this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
@@ -194,7 +198,8 @@ export class TurnStreamCoordinator {
       case "thought_delta": {
         this.thoughtText += event.text;
         const segmentDelta = this.appendTextSegment("thought", event.text);
-        if (!this.answerMarkdown) this.phase = "thinking";
+        this.phase = "thinking";
+        this.startThinkingTickTimer();
         this.scheduleDeferredPersist();
         this.emitLiveDelta({ thoughtDelta: event.text, segmentDelta });
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
@@ -202,12 +207,20 @@ export class TurnStreamCoordinator {
       }
 
       case "message_delta": {
-        this.answerMarkdown += event.text;
+        const prevSeg = this.segments[this.segments.length - 1];
+        const needsParagraphBreak =
+          this.answerMarkdown.length > 0 &&
+          prevSeg !== undefined &&
+          prevSeg.type !== "text" &&
+          !/\n\s*\n$/.test(this.answerMarkdown) &&
+          !/^\s*\n/.test(event.text);
+        const answerDelta = needsParagraphBreak ? `\n\n${event.text}` : event.text;
+        this.answerMarkdown += answerDelta;
         const segmentDelta = this.appendTextSegment("text", event.text);
         this.phase = "answering";
         this.stopThinkingTickTimer();
         this.scheduleDeferredPersist();
-        this.emitLiveDelta({ answerDelta: event.text, segmentDelta });
+        this.emitLiveDelta({ answerDelta, segmentDelta });
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }
@@ -241,14 +254,19 @@ export class TurnStreamCoordinator {
             title: event.title,
             kind: event.kind,
             status: event.status,
+            ...(event.detail ? { detail: event.detail } : {}),
           });
         } else {
           this.tools[idx].title = event.title || this.tools[idx].title;
           this.tools[idx].kind = event.kind ?? this.tools[idx].kind;
           this.tools[idx].status = event.status;
+          if (event.detail && !this.tools[idx].detail) {
+            this.tools[idx].detail = event.detail;
+          }
         }
         this.ensureToolSegment(event.toolCallId);
-        if (!this.answerMarkdown) this.phase = "tooling";
+        this.phase = "tooling";
+        this.startThinkingTickTimer();
         this.scheduleDeferredPersist();
         this.emitLiveDelta();
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
@@ -273,6 +291,10 @@ export class TurnStreamCoordinator {
           if (event.detail) this.tools[idx].detail = event.detail;
         }
         this.ensureToolSegment(event.toolCallId);
+        if (event.status === "in_progress" || event.status === "pending") {
+          this.phase = "tooling";
+          this.startThinkingTickTimer();
+        }
         this.scheduleDeferredPersist();
         this.emitLiveDelta();
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));

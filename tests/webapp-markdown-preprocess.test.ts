@@ -34,4 +34,22 @@ describe("normalizeStreamdownMarkdown", () => {
     expect(out).toContain("![pic](file:///tmp/a.png)");
     expect(out).toContain("[inside-fence.ts](file:///tmp/inside.ts#L1)");
   });
+
+  test("rewrites Codex/Claude bare POSIX paths with :line suffixes while keeping web routes intact", () => {
+    const input = [
+      "查看 [SDK 会话选项](/home/tty123/projects/montree/docs/api-reference.md:50)",
+      "和 [`runner.ts`](/Users/dev/app/src/runner.ts:12-28)",
+      "以及 [Web Docs](/docs/getting-started).",
+    ].join(" ");
+
+    const outNoRoot = normalizeStreamdownMarkdown(input);
+    expect(outNoRoot).toContain("SDK 会话选项 (`api-reference.md:50`)");
+    expect(outNoRoot).toContain("`runner.ts:12-28`");
+    expect(outNoRoot).toContain("[Web Docs](/docs/getting-started)");
+    expect(outNoRoot).not.toContain("/home/tty123/");
+    expect(outNoRoot).not.toContain("/Users/dev/");
+
+    const outWithRoot = normalizeStreamdownMarkdown(input, "/home/tty123/projects/montree");
+    expect(outWithRoot).toContain("SDK 会话选项 (`docs/api-reference.md:50`)");
+  });
 });
