@@ -49,8 +49,10 @@ import {
   ArrowUpIcon,
   AudioLinesIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  ChevronUpIcon,
   CopyIcon,
   DownloadIcon,
   MicIcon,
@@ -815,6 +817,93 @@ const MessageFile: FileMessagePartComponent = (part) => {
   );
 };
 
+const USER_TEXT_COLLAPSE_LINES = 10;
+
+const UserTextPart: TextMessagePartComponent = ({ text }) => {
+  const [expanded, setExpanded] = useState(false);
+  const [isCollapsible, setIsCollapsible] = useState(false);
+  const textRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      if (!expanded) {
+        setIsCollapsible(el.scrollHeight > el.clientHeight + 2);
+      } else {
+        const computedLineHeight = parseFloat(getComputedStyle(el).lineHeight) || 24;
+        setIsCollapsible(el.scrollHeight > computedLineHeight * USER_TEXT_COLLAPSE_LINES + 4);
+      }
+    };
+
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, expanded]);
+
+  if (!text) return null;
+
+  const canClickToExpand = isCollapsible && !expanded;
+
+  return (
+    <div data-slot="aui_user-message-text" className="min-w-0">
+      <div
+        className={cn("relative", canClickToExpand && "cursor-pointer")}
+        onClick={
+          canClickToExpand
+            ? () => {
+                if (window.getSelection()?.toString()) return;
+                setExpanded(true);
+              }
+            : undefined
+        }
+      >
+        <div
+          ref={textRef}
+          className={cn(
+            "whitespace-pre-wrap wrap-break-word leading-[1.5]",
+            !expanded && "max-h-[15em] overflow-hidden line-clamp-[10]",
+          )}
+        >
+          {text}
+        </div>
+        {canClickToExpand && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-muted via-muted/75 to-transparent"
+          />
+        )}
+      </div>
+
+      {isCollapsible && (
+        <div className="mt-1.5 flex justify-end border-t border-foreground/10 pt-1">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? (
+              <>
+                <span>收起</span>
+                <ChevronUpIcon className="size-3.5" />
+              </>
+            ) : (
+              <>
+                <span>展开全文</span>
+                <ChevronDownIcon className="size-3.5" />
+              </>
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const UserFilePart: FileMessagePartComponent = (part) => (
   <div data-slot="aui_user-message-file" className="py-1">
     <MessageFile {...part} />
@@ -826,6 +915,12 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
     <MessageImage {...part} />
   </div>
 );
+
+const USER_MESSAGE_PARTS_COMPONENTS = {
+  Text: UserTextPart,
+  File: UserFilePart,
+  Image: UserImagePart,
+};
 
 const UserMessage: FC = () => {
   return (
@@ -842,9 +937,7 @@ const UserMessage: FC = () => {
           data-slot="message-bubble-content"
           className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden"
         >
-          <MessagePrimitive.Parts
-            components={{ File: UserFilePart, Image: UserImagePart }}
-          />
+          <MessagePrimitive.Parts components={USER_MESSAGE_PARTS_COMPONENTS} />
         </div>
         <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">
           <UserActionBar />
