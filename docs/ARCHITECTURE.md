@@ -6,7 +6,7 @@
 
 ## 1. 系统定位：将 Telegram 打造为多层 AI Agent 交互平台
 
-`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.2.2` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
+`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.3.1` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
 
 | 优先级 | Telegram / Web 能力 | 典型应用场景 | 对应模块 |
 | :---: | :--- | :--- | :--- |
@@ -196,7 +196,7 @@ sequenceDiagram
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
-5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.2.2` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时。
+5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.3.1` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流。
 6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端断线重连后在 WebSocket `hello` 帧中立即收到属于自己的进行中流状态；同时 `/ws` 支持 20s 双向应用层 `ping`/`pong` 心跳、切回前台/发消息即时探活，以及前端 15s 无增量自动 REST 校准看门狗（`useTurnStalenessWatchdog`），彻底避免移动端 WebView 假连接卡住回复；无论回合成功、被 `/stop` 中断或异常失败，`finally` 路径必然触发 `turn.finished`。
 
 ---
@@ -224,6 +224,7 @@ flowchart TD
 ```
 
 - **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
+- **能力感知默认 Code Mode（PTC）与可插拔 MCP 扩展缝**：新会话通过 `session.defaultCodeMode: "on"` 默认请求 ACP 原生 PTC，仅当目标 Agent 在 `initialize` 中声明 `_meta.toolsMode.values` 含 `'ptc'` 时实际下发，未声明则零副作用忽略；`codex-acp` 可按需开启 `isolatedCodexCodeModeHome` 自动制备隔离的 `dataDir/codex-home` 启用 `code_mode = true`。同时 `SessionManager` 通过 `McpProviderPort` 端口合并平台 `config.mcp.servers`、运行时 `mcpServers` 与外部动态 MCP 代理/健康监视器，为未来统一挂载多业务 MCP 与 `@earendil-works/pi-codemode` 沙箱编排预留干净的六边形插件边界。
 - **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话仍可通过 `/approval`、Widget 或 Mini App 改为 `auto_readonly` / `ask`。
 - **入站适配器的务实折中**：Telegram handlers / `PanelManager` 会直接调用 `SessionManager`（打开会话、改配置、鉴权、取运行时视图），而不全部经由入站端口；HTTP 路径则走用例端口。`AcpRuntimeAdapter` 本身仍将 `SessionManager` 适配为 `AgentRuntimePort`。
 - **优雅关闭保障**：进程收到 `SIGINT` / `SIGTERM` 时，`container.dispose()` 会依次停止 HTTP/WS 服务、清理 Mermaid 缓存资源、调用 `sessionManager.disposeAll()` 终止所有子进程并关闭 SQLite 连接。

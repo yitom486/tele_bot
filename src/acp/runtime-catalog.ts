@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
   BUILTIN_ACP_RUNTIMES,
+  DEFAULT_RUNTIME_REGISTRY,
   emptyAcpAuthPreflight,
-  findBuiltinAcpRuntime,
-  getRuntimePlugin,
+  getAcpRuntime,
   type AcpAuthPreflight,
   type AcpRuntimeInfo,
+  type AcpRuntimeSupportTier,
 } from "@yitom/acp-client";
 import type { AppConfig, RuntimeOverrideConfig } from "../config/schema";
 
@@ -27,6 +28,8 @@ export interface RuntimeAvailability {
   auth: AcpAuthPreflight;
   authReady: boolean;
   authHint?: string;
+  supportTier?: AcpRuntimeSupportTier;
+  verifiedVersions?: readonly string[];
 }
 
 export function createAntigravityCliRuntimeInfo(): AcpRuntimeInfo {
@@ -43,7 +46,7 @@ export function createAntigravityCliRuntimeInfo(): AcpRuntimeInfo {
 
 export function resolveRuntimeInfo(runtimeId: string, override?: RuntimeOverrideConfig): AcpRuntimeInfo | null {
   const builtin =
-    findBuiltinAcpRuntime(runtimeId) ??
+    getAcpRuntime(runtimeId) ??
     (runtimeId === "antigravity-cli" ? createAntigravityCliRuntimeInfo() : undefined);
 
   if (!builtin) {
@@ -82,7 +85,7 @@ export function listAllRuntimeEntries(config: AppConfig): ResolvedRuntimeEntry[]
     const info = resolveRuntimeInfo(id, override);
     if (!info) return;
     seen.add(id);
-    const isBuiltin = Boolean(findBuiltinAcpRuntime(id) || id === "antigravity-cli");
+    const isBuiltin = Boolean(getAcpRuntime(id) || id === "antigravity-cli");
     entries.push({
       info,
       override,
@@ -139,7 +142,7 @@ export function checkRuntimeAvailability(
   const info = resolveRuntimeInfo(runtimeId, override);
   if (!info) return null;
 
-  const plugin = getRuntimePlugin(runtimeId);
+  const plugin = DEFAULT_RUNTIME_REGISTRY.resolve(runtimeId);
   const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(override?.env ?? {}) };
 
   let commandFound = false;
@@ -189,5 +192,7 @@ export function checkRuntimeAvailability(
     auth,
     authReady,
     authHint: info.authHint,
+    supportTier: info.supportTier,
+    verifiedVersions: info.verifiedVersions,
   };
 }

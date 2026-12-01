@@ -651,4 +651,388 @@ describe("SessionManager isolation & approval routing", () => {
     await manager.disposeAll();
     db.close();
   });
+
+  test("forwards terminalEnv filters, maxReadBytes, processScopeKey, reuseWarmProcess, and suppressReplayUpdates", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+      session: { reuseWarmProcess: true },
+      runtimes: {
+        defaultRuntime: "codex-acp",
+        enabled: ["codex-acp"],
+        overrides: {
+          "codex-acp": {
+            maxReadBytes: 262_144,
+            terminalEnv: {
+              policy: "minimal",
+              allowedEnvKeys: ["CUSTOM_SAFE_VAR"],
+              blockedEnvKeys: ["EXTRA_SECRET"],
+            },
+          },
+        },
+      },
+    });
+
+    const spawnedOptions: AcpClientOptions[] = [];
+    const createSessionOpts: unknown[] = [];
+    const manager = new SessionManager(
+      config,
+      repo,
+      {},
+      (opts) => {
+        spawnedOptions.push(opts);
+        return {
+          isConnected: true,
+          currentStatus: "connected",
+          initializeResponse: { protocolVersion: 1, agentCapabilities: {} } as any,
+          resourceReport: null,
+          connect: async () => ({
+            ok: true,
+            value: { status: "connected", init: { protocolVersion: 1, agentCapabilities: {} } as any },
+          }),
+          createSession: async (cOpts) => {
+            createSessionOpts.push(cOpts);
+            return {
+              ok: true,
+              value: {
+                sessionId: "acp-scope-1",
+                restoreMethod: "new",
+                configOptions: [],
+                availableCommands: [],
+                prompt: async () => ({ ok: true, value: {} }),
+                cancel: async () => ({ ok: true, value: undefined }),
+                setConfigOption: async () => ({ ok: true, value: {} }),
+                getQuota: async () => null,
+              } as unknown as AcpSessionHandle,
+            };
+          },
+          getQuota: async () => null,
+          getAvailableCommands: () => [],
+          disconnect: async () => undefined,
+        };
+      },
+    );
+
+    const session = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 201,
+      runtimeId: "codex-acp",
+      workspaceRoot: process.cwd(),
+      title: "env-scope",
+    });
+
+    const res = await manager.openOrRestoreSession(session.id);
+    expect(res.ok).toBe(true);
+    expect(spawnedOptions).toHaveLength(1);
+    const opts = spawnedOptions[0]!;
+    expect(opts.processScopeKey).toBe(`tele_bot:${session.id}`);
+    expect(opts.reuseWarmProcess).toBe(true);
+    expect(opts.maxReadBytes).toBe(262_144);
+    expect(opts.terminalEnv?.policy).toBe("minimal");
+    expect(opts.terminalEnv?.allowedEnvKeys).toEqual(["CUSTOM_SAFE_VAR"]);
+    expect(opts.terminalEnv?.blockedEnvKeys).toEqual(
+      expect.arrayContaining([
+        "TELEGRAM_BOT_TOKEN",
+        "TUNNEL_TOKEN",
+        "CLOUDFLARE_TUNNEL_TOKEN",
+        "EXTRA_SECRET",
+      ]),
+    );
+    expect(opts.terminalEnv?.envFilter?.("TELEGRAM_BOT_TOKEN", "x")).toBe(false);
+    expect(opts.terminalEnv?.envFilter?.("TELE_BOT_WEBHOOK_SECRET", "x")).toBe(false);
+    expect(opts.terminalEnv?.envFilter?.("TUNNEL_TOKEN", "x")).toBe(false);
+    expect(opts.terminalEnv?.envFilter?.("OPENAI_API_KEY", "sk-test")).toBe(true);
+    expect((createSessionOpts[0] as any)?.suppressReplayUpdates).toBe(true);
+
+    await manager.disposeAll();
+    db.close();
+  });
+
+  test("gates onBeforeTerminalCreate across auto_all, auto_readonly/ask, missing prompt handler, and cancellation", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+    });
+
+    const spawnedOptions: AcpClientOptions[] = [];
+    let promptDecision: "allow" | "deny" | "wait_abort" = "allow";
+    let promptCalls = 0;
+
+    const createManager = (withPromptHandler: boolean) =>
+      new SessionManager(
+        config,
+        repo,
+        withPromptHandler
+          ? {
+              onPermissionPrompt: async (req) => {
+                promptCalls += 1;
+                if (promptDecision === "allow") {
+                  return { outcome: "selected", optionId: "allow_once" };
+                }
+                if (promptDecision === "deny") {
+                  return { outcome: "cancelled" };
+                }
+                return new Promise((resolve) => {
+                  req.signal.addEventListener("abort", () => resolve({ outcome: "cancelled" }), {
+                    once: true,
+                  });
+                });
+              },
+            }
+          : {},
+        (opts) => {
+          spawnedOptions.push(opts);
+          return {
+            isConnected: true,
+            currentStatus: "connected",
+            initializeResponse: { protocolVersion: 1, agentCapabilities: {} } as any,
+            resourceReport: null,
+            connect: async () => ({
+              ok: true,
+              value: { status: "connected", init: { protocolVersion: 1, agentCapabilities: {} } as any },
+            }),
+            createSession: async () => ({
+              ok: true,
+              value: {
+                sessionId: `acp-term-${spawnedOptions.length}`,
+                restoreMethod: "new",
+                configOptions: [],
+                availableCommands: [],
+                prompt: async () => ({ ok: true, value: {} }),
+                cancel: async () => ({ ok: true, value: undefined }),
+                setConfigOption: async () => ({ ok: true, value: {} }),
+                getQuota: async () => null,
+              } as unknown as AcpSessionHandle,
+            }),
+            getQuota: async () => null,
+            getAvailableCommands: () => [],
+            disconnect: async () => undefined,
+          };
+        },
+      );
+
+    // 1. Without prompt handler: auto_all allows, ask denies cleanly
+    const mgrNoPrompt = createManager(false);
+    const sAuto = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 202,
+      runtimeId: "codex-acp",
+      workspaceRoot: process.cwd(),
+      title: "term-auto",
+      approvalMode: "auto_all",
+    });
+    const sAskNoPrompt = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 203,
+      runtimeId: "codex-acp",
+      workspaceRoot: process.cwd(),
+      title: "term-ask-no-handler",
+      approvalMode: "ask",
+    });
+    await mgrNoPrompt.openOrRestoreSession(sAuto.id);
+    await mgrNoPrompt.openOrRestoreSession(sAskNoPrompt.id);
+
+    const autoRes = await spawnedOptions[0]!.callbacks?.onBeforeTerminalCreate?.({
+      sessionId: "acp-term-1",
+      command: "ls",
+      workspaceRoot: process.cwd(),
+      signal: new AbortController().signal,
+    });
+    expect(autoRes).toEqual({ allowed: true });
+
+    const noPromptDeny = await spawnedOptions[1]!.callbacks?.onBeforeTerminalCreate?.({
+      sessionId: "acp-term-2",
+      command: "rm",
+      args: ["-rf", "foo"],
+      workspaceRoot: process.cwd(),
+      signal: new AbortController().signal,
+    });
+    expect(noPromptDeny?.allowed).toBe(false);
+    await mgrNoPrompt.disposeAll();
+
+    // 2. With prompt handler: auto_readonly & ask trigger prompt; cancelTurn aborts pending approval
+    const mgrWithPrompt = createManager(true);
+    const sReadonly = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 204,
+      runtimeId: "codex-acp",
+      workspaceRoot: process.cwd(),
+      title: "term-readonly",
+      approvalMode: "auto_readonly",
+    });
+    await mgrWithPrompt.openOrRestoreSession(sReadonly.id);
+    const termCb = spawnedOptions[2]!.callbacks?.onBeforeTerminalCreate!;
+
+    promptDecision = "allow";
+    expect(
+      await termCb({
+        sessionId: "acp-term-3",
+        command: "bun",
+        args: ["test"],
+        workspaceRoot: process.cwd(),
+        signal: new AbortController().signal,
+      }),
+    ).toEqual({ allowed: true });
+
+    promptDecision = "deny";
+    const denied = await termCb({
+      sessionId: "acp-term-3",
+      command: "bun",
+      args: ["test"],
+      workspaceRoot: process.cwd(),
+      signal: new AbortController().signal,
+    });
+    expect(denied?.allowed).toBe(false);
+
+    mgrWithPrompt.setApprovalMode(sReadonly.id, "ask");
+    promptDecision = "wait_abort";
+    const pendingPromise = termCb({
+      sessionId: "acp-term-3",
+      command: "echo",
+      args: ["hi"],
+      workspaceRoot: process.cwd(),
+      signal: new AbortController().signal,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    await mgrWithPrompt.cancelTurn(sReadonly.id);
+    const abortedRes = await pendingPromise;
+    expect(abortedRes?.allowed).toBe(false);
+    expect(promptCalls).toBe(3);
+
+    await mgrWithPrompt.disposeAll();
+    db.close();
+  });
+
+  test("handles ACP v1 url elicitation, onElicitationComplete, required form decline, logout, and onLog", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [1] },
+    });
+
+    const spawnedOptions: AcpClientOptions[] = [];
+    let elicitationPromptMode: "accept" | "wait_complete" = "accept";
+
+    const manager = new SessionManager(
+      config,
+      repo,
+      {
+        onPermissionPrompt: async (req) => {
+          if (elicitationPromptMode === "accept") {
+            return { outcome: "selected", optionId: "accept" };
+          }
+          return new Promise((resolve) => {
+            req.signal.addEventListener("abort", () => resolve({ outcome: "cancelled" }), {
+              once: true,
+            });
+          });
+        },
+      },
+      (opts) => {
+        spawnedOptions.push(opts);
+        return {
+          isConnected: true,
+          currentStatus: "connected",
+          initializeResponse: { protocolVersion: 1, agentCapabilities: {} } as any,
+          resourceReport: null,
+          connect: async () => ({
+            ok: true,
+            value: { status: "connected", init: { protocolVersion: 1, agentCapabilities: {} } as any },
+          }),
+          createSession: async () => ({
+            ok: true,
+            value: {
+              sessionId: "acp-elicit-1",
+              restoreMethod: "new",
+              configOptions: [],
+              availableCommands: [],
+              prompt: async () => ({ ok: true, value: {} }),
+              cancel: async () => ({ ok: true, value: undefined }),
+              setConfigOption: async () => ({ ok: true, value: {} }),
+              getQuota: async () => ({ runtimeId: "codex-acp", status: "ok", updatedAt: Date.now() }),
+            } as unknown as AcpSessionHandle,
+          }),
+          getQuota: async () => ({ runtimeId: "codex-acp", status: "ok", updatedAt: Date.now() }),
+          getAvailableCommands: () => [],
+          logout: async () => ({ ok: true, value: undefined }),
+          disconnect: async () => undefined,
+        };
+      },
+    );
+
+    const session = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 205,
+      runtimeId: "codex-acp",
+      workspaceRoot: process.cwd(),
+      title: "elicit-logout",
+    });
+
+    await manager.openOrRestoreSession(session.id);
+    const opts = spawnedOptions[0]!;
+    expect(opts.hostCapabilities?.elicitation).toEqual({ form: false, url: true });
+
+    // URL elicitation accept
+    elicitationPromptMode = "accept";
+    const urlAccept = await opts.callbacks?.onElicitationRequest?.({
+      sessionId: "acp-elicit-1",
+      mode: "url",
+      message: "Please authorize via link",
+      params: { url: "https://example.com/auth", elicitationId: "el-1" },
+      signal: new AbortController().signal,
+    });
+    expect(urlAccept).toEqual({ action: "accept" });
+
+    // Required-field form elicitation safely declines without prompting
+    const formDecline = await opts.callbacks?.onElicitationRequest?.({
+      sessionId: "acp-elicit-1",
+      mode: "form",
+      message: "Fill required fields",
+      params: { requestedSchema: { required: ["apiKey"] } },
+      signal: new AbortController().signal,
+    });
+    expect(formDecline).toEqual({ action: "decline" });
+
+    // onElicitationComplete resolves waiting URL elicitation as accept
+    elicitationPromptMode = "wait_complete";
+    const waitingPromise = opts.callbacks?.onElicitationRequest?.({
+      sessionId: "acp-elicit-1",
+      mode: "url",
+      message: "Complete browser flow",
+      params: { url: "https://example.com/oauth", elicitationId: "el-2" },
+      signal: new AbortController().signal,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    opts.callbacks?.onElicitationComplete?.({ elicitationId: "el-2" });
+    expect(await waitingPromise).toEqual({ action: "accept" });
+
+    // onLog records warn and mcp.recovery.* to event_log
+    opts.callbacks?.onLog?.("warn", "Warm process handshake failed", { retry: 1 });
+    opts.callbacks?.onLog?.("info", "mcp.recovery.discovered", { sessionId: "acp-elicit-1" });
+    opts.callbacks?.onLog?.("info", "debug.ignored");
+
+    // logout clears cached quota and appends auth_logout event
+    expect(manager.getRuntimeView(session.id)?.quota).not.toBeNull();
+    const logoutRes = await manager.logout(session.id);
+    expect(logoutRes.ok).toBe(true);
+    expect(manager.getRuntimeView(session.id)?.quota).toBeNull();
+
+    const logs = repo.listEventLogs(session.id, 20);
+    expect(logs.some((l) => l.kind === "elicitation_request")).toBe(true);
+    expect(logs.some((l) => l.kind === "elicitation_complete")).toBe(true);
+    expect(logs.some((l) => l.kind === "acp:warn")).toBe(true);
+    expect(logs.some((l) => l.kind === "acp:info" && l.summary === "mcp.recovery.discovered")).toBe(true);
+    expect(logs.some((l) => l.kind === "acp:info" && l.summary === "debug.ignored")).toBe(false);
+    expect(logs.some((l) => l.kind === "auth_logout")).toBe(true);
+
+    await manager.disposeAll();
+    db.close();
+  });
 });

@@ -23,12 +23,25 @@ export const ResourcesConfigSchema = z.object({
 
 export const McpServerConfigSchema = z.record(z.unknown());
 
+export const ElicitationCapabilitiesSchema = z.object({
+  form: z.boolean().optional(),
+  url: z.boolean().optional(),
+});
+
 export const HostCapabilitiesSchema = z.object({
   readTextFile: z.boolean().optional(),
   writeTextFile: z.boolean().optional(),
   terminal: z.boolean().optional(),
+  elicitation: ElicitationCapabilitiesSchema.optional(),
 });
 export type HostCapabilitiesConfig = z.infer<typeof HostCapabilitiesSchema>;
+
+export const TerminalEnvConfigSchema = z.object({
+  policy: z.enum(["inherit", "minimal"]).default("inherit"),
+  allowedEnvKeys: z.array(z.string().min(1)).default([]),
+  blockedEnvKeys: z.array(z.string().min(1)).default([]),
+});
+export type TerminalEnvConfig = z.infer<typeof TerminalEnvConfigSchema>;
 
 export const RuntimeOverrideSchema = z.object({
   name: z.string().min(1).optional(),
@@ -41,8 +54,11 @@ export const RuntimeOverrideSchema = z.object({
   proxy: ProxySettingsSchema.partial().optional(),
   resources: ResourcesConfigSchema.optional(),
   hostCapabilities: HostCapabilitiesSchema.optional(),
+  terminalEnv: TerminalEnvConfigSchema.optional(),
+  maxReadBytes: z.number().int().positive().optional(),
   mcpServers: z.array(McpServerConfigSchema).default([]),
   codeMode: CodeModeSchema.optional(),
+  isolatedCodexCodeModeHome: z.boolean().optional(),
   defaultConfigOptions: z.record(z.union([z.string(), z.boolean()])).default({}),
 });
 export type RuntimeOverrideConfig = z.infer<typeof RuntimeOverrideSchema>;
@@ -115,7 +131,18 @@ export const SessionConfigSchema = z.object({
   showThinkingDefault: z.boolean().default(false),
   showToolsDefault: z.boolean().default(false),
   maxSavedTurnsPerSession: z.number().int().min(10).max(1000).default(100),
+  defaultCodeMode: CodeModeSchema.default("on"),
+  reuseWarmProcess: z.boolean().default(false),
 });
+
+export const McpOrchestrationModeSchema = z.enum(["off", "read-only", "full"]);
+export type McpOrchestrationMode = z.infer<typeof McpOrchestrationModeSchema>;
+
+export const McpPlatformConfigSchema = z.object({
+  servers: z.array(McpServerConfigSchema).default([]),
+  orchestrationMode: McpOrchestrationModeSchema.default("off"),
+});
+export type McpPlatformConfig = z.infer<typeof McpPlatformConfigSchema>;
 
 export const WebAppConfigSchema = z.object({
   enabled: z.boolean().default(true),
@@ -148,6 +175,7 @@ export const AppConfigSchema = z.object({
   media: MediaConfigSchema.default({}),
   workspaces: WorkspacesConfigSchema.default({}),
   runtimes: RuntimesConfigSchema.default({}),
+  mcp: McpPlatformConfigSchema.default({}),
   session: SessionConfigSchema.default({}),
   notifications: NotificationsConfigSchema.default({}),
   webapp: WebAppConfigSchema.default({}),

@@ -20,6 +20,7 @@ export type ShortActionPayload =
       panelKind?: "unified" | "config";
     }
   | { kind: "auth_do"; sessionId: string; methodId: string }
+  | { kind: "auth_logout"; sessionId: string }
   | { kind: "cmd_run"; sessionId: string; commandName: string }
   | { kind: "sess_switch"; sessionId: string };
 

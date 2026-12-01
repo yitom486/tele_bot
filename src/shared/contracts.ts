@@ -10,6 +10,7 @@ export type ExternalThreadId = string;
 
 export type ApprovalModeDto = "auto_all" | "auto_readonly" | "ask";
 export type CodeModeDto = "on" | "off";
+export type McpOrchestrationModeDto = "off" | "read-only" | "full";
 export type ConnectionStatusDto =
   | "idle"
   | "connecting"
@@ -83,6 +84,8 @@ export interface PendingPermissionDto {
   createdAt: number;
 }
 
+export type RuntimeSupportTierDto = "tier1-verified" | "tier2-contract" | "experimental";
+
 export interface RuntimeEntryDto {
   id: string;
   name: string;
@@ -91,6 +94,8 @@ export interface RuntimeEntryDto {
   isDefault: boolean;
   commandFound: boolean;
   authReady: boolean;
+  supportTier?: RuntimeSupportTierDto;
+  verifiedVersions?: string[];
 }
 
 export interface ContextUsageDto {

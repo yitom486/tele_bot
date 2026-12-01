@@ -318,7 +318,9 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
                 <SelectContent>
                   {runtimes.map((rt) => (
                     <SelectItem key={rt.id} value={rt.id}>
-                      {rt.name} ({rt.id}) {rt.commandFound ? "" : "⚠️"}
+                      {rt.name} ({rt.id})
+                      {rt.supportTier === "experimental" ? " [实验]" : ""}
+                      {rt.commandFound ? "" : " ⚠️"}
                     </SelectItem>
                   ))}
                 </SelectContent>

@@ -4,6 +4,7 @@ import type { Bot } from "grammy";
 import { SessionManager, type AcpClientFactory } from "../acp/session-manager";
 import { AcpRuntimeAdapter } from "../adapters/acp-runtime.adapter";
 import { BunTerminalAdapter } from "../adapters/bun-terminal.adapter";
+import { ConfigMcpProvider } from "../adapters/config-mcp.adapter";
 import { DevBypassWebAuthProvider } from "../adapters/dev-bypass-web-auth.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
 import { NoopChannelAdapter } from "../adapters/noop-channel.adapter";
@@ -37,6 +38,7 @@ import type {
   ChannelPluginPort,
   ChannelRegistryPort,
   EventBusPort,
+  McpProviderPort,
   SessionRepositoryPort,
   WebAuthProviderPort,
   WebAuthServicePort,
@@ -53,6 +55,7 @@ export interface CreateAppContainerOptions {
   bot?: Bot;
   channels?: ChannelPluginPort[];
   webAuthProviders?: WebAuthProviderPort[];
+  mcpProviders?: McpProviderPort[];
   acpClientFactory?: AcpClientFactory;
   mermaidRenderer?: MermaidRenderer | null;
   distDir?: string;
@@ -116,6 +119,10 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
         : null;
 
   let notificationServiceRef: NotificationService | null = null;
+  const mcpProviders: McpProviderPort[] = [
+    new ConfigMcpProvider(config),
+    ...(options.mcpProviders ?? []),
+  ];
 
   const sessionManager = new SessionManager(
     config,
@@ -132,6 +139,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
       },
     },
     options.acpClientFactory,
+    mcpProviders,
   );
 
   const runtimeAdapter = new AcpRuntimeAdapter(config, sessionManager);
@@ -260,6 +268,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     eventBus.clear();
     await mermaidRenderer?.dispose().catch(() => undefined);
     await sessionManager.disposeAll();
+    await Promise.allSettled(mcpProviders.map((provider) => provider.disposeAll?.()));
     db.close();
   };
 

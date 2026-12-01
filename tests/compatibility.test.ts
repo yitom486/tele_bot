@@ -1,16 +1,19 @@
 import { describe, expect, test } from "bun:test";
+import type { AcpClient, AcpSessionHandle } from "@yitom/acp-client";
 import {
   extractSessionMeta,
   formatAcpErrorWithGuidance,
   isReadOnlyToolCall,
+  logoutCompat,
   pickAutoApproveOptionId,
   probeRuntimeCapabilities,
+  setConfigOptionCompat,
 } from "../src/acp/compatibility";
 import { normalizeSessionUpdate } from "../src/acp/event-normalizer";
 import { resolveRuntimeInfo } from "../src/acp/runtime-catalog";
 
 describe("ACP compatibility & normalizer", () => {
-  test("resolves antigravity-cli custom runtime info on @yitom/acp-client@0.1.14", () => {
+  test("resolves antigravity-cli custom runtime info on @yitom/acp-client@^0.3.1", () => {
     const rt = resolveRuntimeInfo("antigravity-cli");
     expect(rt).not.toBeNull();
     expect(rt!.id).toBe("antigravity-cli");
@@ -128,5 +131,64 @@ describe("ACP compatibility & normalizer", () => {
       message: "Plain failure",
     });
     expect(plain).toBe("Plain failure");
+  });
+
+  test("logoutCompat delegates to client.logout() and handles missing method", async () => {
+    let called = false;
+    const okClient = {
+      logout: async () => {
+        called = true;
+        return { ok: true, value: undefined } as const;
+      },
+    } as unknown as AcpClient;
+    const res1 = await logoutCompat(okClient);
+    expect(called).toBe(true);
+    expect(res1.ok).toBe(true);
+
+    const unsupportedClient = {} as AcpClient;
+    const res2 = await logoutCompat(unsupportedClient);
+    expect(res2.ok).toBe(false);
+    if (!res2.ok) {
+      expect(res2.error.code).toBe("ACP_UNSUPPORTED");
+    }
+  });
+
+  test("setConfigOptionCompat falls back to handle.setMode on ACP_UNSUPPORTED for mode options", async () => {
+    let setModeCalledWith: string | undefined;
+    const fakeHandle = {
+      setConfigOption: async () => ({
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "unsupported" },
+      }),
+      setMode: async (modeId: string) => {
+        setModeCalledWith = modeId;
+        return { ok: true, value: {} };
+      },
+    } as unknown as AcpSessionHandle;
+
+    const currentOptions = [
+      {
+        configId: "mode",
+        name: "Mode",
+        category: "mode",
+        type: "select",
+        currentValue: "ask",
+        options: [
+          { value: "ask", name: "Ask" },
+          { value: "code", name: "Code" },
+        ],
+      },
+    ];
+
+    const res = await setConfigOptionCompat(fakeHandle, currentOptions, "mode", "code");
+    expect(res.ok).toBe(true);
+    expect(setModeCalledWith).toBe("code");
+    expect(res.updatedOptions[0]?.currentValue).toBe("code");
+  });
+
+  test("built-in runtime resolution exposes 0.3.x supportTier metadata", () => {
+    expect(resolveRuntimeInfo("codex-acp")?.supportTier).toBe("tier1-verified");
+    expect(resolveRuntimeInfo("claude")?.supportTier).toBe("tier2-contract");
+    expect(resolveRuntimeInfo("antigravity-cli")?.supportTier).toBe("tier2-contract");
   });
 });

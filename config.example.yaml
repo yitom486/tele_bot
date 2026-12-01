@@ -62,12 +62,24 @@ runtimes:
       #   readTextFile: true
       #   writeTextFile: false
       #   terminal: false
+      #   elicitation:
+      #     form: false
+      #     url: true
+      # Optional host terminal environment policy & max FS read size (acp-client 0.3.x)
+      # terminalEnv:
+      #   policy: "inherit" # "inherit" | "minimal"
+      #   allowedEnvKeys: []
+      #   blockedEnvKeys: []
+      # maxReadBytes: 524288
       defaultConfigOptions: {}
     opencode:
       name: "OpenCode"
       defaultConfigOptions: {}
     codex-acp:
       name: "ChatGPT (Codex)"
+      # Optional isolated CODEX_HOME under session.dataDir/codex-home with [features] code_mode = true
+      # (never modifies your ~/.codex; skipped if env.CODEX_HOME is set or session codeMode is off)
+      isolatedCodexCodeModeHome: false
       defaultConfigOptions: {}
     claude:
       name: "Claude"
@@ -75,6 +87,13 @@ runtimes:
     cursor-cli:
       name: "Cursor"
       defaultConfigOptions: {}
+
+# Optional platform-wide MCP servers & orchestration extension seam for all runtimes
+mcp:
+  # Default MCP server descriptors merged into every session (runtime overrides win on duplicate `name`)
+  servers: []
+  # Reserved orchestration policy for future host-side MCP proxies (off | read-only | full)
+  orchestrationMode: "off"
 
 session:
   # Intentional default: auto-approve all tool calls, including writes and command execution.
@@ -98,6 +117,11 @@ session:
   showToolsDefault: false
   # Maximum recent turns retained per session in SQLite (10..1000)
   maxSavedTurnsPerSession: 100
+  # Default ACP native Code Mode (PTC) preference for new sessions (automatically capability-gated
+  # on agentCapabilities._meta.toolsMode.values including 'ptc')
+  defaultCodeMode: "on"
+  # Optional warm process reuse scoped per session (acp-client 0.3.1+)
+  reuseWarmProcess: false
 
 notifications:
   notifyOnDisconnect: true

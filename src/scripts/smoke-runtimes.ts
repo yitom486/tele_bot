@@ -1,4 +1,4 @@
-import { ACP_CLIENT_VERSION, getRuntimePlugin } from "@yitom/acp-client";
+import { ACP_CLIENT_VERSION, DEFAULT_RUNTIME_REGISTRY } from "@yitom/acp-client";
 import { checkRuntimeAvailability } from "../acp/runtime-catalog";
 import { AppConfigSchema } from "../config/schema";
 import { measureControlPanelWidget } from "../telegram/widget-panel";
@@ -18,6 +18,7 @@ async function main(): Promise<void> {
     const avail = checkRuntimeAvailability(id, dummyConfig);
     console.log(`\n[Runtime: ${id}]`);
     console.log(`  name        : ${avail?.name}`);
+    console.log(`  supportTier : ${avail?.supportTier ?? "custom"}${avail?.verifiedVersions?.length ? ` (verified: ${avail.verifiedVersions.join(", ")})` : ""}`);
     console.log(`  command     : ${avail?.command} (found=${avail?.commandFound}, path=${avail?.resolvedPath ?? "bunx/none"})`);
     console.log(`  authReady   : ${avail?.authReady} (hasAuthFile=${avail?.auth.hasAuthFile}, looksLoggedIn=${avail?.auth.looksLoggedIn})`);
     console.log(`  authHint    : ${avail?.authHint ?? "none"}`);
@@ -25,7 +26,7 @@ async function main(): Promise<void> {
 
   console.log("\n=== Quota Probe Check (read-only) ===");
   const quotaResults = await Promise.allSettled(
-    targets.map((id) => getRuntimePlugin(id).quota?.probeQuota() ?? Promise.resolve(null)),
+    targets.map((id) => DEFAULT_RUNTIME_REGISTRY.resolve(id).quota?.probeQuota() ?? Promise.resolve(null)),
   );
   targets.forEach((id, idx) => {
     const q = quotaResults[idx];

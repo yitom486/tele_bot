@@ -1,16 +1,14 @@
-import { methods } from "@agentclientprotocol/sdk";
 import {
   AcpClient,
   AcpSessionHandle,
+  DEFAULT_RUNTIME_REGISTRY,
   findModelConfigOption,
-  getRuntimePlugin,
   hasSessionCapability,
   parseAcpConfigOptions,
   parseLoadSessionSupported,
   parsePromptCapabilities,
   parseResumeSessionSupported,
   pickAllowOptionId,
-  sdkRequest,
   supportsCodeMode,
   type AcpAgentQuota,
   type AcpAuthMethod,
@@ -156,9 +154,7 @@ export function probeRuntimeCapabilities(params: {
 }
 
 /**
- * Compatibility wrapper for ACP authentication:
- * Uses `client.authenticate(methodId)` when present (0.1.15+),
- * otherwise falls back to `sdkRequest(client.agent, methods.agent.authenticate, { methodId })` on 0.1.14.
+ * Compatibility wrapper for ACP authentication via `AcpClient.authenticate(methodId)`.
  */
 export async function authenticateCompat(
   client: AcpClient,
@@ -170,16 +166,26 @@ export async function authenticateCompat(
   if (typeof maybeClient.authenticate === "function") {
     return maybeClient.authenticate(methodId);
   }
-  if (!client.agent || !client.isConnected) {
-    return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "尚未连接到 Agent 服务端" } };
+  return {
+    ok: false,
+    error: { code: "ACP_UNSUPPORTED", message: "当前 ACP 客户端不支持认证方法" },
+  };
+}
+
+/**
+ * Compatibility wrapper for ACP logout via `AcpClient.logout()` (`0.3.0+`).
+ */
+export async function logoutCompat(client: AcpClient): Promise<Result<void, AppError>> {
+  const maybeClient = client as AcpClient & {
+    logout?: () => Promise<Result<void, AppError>>;
+  };
+  if (typeof maybeClient.logout === "function") {
+    return maybeClient.logout();
   }
-  try {
-    await sdkRequest(client.agent as Parameters<typeof sdkRequest>[0], methods.agent.authenticate, { methodId });
-    return { ok: true, value: undefined };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: { code: "ACP_PROTOCOL_ERROR", message } };
-  }
+  return {
+    ok: false,
+    error: { code: "ACP_UNSUPPORTED", message: "当前 ACP 客户端不支持退出登录" },
+  };
 }
 
 /**
@@ -198,7 +204,7 @@ export async function probeQuotaCompat(
   }
 
   try {
-    const plugin = getRuntimePlugin(runtimeId);
+    const plugin = DEFAULT_RUNTIME_REGISTRY.resolve(runtimeId);
     const probed = await plugin.quota?.probeQuota({ sessionId });
     if (probed) return probed;
   } catch {
@@ -235,6 +241,23 @@ export async function setConfigOptionCompat(
 
   const res = await handle.setConfigOption(configId, coerced);
   if (!res.ok) {
+    const isModeOption = target?.category === "mode" || configId === "mode";
+    const maybeSetMode = (handle as AcpSessionHandle & {
+      setMode?: (modeId: string) => Promise<Result<unknown, AppError>>;
+    }).setMode;
+    if (
+      (res.error.code === "ACP_UNSUPPORTED" || res.error.rpcCode === -32601) &&
+      isModeOption &&
+      typeof maybeSetMode === "function"
+    ) {
+      const modeRes = await maybeSetMode.call(handle, String(coerced));
+      if (modeRes.ok) {
+        const updated = parsed.map((opt) =>
+          opt.configId === configId ? { ...opt, currentValue: String(coerced) } : opt,
+        );
+        return { ok: true, updatedOptions: updated };
+      }
+    }
     return {
       ok: false,
       error: res.error.message,
@@ -327,7 +350,7 @@ const NEXT_ACTION_HINTS: Partial<Record<NonNullable<AppError["nextAction"]>, str
 };
 
 /**
- * Append concise actionable guidance from `@yitom/acp-client@0.2.2` structured `AppError.nextAction`.
+ * Append concise actionable guidance from `@yitom/acp-client@^0.3.1` structured `AppError.nextAction`.
  */
 export function formatAcpErrorWithGuidance(error: AppError): string {
   const base = error.message?.trim() || error.code;

@@ -1,4 +1,5 @@
 import { formatCommandPrompt } from "@yitom/acp-client";
+import { formatAcpErrorWithGuidance } from "../../acp/compatibility";
 import { resolveRuntimeInfo } from "../../acp/runtime-catalog";
 import { buildQuickWorkspaceEntries } from "../../domain/rules";
 import { directoryExistsSync } from "../../webapp/workspace-fs";
@@ -186,9 +187,28 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
             richMessage: {
               markdown: authRes.ok
                 ? "✅ 认证完成！请发送 `/panel` 或点击重连。"
-                : `❌ 认证失败：${authRes.error.message}`,
+                : `❌ 认证失败：${formatAcpErrorWithGuidance(authRes.error)}`,
             },
-            fallbackPlain: authRes.ok ? "✅ 认证完成！" : `❌ 认证失败：${authRes.error.message}`,
+            fallbackPlain: authRes.ok
+              ? "✅ 认证完成！"
+              : `❌ 认证失败：${formatAcpErrorWithGuidance(authRes.error)}`,
+            preferRich: config.telegram.preferRichMessages,
+          });
+          break;
+        }
+        case "auth_logout": {
+          await ctx.answerCallbackQuery({ text: "正在退出登录..." }).catch(() => undefined);
+          const logoutRes = await sessionManager.logout(payload.sessionId);
+          const errMsg = !logoutRes.ok ? formatAcpErrorWithGuidance(logoutRes.error) : "";
+          await sendRichMessageSafe(bot.api, {
+            chatId,
+            threadId,
+            richMessage: {
+              markdown: logoutRes.ok
+                ? "✅ 已退出当前 ACP 运行时登录。"
+                : `❌ 退出登录失败：${errMsg}`,
+            },
+            fallbackPlain: logoutRes.ok ? "✅ 已退出当前 ACP 运行时登录。" : `❌ 退出登录失败：${errMsg}`,
             preferRich: config.telegram.preferRichMessages,
           });
           break;

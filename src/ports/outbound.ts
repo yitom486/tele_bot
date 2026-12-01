@@ -19,6 +19,8 @@ import type {
   RecentWorkspaceStat,
   RuntimeBasicInfo,
   SaveTurnInput,
+  SessionMcpAttachment,
+  SessionMcpContext,
   SessionRecord,
   SessionRuntimeSnapshot,
   StoredAttachmentFile,
@@ -134,6 +136,7 @@ export interface AgentRuntimePort {
     configId: string,
     value: string | number | boolean,
   ): Promise<DomainResult<SessionRuntimeSnapshot>>;
+  setSessionMode?(sessionId: string, modeId: string): Promise<DomainResult<SessionRuntimeSnapshot>>;
   setApprovalMode(sessionId: string, mode: ApprovalMode): SessionRuntimeSnapshot | null;
   setDisplayPreferences(
     sessionId: string,
@@ -143,6 +146,7 @@ export interface AgentRuntimePort {
   ensureInitialAutoTitle(sessionId: string, promptText: string): void;
   refreshQuota(sessionId: string): Promise<QuotaInfoDto | null>;
   authenticate(sessionId: string, methodId: string): Promise<DomainResult<void>>;
+  logout?(sessionId: string): Promise<DomainResult<void>>;
   reconnectSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>>;
   archiveSession(sessionId: string): Promise<void>;
   startHealthLoop(): void;
@@ -323,4 +327,18 @@ export interface PermissionBridgePort {
     token: string,
     indexOrCancel: number | "cancel",
   ): { ok: true; statusText: string } | { ok: false; error: string };
+}
+
+/**
+ * Extension seam for resolving per-session platform MCP servers, health monitors,
+ * and future host-side MCP orchestration (e.g., sandboxed codemode proxies).
+ */
+export type { SessionMcpAttachment, SessionMcpContext };
+
+export interface McpProviderPort {
+  readonly id: string;
+  resolveForSession(
+    ctx: SessionMcpContext,
+  ): Promise<SessionMcpAttachment | null> | SessionMcpAttachment | null;
+  disposeAll?(): Promise<void> | void;
 }

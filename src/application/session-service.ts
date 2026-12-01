@@ -386,7 +386,9 @@ export class SessionService implements SessionUseCases {
       workspaceRoot: wsCheck.path,
       title: initialTitle,
       approvalMode: config.session.defaultApprovalMode,
-      codeMode: config.runtimes.overrides[params.runtimeId]?.codeMode ?? "off",
+      codeMode:
+        config.runtimes.overrides[params.runtimeId]?.codeMode ??
+        config.session.defaultCodeMode,
       showThinking: config.session.showThinkingDefault,
       showTools: config.session.showToolsDefault,
     });

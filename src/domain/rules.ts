@@ -1,5 +1,11 @@
 import type { ChannelId, PrincipalId, WorkspaceQuickEntryDto } from "../shared/contracts";
-import type { ApprovalMode, ChannelTarget, RecentWorkspaceStat, SessionRecord } from "./models";
+import type {
+  ApprovalMode,
+  ChannelTarget,
+  McpServerDescriptor,
+  RecentWorkspaceStat,
+  SessionRecord,
+} from "./models";
 
 export function formatPrincipalId(channel: ChannelId, externalUserId: string | number): PrincipalId {
   return `${channel}:${String(externalUserId)}`;
@@ -308,4 +314,36 @@ export function resolveDefaultBrowsePath(params: {
 
   // 5. Fallback to $HOME
   return primaryRoot;
+}
+
+/**
+ * Merge MCP server descriptor lists in precedence order.
+ * Entries sharing a non-empty string `name` replace earlier entries in place; nameless entries append in order.
+ */
+export function mergeMcpServerLists(
+  ...lists: ReadonlyArray<ReadonlyArray<McpServerDescriptor>>
+): McpServerDescriptor[] {
+  const merged: McpServerDescriptor[] = [];
+  const indexByName = new Map<string, number>();
+
+  for (const list of lists) {
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const rawName = item.name;
+      const name = typeof rawName === "string" ? rawName.trim() : "";
+      if (name) {
+        const existingIdx = indexByName.get(name);
+        if (existingIdx !== undefined) {
+          merged[existingIdx] = item;
+        } else {
+          indexByName.set(name, merged.length);
+          merged.push(item);
+        }
+      } else {
+        merged.push(item);
+      }
+    }
+  }
+
+  return merged;
 }

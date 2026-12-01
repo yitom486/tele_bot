@@ -469,9 +469,14 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
         kb.text(`🔑 ${m.name ?? m.id}`, `tok:${tok}`).row();
       }
     }
+    if (view.connectionStatus === "connected") {
+      const logoutTok = tokens.put({ kind: "auth_logout", sessionId: session.id });
+      kb.text("🚪 退出登录 (logout)", `tok:${logoutTok}`).row();
+    }
 
     const md = [
       `### 🔐 运行时认证诊断 (${view.runtimeName})`,
+      avail?.supportTier ? `- **兼容等级**: \`${avail.supportTier}\`` : "",
       `- **命令**: \`${avail?.command ?? session.runtimeId}\` (${avail?.commandFound ? "已找到" : "未找到"})`,
       `- **本地凭证就绪**: ${avail?.authReady ? "✅ 是" : "⚠️ 否"}`,
       avail?.authHint ? `- **指引**: ${avail.authHint}` : "",

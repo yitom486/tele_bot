@@ -7,6 +7,7 @@ import type {
   ContextUsageDto,
   ExternalChatId,
   ExternalThreadId,
+  McpOrchestrationModeDto,
   PrincipalId,
   QuotaInfoDto,
   ToolTraceItemDto,
@@ -20,6 +21,7 @@ export type { ChannelId, ExternalChatId, ExternalThreadId, PrincipalId };
 
 export type ApprovalMode = ApprovalModeDto;
 export type CodeModeSetting = CodeModeDto;
+export type McpOrchestrationMode = McpOrchestrationModeDto;
 
 export interface AuthenticatedUser {
   principalId: PrincipalId;
@@ -361,6 +363,33 @@ export interface RuntimeBasicInfo {
   id: string;
   name: string;
   description: string;
+}
+
+export type McpServerDescriptor = Record<string, unknown>;
+
+/** Structural mirror of ACP MCP health monitors, keeping `src/domain` decoupled from `@yitom/acp-client`. */
+export interface McpHealthMonitorLike {
+  readonly discoveries: number;
+  readonly disconnects: number;
+  readonly activeClients?: number;
+  readonly lastDiscoveredAt?: string | null;
+  readonly hasDiscoveredClient: boolean;
+  waitForDiscovery(after: number, signal: AbortSignal, timeoutMs?: number): Promise<void>;
+}
+
+export interface SessionMcpContext {
+  session: SessionRecord;
+  runtimeId: string;
+  workspaceRoot: string;
+  codeMode: CodeModeSetting;
+  orchestrationMode: McpOrchestrationMode;
+}
+
+export interface SessionMcpAttachment {
+  mcpServers: McpServerDescriptor[];
+  mcpHealth?: McpHealthMonitorLike;
+  onColdRestart?: (input: unknown) => Promise<void>;
+  dispose?: () => Promise<void> | void;
 }
 
 export type WorkspaceValidationResult =

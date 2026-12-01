@@ -8,7 +8,14 @@ import {
   type AcpClientOptions,
   type AcpConfigOption,
   type AcpConnectionStatus,
+  type AcpDisconnectOptions,
+  type AcpElicitationCompleteNotification,
+  type AcpElicitationResponse,
+  type AcpHostCapabilities,
+  type AcpMcpHealthMonitor,
+  type AcpMcpProcessRestartInput,
   type AcpPermissionOutcome,
+  type AcpPromptContentBlock,
   type AcpSessionOpenReport,
   type AcpSessionRestoreMethod,
   type AcpSessionRestorePolicy,
@@ -16,16 +23,25 @@ import {
   type AppError,
   type AppResourceReport,
   type Result,
+  type TerminalCreateApprovalDecision,
+  type TerminalCreateApprovalRequest,
 } from "@yitom/acp-client";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
-import type { SessionRecord } from "../domain/models";
-import type { SessionRepositoryPort } from "../ports/outbound";
-import { acpClientEnvWithGatewaySecretsRemoved } from "../shared/gateway-env";
+import type { SessionMcpAttachment, SessionRecord } from "../domain/models";
+import { mergeMcpServerLists } from "../domain/rules";
+import type { McpProviderPort, SessionRepositoryPort } from "../ports/outbound";
+import {
+  acpClientEnvWithGatewaySecretsRemoved,
+  isGatewaySecretEnvKey,
+  listGatewaySecretKeys,
+} from "../shared/gateway-env";
+import { provisionIsolatedCodexHome } from "./codex-code-mode";
 import {
   authenticateCompat,
   extractSessionMeta,
   formatAcpErrorWithGuidance,
   isReadOnlyToolCall,
+  logoutCompat,
   pickAutoApproveOptionId,
   probeQuotaCompat,
   probeRuntimeCapabilities,
@@ -46,12 +62,16 @@ export interface AcpClientLike {
     resumeSessionId?: string | null;
     restorePolicy?: AcpSessionRestorePolicy;
     mcpServers?: unknown[];
+    mcpHealth?: AcpMcpHealthMonitor;
     codeMode?: "on" | "off";
+    suppressReplayUpdates?: boolean;
   }): Promise<Result<AcpSessionHandle, AppError>>;
   closeSession?(sessionId: string): Promise<Result<void, AppError>>;
+  authenticate?(methodId: string): Promise<Result<void, AppError>>;
+  logout?(): Promise<Result<void, AppError>>;
   getQuota(sessionId?: string): Promise<AcpAgentQuota | null>;
   getAvailableCommands(sessionId: string): AcpAvailableCommand[] | undefined;
-  disconnect(reason?: string): Promise<void>;
+  disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void>;
 }
 
 export type AcpClientFactory = (options: AcpClientOptions) => AcpClientLike;
@@ -118,6 +138,8 @@ interface ManagedSession {
   lastError?: string;
   activeTurnSink: TurnEventSink | null;
   pendingPermissions: Map<AbortController, (outcome: AcpPermissionOutcome) => void>;
+  pendingElicitations: Map<string, { complete: () => void }>;
+  mcpAttachments: SessionMcpAttachment[];
   connectLock: Promise<Result<SessionRuntimeView, AppError>> | null;
   intentionalDisconnect: boolean;
 }
@@ -150,6 +172,7 @@ export class SessionManager {
     private readonly repo: SessionRepositoryPort,
     private readonly listener: SessionLifecycleListener = {},
     private readonly clientFactory: AcpClientFactory = (opts) => new AcpClient(opts),
+    private readonly mcpProviders: readonly McpProviderPort[] = [],
   ) {}
 
   startHealthLoop(): void {
@@ -219,6 +242,8 @@ export class SessionManager {
         lastActivityAt: record.updatedAt,
         activeTurnSink: null,
         pendingPermissions: new Map(),
+        pendingElicitations: new Map(),
+        mcpAttachments: [],
         connectLock: null,
         intentionalDisconnect: false,
       };
@@ -319,20 +344,80 @@ export class SessionManager {
       entry.client = null;
       entry.handle = null;
     }
+    await this.disposeSessionMcpAttachments(entry);
+
+    const sessionMcp = await this.resolveSessionMcp(entry);
+    entry.mcpAttachments = sessionMcp.attachments;
+
+    let extraCodexEnv: Record<string, string | undefined> | undefined;
+    if (
+      record.runtimeId === "codex-acp" &&
+      record.codeMode === "on" &&
+      override?.isolatedCodexCodeModeHome === true &&
+      !override?.env?.CODEX_HOME
+    ) {
+      try {
+        const provisioned = await provisionIsolatedCodexHome({
+          dataDir: this.config.session.dataDir,
+        });
+        extraCodexEnv = { CODEX_HOME: provisioned.home };
+      } catch (err) {
+        this.repo.appendEventLog({
+          sessionId: record.id,
+          kind: "acp:warn",
+          summary: `Isolated CODEX_HOME provision failed: ${err instanceof Error ? err.message : String(err)}`.slice(
+            0,
+            400,
+          ),
+        });
+      }
+    }
 
     entry.intentionalDisconnect = false;
+    const enableElicitation =
+      Boolean(this.listener.onPermissionPrompt) || Boolean(override?.hostCapabilities?.elicitation);
+    const effectiveHostCapabilities: AcpHostCapabilities | undefined = enableElicitation
+      ? {
+          ...(override?.hostCapabilities ?? {}),
+          elicitation: {
+            form: override?.hostCapabilities?.elicitation?.form ?? false,
+            url:
+              override?.hostCapabilities?.elicitation?.url ??
+              Boolean(this.listener.onPermissionPrompt),
+          },
+        }
+      : override?.hostCapabilities;
+
+    const mergedExtraEnv = extraCodexEnv
+      ? { ...(override?.env ?? {}), ...extraCodexEnv }
+      : override?.env;
+
     const client = this.clientFactory({
       runtime: runtimeInfo,
       workspaceRoot: record.workspaceRoot,
+      processScopeKey: `tele_bot:${record.id}`,
+      ...(this.config.session.reuseWarmProcess ? { reuseWarmProcess: true } : {}),
       dataDir: this.config.session.dataDir,
       clientInfo: { name: "tele_bot", version: "0.1.0" },
       proxy: override?.proxy,
-      env: acpClientEnvWithGatewaySecretsRemoved(override?.env, process.env),
+      env: acpClientEnvWithGatewaySecretsRemoved(mergedExtraEnv, process.env),
+      terminalEnv: {
+        policy: override?.terminalEnv?.policy ?? "inherit",
+        ...(override?.terminalEnv?.allowedEnvKeys?.length
+          ? { allowedEnvKeys: override.terminalEnv.allowedEnvKeys }
+          : {}),
+        blockedEnvKeys: [
+          ...listGatewaySecretKeys(process.env),
+          ...(override?.terminalEnv?.blockedEnvKeys ?? []),
+        ],
+        envFilter: (key) => !isGatewaySecretEnvKey(key),
+      },
+      ...(override?.maxReadBytes ? { maxReadBytes: override.maxReadBytes } : {}),
       requestTimeoutMs: this.config.session.requestTimeoutMs,
       promptIdleTimeoutMs: this.config.session.promptIdleTimeoutMs,
       promptMaxDurationMs: this.config.session.promptMaxDurationMs,
       resources: override?.resources,
-      ...(override?.hostCapabilities ? { hostCapabilities: override.hostCapabilities } : {}),
+      ...(effectiveHostCapabilities ? { hostCapabilities: effectiveHostCapabilities } : {}),
       callbacks: {
         onStatusChange: (status, detail) => {
           if (status === "error" && detail) {
@@ -372,7 +457,25 @@ export class SessionManager {
             });
           }
         },
+        onLog: (level, message, meta) => {
+          if (level === "warn" || level === "error" || message.startsWith("mcp.recovery.")) {
+            this.repo.appendEventLog({
+              sessionId: record.id,
+              kind: `acp:${level}`,
+              summary: message.slice(0, 400),
+              payload: meta,
+            });
+          }
+        },
         onPermissionRequest: (payload) => this.handlePermissionRequest(entry, payload),
+        onBeforeTerminalCreate: (payload) => this.handleBeforeTerminalCreate(entry, payload),
+        ...(sessionMcp.onColdRestart ? { onMcpColdRestart: sessionMcp.onColdRestart } : {}),
+        ...(enableElicitation
+          ? {
+              onElicitationRequest: (payload) => this.handleElicitationRequest(entry, payload),
+              onElicitationComplete: (params) => this.handleElicitationComplete(entry, params),
+            }
+          : {}),
         onSessionUpdate: (params) => this.handleSessionUpdate(entry, params),
       },
     });
@@ -382,6 +485,7 @@ export class SessionManager {
     if (!connectRes.ok) {
       entry.lastError = formatAcpErrorWithGuidance(connectRes.error);
       await client.disconnect("connect failed").catch(() => undefined);
+      await this.disposeSessionMcpAttachments(entry);
       entry.client = null;
       return { ok: false, error: connectRes.error };
     }
@@ -389,17 +493,15 @@ export class SessionManager {
     const init = connectRes.value.init;
     const capsRecord = (init.agentCapabilities ?? {}) as Record<string, unknown>;
     const desiredCodeMode: CodeModeSetting | undefined =
-      record.codeMode === "on" || override?.codeMode === "on"
-        ? supportsCodeMode(capsRecord)
-          ? "on"
-          : "off"
-        : undefined;
+      record.codeMode === "on" && supportsCodeMode(capsRecord) ? "on" : undefined;
 
     const requestedAcpSessionId = record.acpSessionId;
     const sessionRes = await client.createSession({
       resumeSessionId: requestedAcpSessionId,
-      mcpServers: override?.mcpServers,
+      mcpServers: sessionMcp.mcpServers,
+      ...(sessionMcp.mcpHealth ? { mcpHealth: sessionMcp.mcpHealth } : {}),
       codeMode: desiredCodeMode,
+      suppressReplayUpdates: true,
     });
 
     if (!sessionRes.ok) {
@@ -519,6 +621,47 @@ export class SessionManager {
     return { ok: true, value: this.getRuntimeView(record.id)! };
   }
 
+  private requestInteractivePermission(
+    entry: ManagedSession,
+    req: {
+      toolCall?: { id?: string; title?: string; kind?: string };
+      params: Record<string, unknown>;
+      signal?: AbortSignal;
+    },
+  ): Promise<AcpPermissionOutcome> {
+    if (!this.listener.onPermissionPrompt) {
+      return Promise.resolve({ outcome: "cancelled" });
+    }
+
+    const controller = new AbortController();
+    const signal = req.signal
+      ? AbortSignal.any([req.signal, controller.signal])
+      : controller.signal;
+
+    return new Promise<AcpPermissionOutcome>((resolve) => {
+      let settled = false;
+      const finish = (outcome: AcpPermissionOutcome) => {
+        if (settled) return;
+        settled = true;
+        entry.pendingPermissions.delete(controller);
+        resolve(outcome);
+      };
+
+      entry.pendingPermissions.set(controller, finish);
+      signal.addEventListener("abort", () => finish({ outcome: "cancelled" }), { once: true });
+
+      this.listener
+        .onPermissionPrompt!({
+          sessionId: entry.record.id,
+          toolCall: req.toolCall,
+          params: req.params,
+          signal,
+        })
+        .then(finish)
+        .catch(() => finish({ outcome: "cancelled" }));
+    });
+  }
+
   private async handlePermissionRequest(
     entry: ManagedSession,
     payload: {
@@ -557,33 +700,151 @@ export class SessionManager {
         : { outcome: "cancelled" };
     }
 
-    const controller = new AbortController();
-    const signal = payload.signal
-      ? AbortSignal.any([payload.signal, controller.signal])
-      : controller.signal;
+    return this.requestInteractivePermission(entry, payload);
+  }
 
-    return new Promise<AcpPermissionOutcome>((resolve) => {
-      let settled = false;
-      const finish = (outcome: AcpPermissionOutcome) => {
-        if (settled) return;
-        settled = true;
-        entry.pendingPermissions.delete(controller);
-        resolve(outcome);
+  private async handleBeforeTerminalCreate(
+    entry: ManagedSession,
+    payload: TerminalCreateApprovalRequest,
+  ): Promise<TerminalCreateApprovalDecision> {
+    if (entry.record.approvalMode === "auto_all") {
+      return { allowed: true };
+    }
+    if (!this.listener.onPermissionPrompt) {
+      return {
+        allowed: false,
+        reason: "当前审批模式需要人工确认终端命令，但未启用交互审批",
       };
+    }
 
-      entry.pendingPermissions.set(controller, finish);
-      signal.addEventListener("abort", () => finish({ outcome: "cancelled" }), { once: true });
+    const cmdDisplay = [payload.command, ...(payload.args ?? [])].join(" ").trim();
+    const shortCmd = cmdDisplay.length > 80 ? `${cmdDisplay.slice(0, 77)}...` : cmdDisplay;
+    const rawInput = {
+      command: payload.command,
+      ...(payload.args?.length ? { args: payload.args } : {}),
+      ...(payload.cwd ? { cwd: payload.cwd } : {}),
+      workspaceRoot: payload.workspaceRoot,
+    };
 
-      this.listener
-        .onPermissionPrompt!({
-          sessionId: entry.record.id,
-          toolCall: payload.toolCall,
-          params: payload.params,
-          signal,
-        })
-        .then(finish)
-        .catch(() => finish({ outcome: "cancelled" }));
+    const outcome = await this.requestInteractivePermission(entry, {
+      toolCall: {
+        id: `term:${Date.now()}`,
+        title: `终端执行: ${shortCmd}`,
+        kind: "execute",
+      },
+      params: {
+        options: [{ optionId: "allow_once", kind: "allow_once", name: "✅ 允许执行" }],
+        toolCall: { rawInput },
+      },
+      signal: payload.signal,
     });
+
+    return outcome.outcome === "selected" && outcome.optionId === "allow_once"
+      ? { allowed: true }
+      : { allowed: false, reason: "用户拒绝执行终端命令" };
+  }
+
+  private async handleElicitationRequest(
+    entry: ManagedSession,
+    payload: {
+      sessionId?: string;
+      requestId?: string | number;
+      mode: string;
+      message: string;
+      params: Record<string, unknown>;
+      signal: AbortSignal;
+    },
+  ): Promise<AcpElicitationResponse> {
+    this.repo.appendEventLog({
+      sessionId: entry.record.id,
+      kind: "elicitation_request",
+      summary: `${payload.mode || "unknown"}: ${payload.message}`.slice(0, 400),
+      payload: payload.params,
+    });
+
+    if (payload.signal.aborted) {
+      return { action: "cancel" };
+    }
+    if (!this.listener.onPermissionPrompt) {
+      return { action: "decline" };
+    }
+
+    if (payload.mode === "form") {
+      const requestedSchema = payload.params.requestedSchema as { required?: unknown[] } | undefined;
+      if (Array.isArray(requestedSchema?.required) && requestedSchema.required.length > 0) {
+        return { action: "decline" };
+      }
+    }
+
+    const url = typeof payload.params.url === "string" ? payload.params.url : undefined;
+    const elicitationId =
+      typeof payload.params.elicitationId === "string" ? payload.params.elicitationId : undefined;
+    const completeController = new AbortController();
+    let completedExternally = false;
+
+    if (elicitationId) {
+      entry.pendingElicitations.set(elicitationId, {
+        complete: () => {
+          completedExternally = true;
+          completeController.abort("elicitation_complete");
+        },
+      });
+    }
+
+    const combinedSignal = AbortSignal.any([payload.signal, completeController.signal]);
+    try {
+      const outcome = await this.requestInteractivePermission(entry, {
+        toolCall: {
+          id: elicitationId ? `elicit:${elicitationId}` : `elicit:${Date.now()}`,
+          title: payload.mode === "url" ? "外部链接确认" : "交互确认",
+          kind: payload.mode === "url" ? "elicitation_url" : "elicitation_form",
+        },
+        params: {
+          options: [
+            { optionId: "accept", name: "✅ 已完成 / 确认" },
+            { optionId: "decline", name: "🚫 拒绝" },
+          ],
+          toolCall: {
+            rawInput: {
+              message: payload.message,
+              ...(url ? { url } : {}),
+              ...(elicitationId ? { elicitationId } : {}),
+            },
+          },
+        },
+        signal: combinedSignal,
+      });
+
+      if (completedExternally) return { action: "accept" };
+      if (outcome.outcome === "selected" && outcome.optionId === "accept") {
+        return { action: "accept" };
+      }
+      if (outcome.outcome === "selected" && outcome.optionId === "decline") {
+        return { action: "decline" };
+      }
+      return { action: "cancel" };
+    } finally {
+      if (elicitationId) {
+        entry.pendingElicitations.delete(elicitationId);
+      }
+    }
+  }
+
+  private handleElicitationComplete(
+    entry: ManagedSession,
+    params: AcpElicitationCompleteNotification,
+  ): void {
+    this.repo.appendEventLog({
+      sessionId: entry.record.id,
+      kind: "elicitation_complete",
+      summary: params.elicitationId,
+      payload: params,
+    });
+    const waiter = entry.pendingElicitations.get(params.elicitationId);
+    if (waiter) {
+      entry.pendingElicitations.delete(params.elicitationId);
+      waiter.complete();
+    }
   }
 
   private handleSessionUpdate(entry: ManagedSession, params: Record<string, unknown>): void {
@@ -653,6 +914,7 @@ export class SessionManager {
           idleTimeoutMs?: number;
           maxDurationMs?: number;
           images?: Array<{ mimeType: string; data: string }>;
+          blocks?: AcpPromptContentBlock[];
         }
       | undefined,
     sink?: TurnEventSink,
@@ -676,6 +938,7 @@ export class SessionManager {
       maxDurationMs: options?.maxDurationMs ?? this.config.session.promptMaxDurationMs,
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options?.images !== undefined ? { images: options.images } : {}),
+      ...(options?.blocks !== undefined ? { blocks: options.blocks } : {}),
     };
 
     try {
@@ -727,6 +990,47 @@ export class SessionManager {
     this.repo.updateSessionRecord(sessionId, {
       configSnapshotJson: JSON.stringify(entry.configOptions),
     });
+    void this.listener.onConfigOrMetaChanged?.(sessionId);
+    return { ok: true, value: this.getRuntimeView(sessionId)! };
+  }
+
+  async setSessionMode(
+    sessionId: string,
+    modeId: string,
+  ): Promise<Result<SessionRuntimeView, AppError>> {
+    const openRes = await this.openOrRestoreSession(sessionId);
+    if (!openRes.ok) return openRes;
+
+    const entry = this.managed.get(sessionId)!;
+    if (!entry.handle) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+
+    const maybeSetMode = (entry.handle as AcpSessionHandle & {
+      setMode?: (id: string) => Promise<Result<unknown, AppError>>;
+    }).setMode;
+    if (typeof maybeSetMode !== "function") {
+      return { ok: false, error: { code: "ACP_UNSUPPORTED", message: "当前会话不支持切换模式" } };
+    }
+
+    const res = await maybeSetMode.call(entry.handle, modeId);
+    if (!res.ok) {
+      return res;
+    }
+
+    const hasModeOpt = entry.configOptions.some(
+      (opt) => opt.category === "mode" || opt.configId === "mode",
+    );
+    if (hasModeOpt) {
+      entry.configOptions = entry.configOptions.map((opt) =>
+        opt.category === "mode" || opt.configId === "mode"
+          ? { ...opt, currentValue: modeId }
+          : opt,
+      );
+      this.repo.updateSessionRecord(sessionId, {
+        configSnapshotJson: JSON.stringify(entry.configOptions),
+      });
+    }
     void this.listener.onConfigOrMetaChanged?.(sessionId);
     return { ok: true, value: this.getRuntimeView(sessionId)! };
   }
@@ -814,6 +1118,24 @@ export class SessionManager {
     return authenticateCompat(entry.client as AcpClient, methodId);
   }
 
+  async logout(sessionId: string): Promise<Result<void, AppError>> {
+    const entry = this.managed.get(sessionId);
+    if (!entry?.client || !entry.client.isConnected) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "请先连接会话后再退出登录" } };
+    }
+    const res = await logoutCompat(entry.client as AcpClient);
+    if (res.ok) {
+      entry.quota = null;
+      this.repo.appendEventLog({
+        sessionId,
+        kind: "auth_logout",
+        summary: `Logged out ACP runtime ${entry.record.runtimeId}`,
+      });
+      void this.listener.onConfigOrMetaChanged?.(sessionId);
+    }
+    return res;
+  }
+
   async reconnectSession(sessionId: string): Promise<Result<SessionRuntimeView, AppError>> {
     const entry = this.managed.get(sessionId);
     if (entry?.client) {
@@ -826,16 +1148,109 @@ export class SessionManager {
     return this.openOrRestoreSession(sessionId);
   }
 
-  async disconnectSession(sessionId: string, reason = "closed"): Promise<void> {
+  private async disposeSessionMcpAttachments(entry: ManagedSession): Promise<void> {
+    if (entry.mcpAttachments.length === 0) return;
+    const attachments = entry.mcpAttachments;
+    entry.mcpAttachments = [];
+    await Promise.allSettled(attachments.map((att) => att.dispose?.()));
+  }
+
+  private async resolveSessionMcp(entry: ManagedSession): Promise<{
+    attachments: SessionMcpAttachment[];
+    mcpServers: Record<string, unknown>[];
+    mcpHealth?: AcpMcpHealthMonitor;
+    onColdRestart?: (input: AcpMcpProcessRestartInput) => Promise<void>;
+  }> {
+    const record = entry.record;
+    const override = this.config.runtimes.overrides[record.runtimeId];
+    if (this.mcpProviders.length === 0) {
+      return {
+        attachments: [],
+        mcpServers: mergeMcpServerLists(this.config.mcp.servers, override?.mcpServers ?? []),
+      };
+    }
+
+    const attachments: SessionMcpAttachment[] = [];
+    const serverLists: Array<ReadonlyArray<Record<string, unknown>>> = [];
+    let mcpHealth: AcpMcpHealthMonitor | undefined;
+    let healthWarned = false;
+    const coldRestartHandlers: Array<(input: unknown) => Promise<void>> = [];
+
+    const ctx = {
+      session: record,
+      runtimeId: record.runtimeId,
+      workspaceRoot: record.workspaceRoot,
+      codeMode: record.codeMode,
+      orchestrationMode: this.config.mcp.orchestrationMode,
+    };
+
+    for (const provider of this.mcpProviders) {
+      try {
+        const attachment = await provider.resolveForSession(ctx);
+        if (!attachment) continue;
+        attachments.push(attachment);
+        if (attachment.mcpServers.length > 0) {
+          serverLists.push(attachment.mcpServers);
+        }
+        if (attachment.mcpHealth) {
+          if (!mcpHealth) {
+            mcpHealth = attachment.mcpHealth as AcpMcpHealthMonitor;
+          } else if (!healthWarned) {
+            healthWarned = true;
+            this.repo.appendEventLog({
+              sessionId: record.id,
+              kind: "mcp:warn",
+              summary: `Multiple MCP health monitors returned; keeping first monitor and ignoring monitor from ${provider.id}`,
+            });
+          }
+        }
+        if (attachment.onColdRestart) {
+          coldRestartHandlers.push(attachment.onColdRestart);
+        }
+      } catch (err) {
+        this.repo.appendEventLog({
+          sessionId: record.id,
+          kind: "mcp:error",
+          summary: `MCP provider ${provider.id} failed: ${err instanceof Error ? err.message : String(err)}`.slice(
+            0,
+            400,
+          ),
+        });
+      }
+    }
+
+    const mcpServers =
+      serverLists.length > 0
+        ? mergeMcpServerLists(...serverLists)
+        : mergeMcpServerLists(this.config.mcp.servers, override?.mcpServers ?? []);
+
+    const onColdRestart =
+      coldRestartHandlers.length > 0
+        ? async (input: AcpMcpProcessRestartInput) => {
+            for (const fn of coldRestartHandlers) {
+              await fn(input);
+            }
+          }
+        : undefined;
+
+    return { attachments, mcpServers, mcpHealth, onColdRestart };
+  }
+
+  async disconnectSession(
+    sessionId: string,
+    reason = "closed",
+    options?: AcpDisconnectOptions,
+  ): Promise<void> {
     const entry = this.managed.get(sessionId);
     if (!entry) return;
     entry.intentionalDisconnect = true;
     this.abortPendingPermissions(entry);
     if (entry.client) {
-      await entry.client.disconnect(reason).catch(() => undefined);
+      await entry.client.disconnect(reason, options).catch(() => undefined);
       entry.client = null;
       entry.handle = null;
     }
+    await this.disposeSessionMcpAttachments(entry);
   }
 
   async archiveSession(sessionId: string): Promise<void> {
@@ -859,6 +1274,7 @@ export class SessionManager {
       finish({ outcome: "cancelled" });
     }
     entry.pendingPermissions.clear();
+    entry.pendingElicitations.clear();
   }
 
   async runHealthCheckTick(): Promise<void> {
@@ -871,6 +1287,7 @@ export class SessionManager {
       if (!entry.client.isConnected && entry.client.currentStatus !== "connecting") {
         entry.handle = null;
         entry.client = null;
+        await this.disposeSessionMcpAttachments(entry);
         if (this.config.notifications.notifyOnDisconnect) {
           void this.listener.onAsyncAlert?.({
             sessionId,

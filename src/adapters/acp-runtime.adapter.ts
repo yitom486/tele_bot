@@ -33,6 +33,10 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
         isDefault: e.isDefault,
         commandFound: av?.commandFound ?? false,
         authReady: av?.authReady ?? false,
+        ...(e.info.supportTier ? { supportTier: e.info.supportTier } : {}),
+        ...(e.info.verifiedVersions?.length
+          ? { verifiedVersions: [...e.info.verifiedVersions] }
+          : {}),
       };
     });
   }
@@ -72,6 +76,10 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
     return this.sessionManager.setConfigOption(sessionId, configId, String(value));
   }
 
+  setSessionMode(sessionId: string, modeId: string): Promise<DomainResult<SessionRuntimeSnapshot>> {
+    return this.sessionManager.setSessionMode(sessionId, modeId);
+  }
+
   setApprovalMode(sessionId: string, mode: ApprovalMode): SessionRuntimeSnapshot | null {
     return this.sessionManager.setApprovalMode(sessionId, mode);
   }
@@ -97,6 +105,10 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
 
   authenticate(sessionId: string, methodId: string): Promise<DomainResult<void>> {
     return this.sessionManager.authenticate(sessionId, methodId);
+  }
+
+  logout(sessionId: string): Promise<DomainResult<void>> {
+    return this.sessionManager.logout(sessionId);
   }
 
   reconnectSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>> {

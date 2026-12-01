@@ -289,8 +289,13 @@ export function formatRedactedConfigSummary(config: AppConfig): Record<string, u
       enabled: config.runtimes.enabled,
       overrideKeys: Object.keys(config.runtimes.overrides),
     },
+    mcp: {
+      serverCount: config.mcp.servers.length,
+      orchestrationMode: config.mcp.orchestrationMode,
+    },
     session: {
       defaultApprovalMode: config.session.defaultApprovalMode,
+      defaultCodeMode: config.session.defaultCodeMode,
       idleTimeoutMs: config.session.idleTimeoutMs,
       healthCheckIntervalMs: config.session.healthCheckIntervalMs,
       perTopicIsolation: config.session.perTopicIsolation,
