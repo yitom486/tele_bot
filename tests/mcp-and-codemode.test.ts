@@ -326,7 +326,7 @@ describe("Default-on capability-gated PTC & McpProviderPort", () => {
       session: { dataDir: join(root, "data") },
       workspaces: { defaultWorkspace: process.cwd(), allowCustomPaths: true },
       mcp: {
-        orchestrationMode: "read-only",
+        orchestrationMode: "off",
         servers: [
           {
             name: "pingcode",
@@ -349,7 +349,17 @@ describe("Default-on capability-gated PTC & McpProviderPort", () => {
     });
 
     const summary = formatRedactedConfigSummary(config);
-    expect(summary.mcp).toEqual({ serverCount: 2, orchestrationMode: "read-only" });
+    expect(summary.mcp).toEqual({
+      serverCount: 2,
+      orchestrationMode: "off",
+      codemode: {
+        timeoutMs: 30_000,
+        maxConcurrentTools: 8,
+        maxWorkers: 4,
+        maxResultChars: 32_000,
+        discoveryTimeoutMs: 15_000,
+      },
+    });
     expect((summary.session as any).defaultCodeMode).toBe("on");
     expect(JSON.stringify(summary)).not.toContain("super-secret");
 
@@ -452,7 +462,7 @@ describe("Default-on capability-gated PTC & McpProviderPort", () => {
     if (!created.ok) throw new Error(created.error);
 
     expect(contextsSeen).toHaveLength(1);
-    expect(contextsSeen[0]?.orchestrationMode).toBe("read-only");
+    expect(contextsSeen[0]?.orchestrationMode).toBe("off");
     expect(contextsSeen[0]?.codeMode).toBe("on");
     expect(capturedCreateOpts[0]?.mcpHealth).toBe(fakeMonitor);
     expect(capturedCreateOpts[0]?.mcpServers).toEqual([

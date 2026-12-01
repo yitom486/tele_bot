@@ -88,12 +88,34 @@ runtimes:
       name: "Cursor"
       defaultConfigOptions: {}
 
-# Optional platform-wide MCP servers & orchestration extension seam for all runtimes
+# Optional platform-wide MCP servers & QuickJS-WASM Code Mode orchestrator (`CodemodeMcpProvider`)
+# Lazy-activated: when `orchestrationMode` is `"off"` OR zero servers apply to the session,
+# zero upstream connections, QuickJS workers, or local HTTP proxies are started.
 mcp:
   # Default MCP server descriptors merged into every session (runtime overrides win on duplicate `name`)
   servers: []
-  # Reserved orchestration policy for future host-side MCP proxies (off | read-only | full)
+  #  - name: "example-http"
+  #    type: "http"
+  #    url: "https://mcp.example.com/mcp"
+  #    headers:
+  #      Authorization: "Bearer ${EXAMPLE_MCP_TOKEN}"
+  #  - name: "example-stdio"
+  #    type: "stdio"
+  #    command: "npx"
+  #    args: ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/root"]
+  #    env:
+  #      NODE_ENV: "production"
+  # Orchestration policy:
+  # - "off": passthrough upstream descriptors directly (zero overhead, default)
+  # - "read-only": orchestrate tools with `readOnlyHint: true` inside QuickJS `codemode`, keep mutating tools as separate direct tools
+  # - "full": bundle ALL upstream MCP tools into single QuickJS `codemode` tool
   orchestrationMode: "off"
+  codemode:
+    timeoutMs: 30000
+    maxConcurrentTools: 8
+    maxWorkers: 4
+    maxResultChars: 32000
+    discoveryTimeoutMs: 15000
 
 session:
   # Intentional default: auto-approve all tool calls, including writes and command execution.

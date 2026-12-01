@@ -292,6 +292,7 @@ export function formatRedactedConfigSummary(config: AppConfig): Record<string, u
     mcp: {
       serverCount: config.mcp.servers.length,
       orchestrationMode: config.mcp.orchestrationMode,
+      codemode: config.mcp.codemode,
     },
     session: {
       defaultApprovalMode: config.session.defaultApprovalMode,

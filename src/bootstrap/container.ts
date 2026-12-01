@@ -4,7 +4,7 @@ import type { Bot } from "grammy";
 import { SessionManager, type AcpClientFactory } from "../acp/session-manager";
 import { AcpRuntimeAdapter } from "../adapters/acp-runtime.adapter";
 import { BunTerminalAdapter } from "../adapters/bun-terminal.adapter";
-import { ConfigMcpProvider } from "../adapters/config-mcp.adapter";
+import { CodemodeMcpProvider } from "../adapters/codemode-mcp.adapter";
 import { DevBypassWebAuthProvider } from "../adapters/dev-bypass-web-auth.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
 import { NoopChannelAdapter } from "../adapters/noop-channel.adapter";
@@ -120,7 +120,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
 
   let notificationServiceRef: NotificationService | null = null;
   const mcpProviders: McpProviderPort[] = [
-    new ConfigMcpProvider(config),
+    new CodemodeMcpProvider(config),
     ...(options.mcpProviders ?? []),
   ];
 

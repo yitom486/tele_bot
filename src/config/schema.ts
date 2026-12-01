@@ -138,9 +138,19 @@ export const SessionConfigSchema = z.object({
 export const McpOrchestrationModeSchema = z.enum(["off", "read-only", "full"]);
 export type McpOrchestrationMode = z.infer<typeof McpOrchestrationModeSchema>;
 
+export const McpCodemodeConfigSchema = z.object({
+  timeoutMs: z.number().int().min(1_000).max(300_000).default(30_000),
+  maxConcurrentTools: z.number().int().min(1).max(32).default(8),
+  maxWorkers: z.number().int().min(1).max(16).default(4),
+  maxResultChars: z.number().int().min(1_024).max(200_000).default(32_000),
+  discoveryTimeoutMs: z.number().int().min(1_000).max(120_000).default(15_000),
+});
+export type McpCodemodeConfig = z.infer<typeof McpCodemodeConfigSchema>;
+
 export const McpPlatformConfigSchema = z.object({
   servers: z.array(McpServerConfigSchema).default([]),
   orchestrationMode: McpOrchestrationModeSchema.default("off"),
+  codemode: McpCodemodeConfigSchema.default({}),
 });
 export type McpPlatformConfig = z.infer<typeof McpPlatformConfigSchema>;
 

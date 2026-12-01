@@ -105,7 +105,11 @@ describe("Hexagonal Architecture dependency boundaries", () => {
       "src/server",
       "src/storage",
       "src/acp",
+      "src/mcp",
       "src/bootstrap",
+      "@earendil-works/pi-codemode",
+      "@modelcontextprotocol/client",
+      "@modelcontextprotocol/server",
     ]);
   });
 
@@ -123,7 +127,11 @@ describe("Hexagonal Architecture dependency boundaries", () => {
       "src/server",
       "src/storage",
       "src/acp",
+      "src/mcp",
       "src/bootstrap",
+      "@earendil-works/pi-codemode",
+      "@modelcontextprotocol/client",
+      "@modelcontextprotocol/server",
     ]);
   });
 
@@ -140,7 +148,11 @@ describe("Hexagonal Architecture dependency boundaries", () => {
       "src/server",
       "src/storage",
       "src/acp",
+      "src/mcp",
       "src/bootstrap",
+      "@earendil-works/pi-codemode",
+      "@modelcontextprotocol/client",
+      "@modelcontextprotocol/server",
     ]);
   });
 
@@ -154,9 +166,13 @@ describe("Hexagonal Architecture dependency boundaries", () => {
       "src/telegram",
       "src/storage",
       "src/acp",
+      "src/mcp",
       "src/notifications",
       "src/adapters",
       "src/bootstrap",
+      "@earendil-works/pi-codemode",
+      "@modelcontextprotocol/client",
+      "@modelcontextprotocol/server",
     ]);
   });
 
