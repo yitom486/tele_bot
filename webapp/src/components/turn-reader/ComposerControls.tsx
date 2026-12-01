@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/select";
 import { QueueStrip } from "@/components/turn-reader/QueueStrip";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
+import { SlashCommandMenu } from "@/components/turn-reader/SlashCommandMenu";
 import { haptic } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { ApprovalModeDto } from "@shared/contracts";
@@ -261,9 +262,16 @@ export const StableComposerBusyActions: FC = () => {
   );
 };
 
+export const StableComposerTop: FC = () => (
+  <>
+    <QueueStrip />
+    <SlashCommandMenu />
+  </>
+);
+
 export const THREAD_COMPONENTS = {
   Welcome: TeleBotWelcome,
   ComposerExtra: StableComposerExtra,
-  ComposerTop: QueueStrip,
+  ComposerTop: StableComposerTop,
   ComposerBusyActions: StableComposerBusyActions,
 };

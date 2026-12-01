@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AssistantRuntimeProvider,
   useExternalStoreRuntime,
@@ -47,6 +48,7 @@ function createRequestId(): string {
 }
 
 export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
+  const qc = useQueryClient();
   const liveStream = useWorkbenchStore((s) => (sessionId ? s.liveStreams[sessionId] : undefined));
   const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
   const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
@@ -58,6 +60,10 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
   const clearComposerDraft = useWorkbenchStore((s) => s.clearComposerDraft);
   const busySubmitTriggerRef = useRef<((mode: "follow_up" | "steer") => void) | null>(null);
+  const slashKeyHandlerRef = useRef<
+    ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null
+  >(null);
+  const [isConnectingCommands, setIsConnectingCommands] = useState(false);
 
   const turnsQuery = useSessionTurns(sessionId);
   const stateQuery = useSessionState(sessionId, false);
@@ -89,6 +95,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     setExhaustedEarlier(false);
     setSendError(null);
     setUploadStatus(null);
+    setIsConnectingCommands(false);
   }, [sessionId]);
 
   // Sync any pending permissions & queued prompts on session mount / switch (in case WS missed an event)
@@ -401,27 +408,48 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     [],
   );
 
+  const handleRequestConnectCommands = useCallback(() => {
+    if (!sessionId) return;
+    setIsConnectingCommands(true);
+    void api
+      .getSessionState(sessionId, true)
+      .then((res) => {
+        qc.setQueryData(["session-state", sessionId], res.view);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        setIsConnectingCommands(false);
+      });
+  }, [sessionId, qc]);
+
   const quickComposerValue = useMemo<QuickComposerContextValue>(
     () => ({
+      sessionId,
       view,
       isUpdating: updateConfig.isPending,
       isSubmittingBusy: sendPrompt.isPending,
       isMutatingQueue: cancelQueuedPrompt.isPending || steerQueuedPrompt.isPending,
+      isConnectingCommands,
       uploadStatus,
       queuedItems,
+      slashKeyHandlerRef,
+      onRequestConnectCommands: handleRequestConnectCommands,
       onUpdateConfig: handleQuickUpdateConfig,
       onBusySubmit: handleBusySubmit,
       onSteerQueued: handleSteerQueued,
       onCancelQueued: handleCancelQueued,
     }),
     [
+      sessionId,
       view,
       updateConfig.isPending,
       sendPrompt.isPending,
       cancelQueuedPrompt.isPending,
       steerQueuedPrompt.isPending,
+      isConnectingCommands,
       uploadStatus,
       queuedItems,
+      handleRequestConnectCommands,
       handleQuickUpdateConfig,
       handleBusySubmit,
       handleSteerQueued,
@@ -439,6 +467,10 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
 
   const handleBusyEnter = useCallback((mode: "follow_up" | "steer") => {
     busySubmitTriggerRef.current?.(mode);
+  }, []);
+
+  const handleComposerKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    return slashKeyHandlerRef.current?.(e) ?? false;
   }, []);
 
   if (!sessionId) {
@@ -550,6 +582,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
               scrollToBottomSignal={scrollToBottomSignal}
               onComposerTextChange={handleComposerTextChange}
               onBusyEnter={handleBusyEnter}
+              onComposerKeyDown={handleComposerKeyDown}
             />
           </AssistantRuntimeProvider>
         </QuickComposerContext.Provider>

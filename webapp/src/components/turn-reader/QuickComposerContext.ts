@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, type KeyboardEvent, type MutableRefObject } from "react";
 import type {
   ApprovalModeDto,
   PromptBusyModeDto,
@@ -7,12 +7,18 @@ import type {
 } from "@shared/contracts";
 
 export interface QuickComposerContextValue {
+  sessionId: string | null;
   view: SessionRuntimeViewDto | undefined;
   isUpdating: boolean;
   isSubmittingBusy: boolean;
   isMutatingQueue: boolean;
+  isConnectingCommands: boolean;
   uploadStatus: { state: "uploading" | "done" | "error"; label?: string } | null;
   queuedItems: QueuedPromptDto[];
+  slashKeyHandlerRef: MutableRefObject<
+    ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null
+  > | null;
+  onRequestConnectCommands: () => void;
   onUpdateConfig: (payload: {
     configId?: string;
     value?: string | boolean;
@@ -28,12 +34,16 @@ export interface QuickComposerContextValue {
 }
 
 export const QuickComposerContext = createContext<QuickComposerContextValue>({
+  sessionId: null,
   view: undefined,
   isUpdating: false,
   isSubmittingBusy: false,
   isMutatingQueue: false,
+  isConnectingCommands: false,
   uploadStatus: null,
   queuedItems: [],
+  slashKeyHandlerRef: null,
+  onRequestConnectCommands: () => undefined,
   onUpdateConfig: () => undefined,
   onBusySubmit: async () => false,
   onSteerQueued: () => undefined,

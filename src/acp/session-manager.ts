@@ -573,6 +573,7 @@ export class SessionManager {
           supportsSlashCommands: event.commands.length > 0,
         };
       }
+      void this.listener.onConfigOrMetaChanged?.(entry.record.id);
     } else if (event.type === "session_info_updated") {
       const incomingTitle = event.title?.trim();
       if (incomingTitle) {

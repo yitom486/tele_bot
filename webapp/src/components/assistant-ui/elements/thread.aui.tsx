@@ -76,6 +76,7 @@ import {
   useState,
   type ComponentType,
   type FC,
+  type KeyboardEvent,
   type PropsWithChildren,
 } from "react";
 
@@ -175,6 +176,7 @@ export type ThreadProps = {
   scrollToBottomSignal?: number | undefined;
   onComposerTextChange?: ((text: string) => void) | undefined;
   onBusyEnter?: ((mode: "follow_up" | "steer") => void) | undefined;
+  onComposerKeyDown?: ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | undefined;
 };
 
 const EMPTY_COMPONENTS: ThreadComponents = {};
@@ -185,6 +187,7 @@ const ThreadComponentsContext =
 const ComposerHooksContext = createContext<{
   onComposerTextChange?: ((text: string) => void) | undefined;
   onBusyEnter?: ((mode: "follow_up" | "steer") => void) | undefined;
+  onComposerKeyDown?: ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | undefined;
 }>({});
 
 // Startup exposes a loading placeholder thread; treat it as a new chat so
@@ -228,12 +231,15 @@ export const Thread: FC<ThreadProps> = ({
   scrollToBottomSignal,
   onComposerTextChange,
   onBusyEnter,
+  onComposerKeyDown,
 }) => {
   const isEmpty = useAuiState(isNewChatView);
 
   return (
     <ThreadComponentsContext.Provider value={components}>
-      <ComposerHooksContext.Provider value={{ onComposerTextChange, onBusyEnter }}>
+      <ComposerHooksContext.Provider
+        value={{ onComposerTextChange, onBusyEnter, onComposerKeyDown }}
+      >
         <ThreadRoot
           isEmpty={isEmpty}
           autoFocus={autoFocus}
@@ -548,7 +554,8 @@ const ThreadSuggestionItem: FC = () => {
 
 const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
   const isRunning = useAuiState((s) => s.thread.isRunning);
-  const { onComposerTextChange, onBusyEnter } = useContext(ComposerHooksContext);
+  const { onComposerTextChange, onBusyEnter, onComposerKeyDown } =
+    useContext(ComposerHooksContext);
 
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
@@ -556,7 +563,7 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
                       placeholder={
                         isRunning
                           ? "生成中可继续输入，按回车排队或点「⚡插队」..."
-                          : "输入指令或粘贴截图..."
+                          : "输入指令、/ 查看命令或粘贴截图..."
                       }
                       className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
                       rows={1}
@@ -570,6 +577,7 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
                         onComposerTextChange?.(e.currentTarget.value);
                       }}
                       onKeyDown={(e) => {
+                        if (onComposerKeyDown?.(e)) return;
                         if (!isRunning || !onBusyEnter) return;
                         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                         if (e.key === "Enter" && !e.shiftKey) {

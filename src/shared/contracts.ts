@@ -128,6 +128,12 @@ export interface ConfigOptionValueDto {
   name: string;
 }
 
+export interface AvailableCommandDto {
+  name: string;
+  description: string;
+  input?: { hint: string } | null;
+}
+
 export interface AcpConfigOptionDto {
   configId: string;
   name: string;
@@ -200,6 +206,7 @@ export interface SessionRuntimeViewDto {
     supportsModelSwitch: boolean;
     supportsThinkingSwitch: boolean;
     supportsModeSwitch: boolean;
+    supportsSlashCommands?: boolean;
     supportsQuota: boolean;
   };
   configOptions: AcpConfigOptionDto[];
@@ -212,6 +219,7 @@ export interface SessionRuntimeViewDto {
     thinkingLabel: string;
     modeLabel: string;
   };
+  availableCommands?: AvailableCommandDto[];
   quota: QuotaInfoDto | null;
   contextUsage: ContextUsageDto | null;
   lastError?: string;
