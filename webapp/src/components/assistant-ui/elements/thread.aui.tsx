@@ -26,6 +26,9 @@ import {
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { normalizeStreamdownMarkdown } from "@/lib/markdown-preprocess";
+import { copyTextToClipboard, markdownToPlainText } from "@/lib/markdown-to-plain";
+import { haptic } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import {
   ActionBarMorePrimitive,
@@ -54,6 +57,7 @@ import {
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
+  FileCode2Icon,
   MicIcon,
   MoreHorizontalIcon,
   PencilIcon,
@@ -774,31 +778,96 @@ const AssistantMessage: FC = () => {
 };
 
 const AssistantActionBar: FC = () => {
+  const [copiedMode, setCopiedMode] = useState<"text" | "md" | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+
+  const rawMarkdown = useAuiState((s) => {
+    const parts = s.message.parts;
+    const texts: string[] = [];
+    for (const part of parts) {
+      if (part.type === "text" && part.text.trim()) {
+        texts.push(part.text);
+      }
+    }
+    return texts.join("\n\n");
+  });
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = (mode: "text" | "md") => {
+    if (!rawMarkdown) return;
+    const content =
+      mode === "text"
+        ? markdownToPlainText(rawMarkdown)
+        : normalizeStreamdownMarkdown(rawMarkdown);
+    void copyTextToClipboard(content).then((ok) => {
+      if (!ok) return;
+      haptic("success");
+      setCopiedMode(mode);
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+      resetTimerRef.current = window.setTimeout(() => {
+        resetTimerRef.current = null;
+        setCopiedMode(null);
+      }, 1500);
+    });
+  };
+
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
-      autohide="not-last"
-      className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200"
+      className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex flex-wrap items-center gap-1 duration-200"
     >
-      <ActionBarPrimitive.Copy render={<TooltipIconButton tooltip="Copy" />}><AuiIf condition={(s) => s.message.isCopied}>
-                      <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out" />
-                    </AuiIf><AuiIf condition={(s) => !s.message.isCopied}>
-                      <CopyIcon className="animate-in zoom-in-75 fade-in duration-150" />
-                    </AuiIf></ActionBarPrimitive.Copy>
+      {rawMarkdown ? (
+        <>
+          <button
+            type="button"
+            title="复制为纯文本（去除 Markdown 语法）"
+            onClick={() => handleCopy("text")}
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out active:scale-95 hover:bg-muted hover:text-foreground motion-reduce:transition-none"
+          >
+            {copiedMode === "text" ? (
+              <CheckIcon className="size-3 text-emerald-500 animate-in zoom-in-50 fade-in duration-150" />
+            ) : (
+              <CopyIcon className="size-3" />
+            )}
+            <span>{copiedMode === "text" ? "已复制文字" : "复制文字"}</span>
+          </button>
+          <button
+            type="button"
+            title="复制为 Markdown 源码"
+            onClick={() => handleCopy("md")}
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out active:scale-95 hover:bg-muted hover:text-foreground motion-reduce:transition-none"
+          >
+            {copiedMode === "md" ? (
+              <CheckIcon className="size-3 text-emerald-500 animate-in zoom-in-50 fade-in duration-150" />
+            ) : (
+              <FileCode2Icon className="size-3" />
+            )}
+            <span>{copiedMode === "md" ? "已复制 MD" : "复制 MD"}</span>
+          </button>
+        </>
+      ) : null}
       <AuiIf condition={(s) => s.thread.capabilities.feedback}>
         <ActionBarPrimitive.FeedbackPositive render={<TooltipIconButton tooltip="Helpful" className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground" />}><ThumbsUpIcon /></ActionBarPrimitive.FeedbackPositive>
         <ActionBarPrimitive.FeedbackNegative render={<TooltipIconButton tooltip="Not helpful" className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground" />}><ThumbsDownIcon /></ActionBarPrimitive.FeedbackNegative>
       </AuiIf>
-      <ActionBarPrimitive.Reload render={<TooltipIconButton tooltip="Refresh" />}><RefreshCwIcon /></ActionBarPrimitive.Reload>
       <ActionBarMorePrimitive.Root>
-        <ActionBarMorePrimitive.Trigger render={<TooltipIconButton tooltip="More" className="data-[state=open]:bg-accent" />}><MoreHorizontalIcon /></ActionBarMorePrimitive.Trigger>
+        <ActionBarMorePrimitive.Trigger render={<TooltipIconButton tooltip="更多" className="size-6 data-[state=open]:bg-accent" />}><MoreHorizontalIcon className="size-3.5" /></ActionBarMorePrimitive.Trigger>
         <ActionBarMorePrimitive.Content
           side="bottom"
           align="start"
           sideOffset={6}
           className="aui-action-bar-more-content bg-popover text-popover-foreground data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:animate-out data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 min-w-[8rem] overflow-hidden rounded-xl border p-1.5"
         >
-          <ActionBarPrimitive.ExportMarkdown render={<ActionBarMorePrimitive.Item className="aui-action-bar-more-item hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none" />}><DownloadIcon className="size-4" />Export as Markdown
+          <ActionBarPrimitive.ExportMarkdown render={<ActionBarMorePrimitive.Item className="aui-action-bar-more-item hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none" />}><DownloadIcon className="size-4" />导出 Markdown
                               </ActionBarPrimitive.ExportMarkdown>
         </ActionBarMorePrimitive.Content>
       </ActionBarMorePrimitive.Root>
