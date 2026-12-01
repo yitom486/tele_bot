@@ -1,53 +1,11 @@
-function extractFileRefSuffix(url: string): { basename: string; lineRange: string | null } {
-  const hashIdx = url.indexOf("#");
-  const rawPath = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
-  const hash = hashIdx >= 0 ? url.slice(hashIdx + 1) : "";
-
-  const lineMatch = /^L(\d+)(?:-L?(\d+))?$/i.exec(hash);
-  const lineRange = lineMatch
-    ? lineMatch[2]
-      ? `${lineMatch[1]}-${lineMatch[2]}`
-      : lineMatch[1]
-    : null;
-
-  const stripped = rawPath.replace(/^file:\/\//i, "").replace(/\/+$/, "");
-  const lastSegment = stripped.split("/").pop() ?? "";
-  let basename = lastSegment;
-  try {
-    basename = decodeURIComponent(lastSegment);
-  } catch {
-    // keep raw segment on malformed percent encoding
-  }
-  return { basename, lineRange };
-}
-
-function formatFileLink(label: string, url: string): string {
-  const cleanLabel = label.trim().replace(/^`+|`+$/g, "");
-  const { basename, lineRange } = extractFileRefSuffix(url);
-  if (!cleanLabel) {
-    if (!basename) return "";
-    return `\`${lineRange ? `${basename}:${lineRange}` : basename}\``;
-  }
-
-  const looksLikePath = !/\s/.test(cleanLabel) && /[./\\]/.test(cleanLabel);
-  if (looksLikePath) {
-    const hasLineAlready = /(?::\d+|#L\d+)/i.test(cleanLabel);
-    const suffix = lineRange && !hasLineAlready ? `:${lineRange}` : "";
-    return `\`${cleanLabel}${suffix}\``;
-  }
-
-  if (basename) {
-    return `${cleanLabel} (\`${lineRange ? `${basename}:${lineRange}` : basename}\`)`;
-  }
-  return cleanLabel;
-}
+import { formatLocalFileLink } from "../../../src/shared/markdown-links";
 
 /**
  * Normalizes LaTeX delimiters (`\[...\]`, `\(...\)`) and local `file://`
  * markdown links outside fenced code blocks and inline code spans so
  * Streamdown/rehype-harden renders file citations cleanly without `[blocked]`.
  */
-export function normalizeStreamdownMarkdown(md: string): string {
+export function normalizeStreamdownMarkdown(md: string, workspaceRoot?: string): string {
   if (!md) return "";
   const lines = md.split(/\r?\n/);
   const out: string[] = [];
@@ -83,7 +41,7 @@ export function normalizeStreamdownMarkdown(md: string): string {
     // Rewrite `[`code`](file://...)` before splitting inline code spans so backticked labels aren't split apart.
     const withBacktickedFileLinks = line.replace(
       /(?<!!)\[(`[^`\n]+`)\]\((file:\/\/[^)\s]+)\)/gi,
-      (_full, label: string, url: string) => formatFileLink(label, url),
+      (_full, label: string, url: string) => formatLocalFileLink(label, url, workspaceRoot),
     );
 
     const parts = withBacktickedFileLinks.split(/(`[^`]*`)/g);
@@ -95,7 +53,7 @@ export function normalizeStreamdownMarkdown(md: string): string {
           .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`)
           .replace(
             /(?<!!)\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/gi,
-            (_full, label: string, url: string) => formatFileLink(label, url),
+            (_full, label: string, url: string) => formatLocalFileLink(label, url, workspaceRoot),
           );
       })
       .join("");

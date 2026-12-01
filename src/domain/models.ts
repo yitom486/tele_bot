@@ -53,6 +53,7 @@ export interface TurnSnapshot {
   sessionId: string;
   runtimeId: string;
   runtimeName: string;
+  workspaceRoot?: string;
   sessionName?: string;
   modelLabel: string;
   thinkingLabel: string;

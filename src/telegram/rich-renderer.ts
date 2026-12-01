@@ -9,6 +9,7 @@ import type {
 } from "@grammyjs/types";
 import type { SessionRuntimeSnapshot } from "../domain/models";
 import type { ContextUsageDto as ContextUsageInfo, QuotaInfoDto } from "../shared/contracts";
+import { formatLocalFileLink, isWebOrAllowedLinkUrl } from "../shared/markdown-links";
 import type { ApprovalMode } from "../config/schema";
 import { TELEGRAM_RICH_MAX_CHARS } from "./bot-api-10";
 import { extractMermaidBlocks, type MermaidRenderer } from "../media/mermaid-renderer";
@@ -31,6 +32,7 @@ export interface PlanTraceItem {
 export interface RichTurnSnapshot {
   runtimeId: string;
   runtimeName: string;
+  workspaceRoot?: string;
   sessionName?: string;
   modelLabel: string;
   thinkingLabel: string;
@@ -77,7 +79,11 @@ export function escapeBasicHtml(text: string): string {
  *   doesn't reject JSX/XML tags like `<Component>` or `<div>` emitted by coding agents.
  * - Balances unclosed triple-backtick fences (helpful during streaming drafts).
  */
-export function sanitizeRichMarkdown(raw: string, closeOpenFences = false): string {
+export function sanitizeRichMarkdown(
+  raw: string,
+  closeOpenFences = false,
+  workspaceRoot?: string,
+): string {
   if (!raw) return "";
   const lines = raw.split(/\r?\n/);
   const out: string[] = [];
@@ -111,8 +117,17 @@ export function sanitizeRichMarkdown(raw: string, closeOpenFences = false): stri
       continue;
     }
 
-    // Preserve inline code `...`, normalize inline LaTeX \(...\)/\[...\], escape unknown angle-bracket tags
-    const parts = line.split(/(`[^`]*`)/g);
+    // Rewrite backticked local links `[`path`](file://...)` before splitting inline code spans
+    const withCleanBacktickLinks = line.replace(
+      /(?<!!)\[(`[^`\n]+`)\]\(([^)\s]+)\)/g,
+      (full, label: string, url: string) => {
+        if (isWebOrAllowedLinkUrl(url)) return full;
+        return formatLocalFileLink(label, url, workspaceRoot);
+      },
+    );
+
+    // Preserve inline code `...`, normalize inline LaTeX \(...\)/\[...\], rewrite local links, escape unknown tags
+    const parts = withCleanBacktickLinks.split(/(`[^`]*`)/g);
     const sanitizedLine = parts
       .map((part, idx) => {
         if (idx % 2 === 1) return part; // inline code
@@ -120,8 +135,8 @@ export function sanitizeRichMarkdown(raw: string, closeOpenFences = false): stri
           .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
           .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`)
           .replace(/(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label: string, url: string) => {
-            if (/^(?:https?:\/\/|mailto:|tel:|tg:\/\/|#)/i.test(url)) return full;
-            return `${label} (\`${url}\`)`;
+            if (isWebOrAllowedLinkUrl(url)) return full;
+            return formatLocalFileLink(label, url, workspaceRoot);
           });
         return mathNormalized.replace(/<\/?[A-Za-z][^>\n]*>/g, (tag) => {
           if (ALLOWED_RICH_HTML_TAG_REGEX.test(tag)) return tag;
@@ -263,7 +278,7 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
       snapshot.answerMarkdown.length > maxBody
         ? `…(前文已省略，完成后完整发送)\n\n${snapshot.answerMarkdown.slice(-maxBody)}`
         : snapshot.answerMarkdown;
-    sections.push(sanitizeRichMarkdown(rawBody, true));
+    sections.push(sanitizeRichMarkdown(rawBody, true, snapshot.workspaceRoot));
   } else {
     sections.push(`<footer>${escapeBasicHtml(formatFooterLine(snapshot))}</footer>`);
   }
@@ -487,7 +502,9 @@ export function buildFinalRichMessages(
     body = `${body.slice(0, 24_000)}\n\n---\n\n> 📎 完整回复共 **${body.length}** 字符，已拆分为附件 \`full-response.md\` 发送。`;
   }
 
-  const sanitizedBody = injectAnchorTocIfLong(sanitizeRichMarkdown(body, true));
+  const sanitizedBody = injectAnchorTocIfLong(
+    sanitizeRichMarkdown(body, true, snapshot.workspaceRoot),
+  );
   const footer = `<footer>${escapeBasicHtml(formatFooterLine(snapshot))}</footer>`;
   const webAppBtnRow = options?.webAppTurnUrl?.startsWith("https://")
     ? `<tg-button-row align="left"><tg-button type="web_app" style="primary" url="${escapeBasicHtml(options.webAppTurnUrl)}">📖 全屏阅读与代码视图</tg-button></tg-button-row>`

@@ -43,7 +43,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useQueryClient } from "@tanstack/react-query";
 import { useSessionMutations, useSessionState, useSessionTurns } from "@/hooks/use-queries";
+import { probeRealtimeConnection } from "@/hooks/use-realtime";
 import { api, buildAttachmentUrl } from "@/lib/api";
 import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
 import { haptic } from "@/lib/platform";
@@ -743,6 +745,7 @@ const PermissionApprovalBanner: FC<PermissionApprovalBannerProps> = ({
 };
 
 export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
+  const qc = useQueryClient();
   const liveStream = useWorkbenchStore((s) => (sessionId ? s.liveStreams[sessionId] : undefined));
   const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
   const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
@@ -818,6 +821,49 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [Boolean(liveStream)]);
+
+  // Watchdog: if a live stream receives no WS updates for 15s (e.g. half-open mobile socket),
+  // probe the WS and verify backend running state via REST so completed replies never get stuck.
+  const lastLiveUpdateRef = useRef<number>(Date.now());
+  const liveProgressKey = liveStream
+    ? `${liveStream.turnId ?? ""}:${liveStream.phase}:${liveStream.elapsedSec}:${liveStream.thoughtLength}:${liveStream.answerLength}:${liveStream.toolCount}`
+    : "";
+
+  useEffect(() => {
+    if (liveStream) {
+      lastLiveUpdateRef.current = Date.now();
+    }
+  }, [liveProgressKey, Boolean(liveStream)]);
+
+  useEffect(() => {
+    if (!sessionId || !liveStream) return;
+    let cancelled = false;
+    const watchdog = window.setInterval(() => {
+      if (cancelled) return;
+      if (Date.now() - lastLiveUpdateRef.current < 15_000) return;
+      probeRealtimeConnection(3000);
+      void api
+        .getSessionState(sessionId, false)
+        .then((res) => {
+          if (cancelled) return;
+          if (!res.view.isTurnRunning) {
+            void qc
+              .refetchQueries({ queryKey: ["session-turns", sessionId] })
+              .finally(() => {
+                if (!cancelled) clearLiveStream(sessionId);
+              });
+            void qc.invalidateQueries({ queryKey: ["sessions"] });
+          } else {
+            lastLiveUpdateRef.current = Date.now();
+          }
+        })
+        .catch(() => undefined);
+    }, 8_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(watchdog);
+    };
+  }, [sessionId, Boolean(liveStream), qc, clearLiveStream]);
 
   const liveElapsedSec = liveStream
     ? Math.max(
@@ -946,6 +992,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       setSendError(null);
       haptic("light");
       clearComposerDraft(sessionId);
+      probeRealtimeConnection(3000);
 
       if (!wasRunning) {
         setScrollToBottomSignal((n) => n + 1);

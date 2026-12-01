@@ -363,6 +363,8 @@ export class AppHttpServer {
         return this.app.fetch(req);
       },
       websocket: {
+        idleTimeout: 120,
+        sendPings: true,
         open: (ws) => {
           if (ws.data.kind === "events") {
             this.wsClients.add(ws);
@@ -431,6 +433,26 @@ export class AppHttpServer {
           }
         },
         message: (ws, rawMsg) => {
+          if (ws.data.kind === "events") {
+            const text = String(rawMsg).trim();
+            if (text === "ping" || text === '{"type":"ping"}') {
+              try {
+                ws.send(JSON.stringify({ type: "pong" } satisfies WebAppRealtimeEvent));
+              } catch {
+                this.wsClients.delete(ws);
+              }
+              return;
+            }
+            try {
+              const parsed = JSON.parse(text) as { type?: string };
+              if (parsed?.type === "ping") {
+                ws.send(JSON.stringify({ type: "pong" } satisfies WebAppRealtimeEvent));
+              }
+            } catch {
+              // ignore non-JSON frames on events socket
+            }
+            return;
+          }
           if (ws.data.kind !== "terminal" || !this.deps.terminalUseCases) return;
           try {
             const parsed = JSON.parse(String(rawMsg)) as TerminalClientMessage;

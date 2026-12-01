@@ -335,6 +335,7 @@ export class TurnStreamCoordinator {
       sessionId: this.deps.view.record.id,
       runtimeId: this.deps.view.record.runtimeId,
       runtimeName: this.deps.view.runtimeName,
+      workspaceRoot: this.deps.view.record.workspaceRoot,
       sessionName,
       modelLabel: this.deps.view.meta.modelLabel,
       thinkingLabel: this.deps.view.meta.thinkingLabel,

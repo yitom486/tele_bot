@@ -35,17 +35,23 @@ describe("Telegram Rich Renderer", () => {
   test("sanitizes unknown HTML tags and local file links outside code fences while keeping code and web links intact", () => {
     const input = [
       "Use <MyWidget /> here and see [README](/home/user/README.md) or [local](./a.ts) or [doc](file:///tmp/a.md).",
+      "Also [README.md](file:///home/tty123/projects/acp-client/README.md), [`src/index.ts`](file:///home/tty123/projects/acp-client/src/index.ts#L10-L25), and [architecture-boundaries.test.ts](file:///home/tty123/projects/acp-client/src/architecture-boundaries.test.ts#L21-L217).",
       "Keep [Web](https://example.com) and ![Img](https://example.com/a.png).",
       "```tsx",
       "return <MyWidget />; // [Keep](/home/user/raw.ts)",
       "```",
       "And <details open><summary>S</summary>ok</details>",
     ].join("\n");
-    const out = sanitizeRichMarkdown(input, true);
+    const out = sanitizeRichMarkdown(input, true, "/home/tty123/projects/acp-client");
     expect(out).toContain("&lt;MyWidget /&gt;");
-    expect(out).toContain("README (`/home/user/README.md`)");
+    expect(out).toContain("README (`README.md`)");
     expect(out).toContain("local (`./a.ts`)");
-    expect(out).toContain("doc (`file:///tmp/a.md`)");
+    expect(out).toContain("doc (`a.md`)");
+    expect(out).toContain("`README.md`");
+    expect(out).toContain("`src/index.ts:10-25`");
+    expect(out).toContain("`src/architecture-boundaries.test.ts:21-217`");
+    expect(out).not.toContain("file:///");
+    expect(out).not.toContain("/home/tty123");
     expect(out).toContain("[Web](https://example.com)");
     expect(out).toContain("![Img](https://example.com/a.png)");
     expect(out).toContain("return <MyWidget />; // [Keep](/home/user/raw.ts)");

@@ -356,7 +356,8 @@ export type WebAppRealtimeEvent =
   | { type: "turn_finished"; turnId: string; sessionId: string; turn?: TurnRecordDto }
   | { type: "queue_updated"; sessionId: string; items: QueuedPromptDto[] }
   | { type: "permission_requested"; payload: PendingPermissionDto }
-  | { type: "permission_resolved"; token: string; sessionId: string; statusText: string };
+  | { type: "permission_resolved"; token: string; sessionId: string; statusText: string }
+  | { type: "pong" };
 
 export type MermaidExportFormat = "svg" | "png" | "mmd";
 

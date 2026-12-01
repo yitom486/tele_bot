@@ -88,6 +88,7 @@ function toRichTurnSnapshot(snapshot: TurnSnapshot): RichTurnSnapshot {
   return {
     runtimeId: snapshot.runtimeId,
     runtimeName: snapshot.runtimeName,
+    workspaceRoot: snapshot.workspaceRoot,
     sessionName: snapshot.sessionName,
     modelLabel: snapshot.modelLabel,
     thinkingLabel: snapshot.thinkingLabel,
