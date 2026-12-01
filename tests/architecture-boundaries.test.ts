@@ -38,6 +38,9 @@ function extractImports(content: string): string[] {
 }
 
 function resolveImportTarget(fromFile: string, spec: string): string {
+  if (spec.startsWith("@shared/")) {
+    return `src/shared/${spec.slice("@shared/".length)}`;
+  }
   if (!spec.startsWith(".")) return spec;
   const resolved = resolve(fromFile, "..", spec);
   const rel = relative(SRC_ROOT, resolved).replace(/\\/g, "/");
@@ -68,6 +71,24 @@ function assertNoForbiddenImports(
 }
 
 describe("Hexagonal Architecture dependency boundaries", () => {
+  test("src/shared/* is pure TypeScript with zero Node/Bun, framework, or other layer dependencies", () => {
+    const files = collectTsFiles(join(SRC_ROOT, "shared"));
+    expect(files.length).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    for (const file of files) {
+      const content = readFileSync(file, "utf8");
+      const relFile = `src/${relative(SRC_ROOT, file).replace(/\\/g, "/")}`;
+      for (const rawSpec of extractImports(content)) {
+        const target = resolveImportTarget(file, rawSpec);
+        if (!target.startsWith("src/shared/")) {
+          violations.push(`${relFile} -> ${target} (only src/shared/* imports allowed)`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
   test("src/domain/* has zero framework, storage, ACP, or adapter dependencies", () => {
     assertNoForbiddenImports("domain", [
       "grammy",

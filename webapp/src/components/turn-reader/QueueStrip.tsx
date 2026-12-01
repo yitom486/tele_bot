@@ -1,0 +1,83 @@
+import { useContext, type FC } from "react";
+import { Clock, Paperclip, X, Zap } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { haptic } from "@/lib/platform";
+import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
+
+export const QueueStrip: FC = () => {
+  const { queuedItems, isMutatingQueue, onSteerQueued, onCancelQueued } =
+    useContext(QuickComposerContext);
+
+  if (queuedItems.length === 0) return null;
+
+  return (
+    <div className="rounded-xl border border-border/80 bg-card/85 px-2.5 py-2 text-xs shadow-xs space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <span className="flex items-center gap-1.5 font-medium text-foreground/90">
+          <Clock className="size-3.5 text-primary" />
+          <span>持久化排队队列（{queuedItems.length}）</span>
+        </span>
+        <span className="hidden sm:inline text-[10px]">本轮结束后自动按序执行，支持立即插队</span>
+      </div>
+
+      <div className="space-y-1 max-h-32 overflow-y-auto">
+        {queuedItems.map((item, idx) => (
+          <div
+            key={item.id}
+            className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/60 px-2 py-1"
+          >
+            <Badge
+              variant="outline"
+              className={
+                item.mode === "steer"
+                  ? "h-5 shrink-0 px-1.5 text-[10px] border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                  : "h-5 shrink-0 px-1.5 text-[10px] border-border text-muted-foreground"
+              }
+            >
+              {item.mode === "steer" ? "⚡ 插队" : `#${idx + 1}`}
+            </Badge>
+            <span className="min-w-0 flex-1 truncate text-foreground/90">
+              {item.displayPrompt || item.promptText}
+            </span>
+            {item.attachmentCount > 0 && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-muted-foreground">
+                <Paperclip className="size-3" />
+                {item.attachmentCount}
+              </span>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={isMutatingQueue}
+              title="立即中断当前回复并插队执行本条"
+              className="h-6 shrink-0 px-1.5 text-[11px] text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 hover:text-amber-700 dark:hover:text-amber-300"
+              onClick={() => {
+                haptic("medium");
+                onSteerQueued(item.id);
+              }}
+            >
+              <Zap className="size-3" />
+              <span className="hidden sm:inline">插队</span>
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              disabled={isMutatingQueue}
+              title="撤回本条排队指令"
+              className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+              onClick={() => {
+                haptic("light");
+                onCancelQueued(item.id);
+              }}
+            >
+              <X className="size-3" />
+            </Button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};

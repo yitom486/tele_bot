@@ -122,7 +122,7 @@ flowchart LR
 
 | 分层 | 目录 / 文件 | 核心职责 |
 | :--- | :--- | :--- |
-| **共享契约层** | `src/shared/contracts.ts` | 前后端共享纯 TypeScript DTO（含 `ChannelId`、`PrincipalId`、`ExternalChatId`、`ExternalThreadId`）与 WS 事件契约，零运行时依赖 |
+| **共享契约层** | `src/shared/contracts.ts`, `src/shared/markdown-links.ts`, `src/shared/gateway-env.ts` | 前后端共享纯 TypeScript DTO（含 `ChannelId`、`PrincipalId`、`ExternalChatId`、`ExternalThreadId`）、WS 事件契约、统一本地 `file://` 引用清理与网关环境变量过滤，零运行时依赖 |
 | **领域核心层** | `src/domain/models.ts`, `src/domain/rules.ts` | 领域实体（`AuthenticatedUser`、`ChannelCapabilities`、`ChannelTarget`、`TurnSnapshot`）、`NormalizedAgentEvent` 与纯身份/所有权规则 |
 | **端口定义层** | `src/ports/inbound.ts`, `src/ports/outbound.ts` | 六边形入站用例接口与出站端口接口（`ChannelPluginPort`、`ChannelRegistryPort`、`TurnChannelDeliveryPort`、`WebAuthProviderPort`） |
 | **应用用例层** | `src/application/*.ts` | 通道无关编排：`ChannelRegistry`、`TurnStreamCoordinator`、`PermissionCoordinator`、`CompositeWebAuthService` 及各 `*Service` |
@@ -139,7 +139,8 @@ flowchart LR
 
 | 目录层级 | 允许依赖 | 明确禁止导入（由测试强制校验） |
 | :--- | :--- | :--- |
-| `src/domain/*` | `src/shared/contracts.ts` | `grammy`、`hono`、`bun:sqlite`、`@yitom/acp-client`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`ports`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
+| `src/shared/*` | 仅限 `src/shared/*` 纯 TypeScript | 零外部依赖（禁止 Node/Bun 内置、三方库、domain/ports/application/adapters/telegram/server/storage/acp/bootstrap） |
+| `src/domain/*` | `src/shared/*` | `grammy`、`hono`、`bun:sqlite`、`@yitom/acp-client`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`ports`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
 | `src/ports/*` | `src/domain/*`、`src/shared/contracts.ts`、`src/config/*`（类型） | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`application`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap` |
 | `src/application/*` | `src/domain/*`、`src/ports/*`、`src/shared/*`、`src/config/*` | `grammy`、`hono`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`adapters`、`telegram`、`server`、`storage`、`acp`、`bootstrap`（且禁止出现 `config.telegram` 或 `t.me/`） |
 | `src/server/*` | `src/ports/inbound.ts`、`src/ports/outbound.ts`、`src/domain/*`、`src/shared/contracts.ts`、`src/webapp/auth.ts`、`hono`、`zod` | `grammy`、`bun:sqlite`、`puppeteer-core`、`pele`、`@resvg/resvg-js`、`telegram`、`storage`、`acp`、`notifications`、`adapters`、`bootstrap` |
@@ -191,12 +192,12 @@ sequenceDiagram
 
 ### 关键可靠性设计
 
-1. **非阻塞轮询与同会话并发防重入**：grammY `bot.start()` 采用严格串行 `getUpdates` 消费循环，所有长耗时回合均通过 `hctx.dispatchTurn()` 异步后台派发，确保 `/stop`、`stopped_message_generation`、`widget_query` 与 `ask`/`auto_readonly` 审批回调按钮**零阻塞即时响应**；同时 `TurnService` 内置 `runningSessions` 集合，同一会话未结束前重复发消息直接提示（HTTP 返回 `409`）。
+1. **非阻塞轮询与持久化排队/插队**：grammY `bot.start()` 采用严格串行 `getUpdates` 消费循环，所有长耗时回合均通过 `hctx.dispatchTurn()` 异步后台派发，确保 `/stop`、`stopped_message_generation`、`widget_query` 与 `ask`/`auto_readonly` 审批回调按钮**零阻塞即时响应**；会话忙碌时的新消息支持 `follow_up`（写入 SQLite `pending_prompts` 按序执行）与 `steer`（提权至队头并触发 ACP `cancel` 立即插队），带 `requestId` 幂等去重与重启自动续跑。
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
 5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.2.2` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时。
-6. **重连状态恢复与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端断线重连后在 WebSocket `hello` 帧中立即收到属于自己的进行中流状态；无论回合成功、被 `/stop` 中断或异常失败，`finally` 路径必然触发 `turn.finished`。
+6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端断线重连后在 WebSocket `hello` 帧中立即收到属于自己的进行中流状态；同时 `/ws` 支持 20s 双向应用层 `ping`/`pong` 心跳、切回前台/发消息即时探活，以及前端 15s 无增量自动 REST 校准看门狗（`useTurnStalenessWatchdog`），彻底避免移动端 WebView 假连接卡住回复；无论回合成功、被 `/stop` 中断或异常失败，`finally` 路径必然触发 `turn.finished`。
 
 ---
 
@@ -305,10 +306,30 @@ erDiagram
         TEXT model_label "当时模型显示名"
         TEXT thinking_label "当时思考等级显示名"
         TEXT mode_label "当时运行模式显示名"
-        TEXT phase "done | stopped | error"
+        TEXT phase "running | done | stopped | error | interrupted"
         INTEGER elapsed_sec "回合耗时秒数"
         TEXT error_message "失败错误信息"
         INTEGER created_at "落库时间戳"
+    }
+
+    pending_prompts {
+        TEXT id PK "排队指令 UUID"
+        TEXT session_id FK "关联 sessions.id"
+        TEXT request_id "幂等去重请求 ID (session_id + request_id 唯一)"
+        TEXT mode "follow_up | steer"
+        INTEGER priority "优先级 (steer 提权至队头)"
+        TEXT prompt_text "完整指令文本"
+        TEXT display_prompt "队列摘要展示文本"
+        TEXT attachments_json "附件元数据 JSON"
+        TEXT attachment_ids_json "附件 ID 列表 JSON"
+        TEXT images_json "内联图片载荷 JSON"
+        TEXT channel "来源通道标识"
+        TEXT external_chat_id "来源外部会话 ID"
+        TEXT inbound_external_thread_id "来源外部话题 ID"
+        INTEGER chat_id "兼容旧版数字 Chat ID"
+        INTEGER inbound_thread_id "兼容旧版数字 Topic ID"
+        TEXT reply_to_message_id "引用回复消息 ID"
+        INTEGER created_at "入队毫秒时间戳"
     }
 
     user_prefs {
@@ -333,6 +354,7 @@ erDiagram
     }
 
     sessions ||--o{ turns : "拥有历史回合 (保留最近 maxSavedTurnsPerSession 条)"
+    sessions ||--o{ pending_prompts : "持久化排队/插队指令队列"
     sessions ||--o{ event_log : "审计与异步告警日志"
     user_prefs }o--o| sessions : "指向用户当前活跃会话"
 ```

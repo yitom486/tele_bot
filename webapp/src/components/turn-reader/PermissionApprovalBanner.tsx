@@ -1,0 +1,80 @@
+import type { FC } from "react";
+import { ShieldAlert } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { haptic } from "@/lib/platform";
+import type { PendingPermissionDto } from "@shared/contracts";
+
+export interface PermissionApprovalBannerProps {
+  items: PendingPermissionDto[];
+  isSubmitting: boolean;
+  onRespond: (token: string, choice: { optionId?: string; cancel?: boolean }) => void;
+}
+
+export const PermissionApprovalBanner: FC<PermissionApprovalBannerProps> = ({
+  items,
+  isSubmitting,
+  onRespond,
+}) => {
+  if (items.length === 0) return null;
+
+  return (
+    <div className="shrink-0 space-y-2">
+      {items.map((perm) => (
+        <div
+          key={perm.token}
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-medium text-amber-200">
+              <ShieldAlert className="size-4 shrink-0 text-amber-400" />
+              <span>工具权限审批：{perm.title}</span>
+              <Badge variant="outline" className="text-[10px] border-amber-500/40 text-amber-300">
+                {perm.kind}
+              </Badge>
+            </div>
+            <span className="text-[10px] text-muted-foreground">
+              也可在对应聊天通道内直接操作
+            </span>
+          </div>
+
+          {perm.preview && (
+            <pre className="max-h-24 overflow-auto rounded bg-background/70 p-2 font-mono text-[11px] text-muted-foreground">
+              {perm.preview}
+            </pre>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {perm.options.map((opt) => (
+              <Button
+                key={opt.optionId}
+                size="sm"
+                variant="default"
+                className="h-7 px-2.5 text-xs"
+                disabled={isSubmitting}
+                onClick={() => {
+                  haptic("medium");
+                  onRespond(perm.token, { optionId: opt.optionId });
+                }}
+              >
+                {opt.name}
+              </Button>
+            ))}
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 px-2.5 text-xs border-destructive/40 text-destructive hover:bg-destructive/10"
+              disabled={isSubmitting}
+              onClick={() => {
+                haptic("medium");
+                onRespond(perm.token, { cancel: true });
+              }}
+            >
+              拒绝 / 取消
+            </Button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};

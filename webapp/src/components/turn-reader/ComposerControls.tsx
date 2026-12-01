@@ -1,0 +1,269 @@
+import { useContext, useEffect, useRef, type FC, type MutableRefObject } from "react";
+import { useAui, useAuiState } from "@assistant-ui/react";
+import { AlertCircle, ImageOff, ListPlus, Loader2, Sparkles, Zap } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { QueueStrip } from "@/components/turn-reader/QueueStrip";
+import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
+import { haptic } from "@/lib/platform";
+import { useWorkbenchStore } from "@/stores/workbench-store";
+import type { ApprovalModeDto } from "@shared/contracts";
+
+function nextApprovalMode(current: ApprovalModeDto): ApprovalModeDto {
+  if (current === "auto_all") return "auto_readonly";
+  if (current === "auto_readonly") return "ask";
+  return "auto_all";
+}
+
+function approvalShortLabel(mode: ApprovalModeDto): string {
+  if (mode === "auto_all") return "⚡ 自动";
+  if (mode === "auto_readonly") return "🔍 只读";
+  return "🛡️ 审批";
+}
+
+export const TeleBotWelcome: FC = () => (
+  <div className="aui-thread-welcome-root mb-6 flex flex-col gap-1.5 px-2">
+    <p className="text-xl font-semibold tracking-tight">已就绪，输入指令或上传图片/文件开始对话</p>
+    <p className="text-xs text-muted-foreground">
+      支持点击 + 上传、拖拽文件或直接 Ctrl+V 粘贴截图；流式思考、工具轨迹、可缩放 Mermaid 图表与 KaTeX 公式会自动同步到对应会话通道。
+    </p>
+  </div>
+);
+
+/**
+ * Restores each session's Zustand-persisted composer draft on mount / session switch
+ * and handles external snippet drafts (e.g. from WorkspaceExplorer "引用到对话") and
+ * keyboard-triggered busy submit (Enter = follow_up, Ctrl/Cmd+Enter = steer).
+ *
+ * Draft writes happen synchronously inside `onComposerTextChange` (`onChange` / `onCompositionEnd`),
+ * NEVER inside an effect cleanup — eliminating React StrictMode & tab-unmount wipe races.
+ */
+export const ComposerDraftBridge: FC<{
+  sessionId: string;
+  busySubmitTriggerRef: MutableRefObject<((mode: "follow_up" | "steer") => void) | null>;
+}> = ({ sessionId, busySubmitTriggerRef }) => {
+  const aui = useAui();
+  const { onBusySubmit } = useContext(QuickComposerContext);
+  const pendingDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
+  const setPendingDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
+  const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
+
+  const auiRef = useRef(aui);
+  auiRef.current = aui;
+
+  // Hydrate saved draft whenever the active session mounts or changes
+  useEffect(() => {
+    const saved = useWorkbenchStore.getState().composerDrafts[sessionId] ?? "";
+    if (auiRef.current.composer().getState().text !== saved) {
+      auiRef.current.composer().setText(saved);
+    }
+  }, [sessionId]);
+
+  // Register Enter-key busy submit handler so keyboard Enter queues / Ctrl+Enter steers
+  useEffect(() => {
+    busySubmitTriggerRef.current = (mode) => {
+      const state = auiRef.current.composer().getState();
+      const text = state.text.trim();
+      const attachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
+      if (!text && attachmentIds.length === 0) return;
+      haptic(mode === "steer" ? "medium" : "light");
+      void onBusySubmit(mode, text, attachmentIds).then((ok) => {
+        if (ok) {
+          auiRef.current.composer().reset();
+        }
+      });
+    };
+    return () => {
+      busySubmitTriggerRef.current = null;
+    };
+  }, [busySubmitTriggerRef, onBusySubmit]);
+
+  // Consume external snippet drafts (e.g. "引用到对话")
+  useEffect(() => {
+    if (!pendingDraft) return;
+    try {
+      const current = auiRef.current.composer().getState().text;
+      const merged = current.trim() ? `${current.trimEnd()}\n${pendingDraft}` : pendingDraft;
+      auiRef.current.composer().setText(merged);
+      setComposerDraft(sessionId, merged);
+    } finally {
+      setPendingDraft(null);
+    }
+  }, [pendingDraft, sessionId, setComposerDraft, setPendingDraft]);
+
+  return null;
+};
+
+export const StableComposerExtra: FC = () => {
+  const { view, isUpdating, uploadStatus, onUpdateConfig } = useContext(QuickComposerContext);
+  const hasPendingImage = useAuiState((s) =>
+    s.composer.attachments.some((a) => a.type === "image"),
+  );
+
+  if (!view && !uploadStatus) return null;
+
+  const modelOpt = view?.meta.modelOption;
+  const thinkingOpt = view?.meta.thinkingOption;
+  const approvalMode = view?.record.approvalMode;
+
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {modelOpt?.options?.length ? (
+        <Select
+          value={String(modelOpt.currentValue ?? "")}
+          disabled={isUpdating}
+          onValueChange={(val) => {
+            if (!val) return;
+            haptic("light");
+            onUpdateConfig({ configId: modelOpt.configId, value: val });
+          }}
+        >
+          <SelectTrigger className="h-7 shrink-0 max-w-[118px] sm:max-w-[180px] gap-1 border-border/70 bg-background/60 px-1.5 sm:px-2 text-[11px]">
+            <Sparkles className="size-3 shrink-0 text-primary" />
+            <SelectValue>{view?.meta.modelLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {modelOpt.options.map((o) => (
+              <SelectItem key={o.value} value={o.value} className="text-xs">
+                {o.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+
+      {thinkingOpt?.options?.length ? (
+        <Select
+          value={String(thinkingOpt.currentValue ?? "")}
+          disabled={isUpdating}
+          onValueChange={(val) => {
+            if (!val) return;
+            haptic("light");
+            onUpdateConfig({ configId: thinkingOpt.configId, value: val });
+          }}
+        >
+          <SelectTrigger className="h-7 shrink-0 max-w-[74px] sm:max-w-[96px] gap-1 border-border/70 bg-background/60 px-1.5 text-[11px]">
+            <SelectValue>{view?.meta.thinkingLabel}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {thinkingOpt.options.map((o) => (
+              <SelectItem key={o.value} value={o.value} className="text-xs">
+                {o.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+
+      {approvalMode && (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={isUpdating}
+          className="h-7 shrink-0 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+          title="点击切换工具审批策略"
+          onClick={() => {
+            haptic("light");
+            onUpdateConfig({ approvalMode: nextApprovalMode(approvalMode) });
+          }}
+        >
+          {approvalShortLabel(approvalMode)}
+        </Button>
+      )}
+
+      {uploadStatus?.state === "uploading" && (
+        <Badge
+          variant="outline"
+          className="h-6 shrink-0 gap-1 border-primary/40 bg-primary/15 px-1.5 text-[10px] text-primary"
+        >
+          <Loader2 className="size-3 animate-spin" />
+          {uploadStatus.label || "上传中..."}
+        </Badge>
+      )}
+
+      {uploadStatus?.state === "error" && (
+        <Badge
+          variant="outline"
+          className="h-6 shrink-0 gap-1 border-destructive/40 bg-destructive/15 px-1.5 text-[10px] text-destructive"
+        >
+          <AlertCircle className="size-3" />
+          {uploadStatus.label || "上传失败"}
+        </Badge>
+      )}
+
+      {hasPendingImage && view && !view.capabilities.supportsImages && (
+        <Badge
+          variant="outline"
+          className="h-6 shrink-0 gap-1 border-amber-500/40 bg-amber-500/15 px-1.5 text-[10px] text-amber-300"
+          title="当前运行时不支持原生多模态识图，图片将保存至工作区目录并以路径引用传递给 Agent"
+        >
+          <ImageOff className="size-3" /> 将以文件传递
+        </Badge>
+      )}
+    </div>
+  );
+};
+
+export const StableComposerBusyActions: FC = () => {
+  const aui = useAui();
+  const { isSubmittingBusy, onBusySubmit } = useContext(QuickComposerContext);
+  const canQueue = useAuiState(
+    (s) => s.composer.text.trim().length > 0 || s.composer.attachments.length > 0,
+  );
+
+  const submitWithMode = async (mode: "follow_up" | "steer") => {
+    const state = aui.composer().getState();
+    const text = state.text.trim();
+    const attachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
+    if (!text && attachmentIds.length === 0) return;
+    haptic(mode === "steer" ? "medium" : "light");
+    const ok = await onBusySubmit(mode, text, attachmentIds);
+    if (ok) {
+      aui.composer().reset();
+    }
+  };
+
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant={canQueue ? "secondary" : "ghost"}
+        disabled={!canQueue || isSubmittingBusy}
+        title="加入排队：本轮回复完成后自动执行（输入后直接回车也可排队）"
+        className="h-7 shrink-0 gap-1 rounded-full px-2 text-[11px]"
+        onClick={() => void submitWithMode("follow_up")}
+      >
+        <ListPlus className="size-3.5" />
+        <span>排队</span>
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={!canQueue || isSubmittingBusy}
+        title="立即中断当前任务并插队优先执行（ACP cancel + 队头优先）"
+        className="h-7 shrink-0 gap-1 rounded-full border-amber-500/40 bg-amber-500/15 px-2 text-[11px] text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-45"
+        onClick={() => void submitWithMode("steer")}
+      >
+        <Zap className="size-3.5" />
+        <span>插队</span>
+      </Button>
+    </>
+  );
+};
+
+export const THREAD_COMPONENTS = {
+  Welcome: TeleBotWelcome,
+  ComposerExtra: StableComposerExtra,
+  ComposerTop: QueueStrip,
+  ComposerBusyActions: StableComposerBusyActions,
+};

@@ -1,4 +1,4 @@
-import { formatLocalFileLink } from "../../../src/shared/markdown-links";
+import { formatLocalFileLink } from "@shared/markdown-links";
 
 /**
  * Normalizes LaTeX delimiters (`\[...\]`, `\(...\)`) and local `file://`
