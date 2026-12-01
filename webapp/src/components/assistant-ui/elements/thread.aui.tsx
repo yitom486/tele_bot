@@ -6,6 +6,11 @@ import {
   ComposerAttachments,
   UserMessageAttachments,
 } from "@/components/assistant-ui/elements/attachment.aui";
+import {
+  CollapsibleContent,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from "@/components/assistant-ui/elements/collapsible-root";
 import { File, getFileHref } from "@/components/assistant-ui/elements/file";
 import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/follow-up-suggestions.aui";
 import { Image as MessageImage } from "@/components/assistant-ui/elements/image";
@@ -26,6 +31,11 @@ import {
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  classifyInterimNarrationIndices,
+  formatChainOfThoughtSummary,
+  summarizeChainOfThoughtGroup,
+} from "@/lib/assistant-parts";
 import { normalizeStreamdownMarkdown } from "@/lib/markdown-preprocess";
 import { copyTextToClipboard, markdownToPlainText } from "@/lib/markdown-to-plain";
 import { haptic } from "@/lib/platform";
@@ -63,6 +73,7 @@ import {
   PencilIcon,
   PhoneIcon,
   RefreshCwIcon,
+  SparklesIcon,
   TriangleAlertIcon,
   Loader2Icon,
   SquareIcon,
@@ -75,6 +86,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentType,
@@ -106,6 +118,87 @@ const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
       />
       <ToolGroupContent>{children}</ToolGroupContent>
     </ToolGroupRoot>
+  );
+};
+
+const ChainOfThoughtGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
+  group,
+  children,
+}) => {
+  const parts = useAuiState((s) => s.message.parts);
+  const isMessageRunning = useAuiState((s) => s.message.status?.type === "running");
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+
+  const stats = useMemo(
+    () => summarizeChainOfThoughtGroup(parts, group.indices),
+    [parts, group.indices],
+  );
+
+  // Single-block chains (e.g. only 1 reasoning block OR only 1 tool group) already manage
+  // their own collapsible disclosure, so avoid redundant double-nested wrappers.
+  if (stats.distinctSubBlocks <= 1) {
+    return <div data-slot="aui_chain-of-thought">{children}</div>;
+  }
+
+  const isFrontierLive =
+    isMessageRunning && (group.status.type === "running" || !stats.hasSubstantiveAfter);
+  const isOpen =
+    group.counts.requiresAction > 0
+      ? true
+      : userOpen !== null
+        ? userOpen
+        : isFrontierLive;
+
+  const summaryLabel = formatChainOfThoughtSummary(stats, isFrontierLive);
+
+  return (
+    <CollapsibleRoot
+      data-slot="aui_chain-of-thought"
+      open={isOpen}
+      onOpenChange={setUserOpen}
+      className={cn(
+        "group/cot my-2 rounded-xl border transition-colors",
+        isFrontierLive
+          ? "border-primary/25 bg-primary/[0.025]"
+          : "border-border/70 bg-muted/25",
+      )}
+    >
+      <CollapsibleTrigger
+        data-slot="cot-trigger"
+        className="group/trigger flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground outline-none select-none"
+      >
+        {isFrontierLive ? (
+          <Loader2Icon className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
+        ) : (
+          <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground/80" />
+        )}
+        <span
+          className={cn(
+            "min-w-0 flex-1 truncate font-medium",
+            isFrontierLive &&
+              "shimmer shimmer-speed-140 text-foreground/80 motion-reduce:animate-none",
+          )}
+        >
+          {summaryLabel}
+        </span>
+        <ChevronDownIcon
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
+            "-rotate-90 group-data-open/trigger:rotate-0 group-data-panel-open/trigger:rotate-0",
+          )}
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent
+        className={cn(
+          "overflow-hidden outline-none ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:animate-none",
+          "data-closed:animate-collapsible-up data-open:animate-collapsible-down",
+          "data-closed:fill-mode-forwards data-closed:pointer-events-none",
+          "[--tw-duration:200ms]",
+        )}
+      >
+        <div className="space-y-1.5 border-t border-border/50 px-3 py-2">{children}</div>
+      </CollapsibleContent>
+    </CollapsibleRoot>
   );
 };
 
@@ -275,17 +368,6 @@ const ThreadRoot: FC<{
 }> = ({ isEmpty, autoFocus, scrollerKey, scrollToBottomSignal }) => {
   const { Welcome = ThreadWelcome, ComposerTop } = useContext(ThreadComponentsContext);
   const isRunning = useAuiState((s) => s.thread.isRunning);
-  const viewportElRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!scrollToBottomSignal) return;
-    const frame = requestAnimationFrame(() => {
-      const el = viewportElRef.current;
-      if (!el) return;
-      el.scrollTop = el.scrollHeight;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [scrollToBottomSignal]);
 
   return (
     <ThreadPrimitive.Root
@@ -305,11 +387,11 @@ const ThreadRoot: FC<{
         maxRailItems={16}
         railItemSize={10}
         followOutput
-        followThreshold={56}
+        followThreshold={72}
+        followSignal={scrollToBottomSignal}
         smooth={false}
         busy={isRunning}
         jumpButton
-        viewportRef={viewportElRef}
         labels={SCROLLER_LABELS}
         className="flex-1 min-h-0"
         viewportClassName="px-3 sm:px-4 pt-4 pb-6"
@@ -669,6 +751,8 @@ const MessageError: FC = () => {
   );
 };
 
+const COT_NARRATION_PATH: readonly ThreadGroupKey[] = ["group-chainOfThought"];
+
 const AssistantMessage: FC = () => {
   const {
     Indicator,
@@ -677,7 +761,29 @@ const AssistantMessage: FC = () => {
     ReasoningGroup,
     TaskGroup: TaskGroupComponent,
   } = useContext(ThreadComponentsContext);
-  const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
+  const messageParts = useAuiState((s) => s.message.parts);
+  const interimTextParts = useMemo(() => {
+    const indices = classifyInterimNarrationIndices(messageParts);
+    const set = new Set<unknown>();
+    for (const idx of indices) {
+      if (messageParts[idx]) set.add(messageParts[idx]);
+    }
+    return set;
+  }, [messageParts]);
+
+  const baseGroupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
+  const groupBy = useMemo(
+    () => (
+      part: Parameters<typeof messageGroupBy>[0],
+      context?: Parameters<typeof messageGroupBy>[1],
+    ): readonly ThreadGroupKey[] => {
+      if (part.type === "text" && interimTextParts.has(part)) {
+        return COT_NARRATION_PATH;
+      }
+      return baseGroupBy(part, context);
+    },
+    [baseGroupBy, interimTextParts],
+  );
 
   const ACTION_BAR_PT = "pt-1.5";
   // Keep the action bar inside the contained root's paint box, then cancel its reserved space in flow.
@@ -698,7 +804,7 @@ const AssistantMessage: FC = () => {
           {({ part, children }) => {
             switch (part.type) {
               case "group-chainOfThought":
-                return <div data-slot="aui_chain-of-thought">{children}</div>;
+                return <ChainOfThoughtGroup group={part}>{children}</ChainOfThoughtGroup>;
               case "group-task":
                 return TaskGroupComponent ? (
                   <TaskGroupComponent group={part} />

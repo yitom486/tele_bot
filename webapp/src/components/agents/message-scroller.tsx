@@ -108,6 +108,8 @@ export interface MessageScrollerProps extends ComponentPropsWithRef<"div"> {
   label?: string;
   /** Marks the transcript as waiting for more streamed content. */
   busy?: boolean;
+  /** Incrementing signal that re-engages live bottom following (e.g. when the user sends a prompt). */
+  followSignal?: number;
   /** Adds a compact rail for navigating between rendered Message rows. */
   navigation?: "rail";
   /** Which messages appear as ticks on the navigation rail. Default "all". */
@@ -149,6 +151,7 @@ export function MessageScroller({
   onFollowChange,
   label,
   busy,
+  followSignal,
   navigation,
   railFilter = "all",
   maxRailItems,
@@ -175,10 +178,13 @@ export function MessageScroller({
   const followingRef = useRef(followOutput);
   const programmaticScrollRef = useRef(false);
   const userGestureUntilRef = useRef(0);
-  const touchStartYRef = useRef<number | null>(null);
+  const touchOriginYRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const lastScrollHeightRef = useRef(0);
   const scrollTimerRef = useRef<number | undefined>(undefined);
+  const releaseRaf1Ref = useRef<number | undefined>(undefined);
+  const releaseRaf2Ref = useRef<number | undefined>(undefined);
+  const followMutRafRef = useRef<number | undefined>(undefined);
   const frameRef = useRef<number | undefined>(undefined);
   const railFrameRef = useRef<number | undefined>(undefined);
   const railIdRef = useRef(new WeakMap<HTMLElement, string>());
@@ -372,13 +378,23 @@ export function MessageScroller({
   const releaseAfterScroll = useCallback(
     (viewport: HTMLElement, behavior: ScrollBehavior) => {
       if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
+      if (releaseRaf1Ref.current) cancelAnimationFrame(releaseRaf1Ref.current);
+      if (releaseRaf2Ref.current) cancelAnimationFrame(releaseRaf2Ref.current);
       const release = () => {
         programmaticScrollRef.current = false;
         viewport.removeEventListener("scrollend", release);
         if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
       };
       if (behavior !== "smooth") {
-        scrollTimerRef.current = window.setTimeout(release, 0);
+        // Hold the programmatic scroll guard across two animation frames so
+        // delayed mobile WebView scroll events are never misread as user scrolling.
+        releaseRaf1Ref.current = requestAnimationFrame(() => {
+          releaseRaf1Ref.current = undefined;
+          releaseRaf2Ref.current = requestAnimationFrame(() => {
+            releaseRaf2Ref.current = undefined;
+            release();
+          });
+        });
         return;
       }
       const hasScrollEnd = "onscrollend" in window;
@@ -457,6 +473,23 @@ export function MessageScroller({
     };
   }, [followOutput, scrollToEnd]);
 
+  useEffect(() => {
+    if (!followSignal || !followOutput) return;
+    userGestureUntilRef.current = 0;
+    setFollowing(true);
+    let raf2: number | undefined;
+    const raf1 = requestAnimationFrame(() => {
+      scrollToEnd("auto");
+      raf2 = requestAnimationFrame(() => {
+        if (followingRef.current) scrollToEnd("auto");
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2 !== undefined) cancelAnimationFrame(raf2);
+    };
+  }, [followSignal, followOutput, scrollToEnd, setFollowing]);
+
   const prevBusyRef = useRef(busy);
   useEffect(() => {
     const wasBusy = prevBusyRef.current;
@@ -471,17 +504,61 @@ export function MessageScroller({
 
   useEffect(() => {
     const content = contentRef.current;
-    if (!content || typeof ResizeObserver === "undefined") return;
+    if (!content) return;
 
-    const observer = new ResizeObserver(() => {
-      scheduleRailSync();
-      if (!followOutput || !followingRef.current) return;
-      scrollToEnd(reduce || !smooth ? "auto" : "smooth");
+    const scheduleFollowBottom = () => {
+      if (!followOutput) return;
+      if (!followingRef.current) {
+        // Re-check live edge when layout shrinks (e.g., chain-of-thought auto-collapse)
+        // so the floating jump-to-bottom button never stays stuck while already at bottom.
+        const viewport = viewportRef.current;
+        if (viewport) {
+          const distance =
+            viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+          if (distance <= followThreshold) {
+            setFollowing(true);
+          }
+        }
+        return;
+      }
+      if (followMutRafRef.current !== undefined) return;
+      followMutRafRef.current = requestAnimationFrame(() => {
+        followMutRafRef.current = undefined;
+        if (!followingRef.current) return;
+        scrollToEnd(reduce || !smooth ? "auto" : "smooth");
+      });
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(() => {
+            scheduleRailSync();
+            scheduleFollowBottom();
+          });
+    resizeObserver?.observe(content);
+
+    const mutationObserver =
+      !followOutput || typeof MutationObserver === "undefined"
+        ? null
+        : new MutationObserver(() => {
+            scheduleFollowBottom();
+          });
+    mutationObserver?.observe(content, {
+      childList: true,
+      characterData: true,
+      subtree: true,
     });
-    observer.observe(content);
 
-    return () => observer.disconnect();
-  }, [followOutput, reduce, scheduleRailSync, scrollToEnd, smooth]);
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      if (followMutRafRef.current !== undefined) {
+        cancelAnimationFrame(followMutRafRef.current);
+        followMutRafRef.current = undefined;
+      }
+    };
+  }, [followOutput, followThreshold, reduce, scheduleRailSync, scrollToEnd, setFollowing, smooth]);
 
   useEffect(() => {
     if (navigation !== "rail") {
@@ -522,6 +599,9 @@ export function MessageScroller({
   useEffect(
     () => () => {
       if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
+      if (releaseRaf1Ref.current) cancelAnimationFrame(releaseRaf1Ref.current);
+      if (releaseRaf2Ref.current) cancelAnimationFrame(releaseRaf2Ref.current);
+      if (followMutRafRef.current) cancelAnimationFrame(followMutRafRef.current);
       if (frameRef.current) cancelAnimationFrame(frameRef.current);
       if (railFrameRef.current) cancelAnimationFrame(railFrameRef.current);
     },
@@ -598,21 +678,21 @@ export function MessageScroller({
         onViewportWheel?.(event);
       }}
       onTouchStart={(event) => {
-        touchStartYRef.current = event.touches[0]?.clientY ?? null;
+        touchOriginYRef.current = event.touches[0]?.clientY ?? null;
         onViewportTouchStart?.(event);
       }}
       onTouchMove={(event) => {
         const y = event.touches[0]?.clientY;
-        if (y !== undefined) {
-          if (touchStartYRef.current !== null && y > touchStartYRef.current + 2) {
-            // Finger dragging down scrolls content up toward older messages.
+        if (y !== undefined && touchOriginYRef.current !== null) {
+          // Require an intentional downward drag (>= 18px) to treat as scrolling
+          // up toward history so minor finger jiggles or taps never break live follow.
+          if (y - touchOriginYRef.current >= 18) {
             markUserScrollAway(1200);
           }
-          touchStartYRef.current = y;
         }
       }}
       onTouchEnd={() => {
-        touchStartYRef.current = null;
+        touchOriginYRef.current = null;
       }}
       onKeyDown={(event) => {
         if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {

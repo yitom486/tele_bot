@@ -3,6 +3,7 @@
 import { memo, type FC } from "react";
 import { useAuiState, type TextMessagePartProps } from "@assistant-ui/react";
 import { StreamdownRenderer } from "@/components/StreamdownRenderer";
+import { classifyInterimNarrationIndices } from "@/lib/assistant-parts";
 import { cn } from "@/lib/utils";
 
 type MarkdownTextProps = Partial<TextMessagePartProps> & {
@@ -43,13 +44,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
     const parts = s.message.parts;
     const idx = parts.indexOf(s.part);
     if (idx < 0) return false;
-    for (let i = idx + 1; i < parts.length; i += 1) {
-      const nextType = parts[i]?.type;
-      if (nextType === "tool-call" || nextType === "reasoning") {
-        return true;
-      }
-    }
-    return false;
+    return classifyInterimNarrationIndices(parts).has(idx);
   });
 
   const isMessageRunning = useAuiState((s) => s.message.status?.type === "running");

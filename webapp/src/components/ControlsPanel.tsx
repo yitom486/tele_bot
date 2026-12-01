@@ -2,6 +2,7 @@ import { RefreshCw, Shield, Sparkles, Square, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ModelPicker } from "@/components/ModelPicker";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
@@ -116,26 +117,19 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
             <div className="space-y-1.5">
               <label className="text-xs text-muted-foreground">主模型 ({view.meta.modelLabel})</label>
               {modelOpt?.options?.length ? (
-                <Select
+                <ModelPicker
+                  options={modelOpt.options}
                   value={String(modelOpt.currentValue ?? "")}
+                  label={view.meta.modelLabel}
                   disabled={updateConfig.isPending}
+                  variant="full"
+                  side="bottom"
+                  align="start"
+                  sideOffset={6}
                   onValueChange={(val) => {
-                    if (!val) return;
-                    haptic("light");
                     updateConfig.mutate({ configId: modelOpt.configId, value: val });
                   }}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue>{view.meta.modelLabel}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    {modelOpt.options.map((o) => (
-                      <SelectItem key={o.value} value={o.value}>
-                        {o.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                />
               ) : (
                 <div className="text-xs text-muted-foreground">
                   {view.connectionStatus === "idle"

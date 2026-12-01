@@ -3,6 +3,7 @@ import { useAui, useAuiState } from "@assistant-ui/react";
 import { AlertCircle, ImageOff, ListPlus, Loader2, Sparkles, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ModelPicker } from "@/components/ModelPicker";
 import {
   Select,
   SelectContent,
@@ -117,27 +118,19 @@ export const StableComposerExtra: FC = () => {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {modelOpt?.options?.length ? (
-        <Select
+        <ModelPicker
+          options={modelOpt.options}
           value={String(modelOpt.currentValue ?? "")}
+          label={view?.meta.modelLabel ?? ""}
           disabled={isUpdating}
+          variant="compact"
+          side="top"
+          align="start"
+          sideOffset={8}
           onValueChange={(val) => {
-            if (!val) return;
-            haptic("light");
             onUpdateConfig({ configId: modelOpt.configId, value: val });
           }}
-        >
-          <SelectTrigger className="h-7 shrink-0 max-w-[118px] sm:max-w-[180px] gap-1 border-border/70 bg-background/60 px-1.5 sm:px-2 text-[11px]">
-            <Sparkles className="size-3 shrink-0 text-primary" />
-            <SelectValue>{view?.meta.modelLabel}</SelectValue>
-          </SelectTrigger>
-          <SelectContent side="top" align="start" sideOffset={8}>
-            {modelOpt.options.map((o) => (
-              <SelectItem key={o.value} value={o.value} className="text-xs">
-                {o.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        />
       ) : null}
 
       {thinkingOpt?.options?.length ? (

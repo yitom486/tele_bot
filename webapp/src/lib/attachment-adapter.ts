@@ -6,12 +6,11 @@ import type {
 } from "@assistant-ui/react";
 import type { TurnAttachmentDto } from "@shared/contracts";
 import { api, buildAttachmentUrl } from "./api";
+import { isTransientUploadError, planImageCompression } from "./image-compression";
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
-// Compress large photos/screenshots (> 450 KB or > 1920px) to JPEG so iOS/iPadOS WKWebView uploads 10x faster
-const COMPRESS_THRESHOLD_BYTES = 450 * 1024;
-const MAX_IMAGE_DIMENSION = 1920;
+const JPEG_QUALITY = 0.78;
 const RASTER_COMPRESSIBLE = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 function isRasterImageFile(file: File): boolean {
@@ -69,31 +68,31 @@ async function maybeCompressImage(file: File): Promise<File> {
   if (!decoded) return file;
 
   try {
-    const maxDim = Math.max(decoded.width, decoded.height);
-    if (file.size < COMPRESS_THRESHOLD_BYTES && maxDim <= MAX_IMAGE_DIMENSION) {
+    const plan = planImageCompression({
+      width: decoded.width,
+      height: decoded.height,
+      sizeBytes: file.size,
+    });
+    if (!plan.shouldCompress) {
       return file;
     }
 
-    const scale = maxDim > MAX_IMAGE_DIMENSION ? MAX_IMAGE_DIMENSION / maxDim : 1;
-    const width = Math.max(1, Math.round(decoded.width * scale));
-    const height = Math.max(1, Math.round(decoded.height * scale));
-
     const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = plan.width;
+    canvas.height = plan.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return file;
 
     // Fill white background before drawing so transparent PNGs convert cleanly to JPEG on iOS/iPadOS WebKit
     ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, width, height);
-    decoded.draw(ctx, width, height);
+    ctx.fillRect(0, 0, plan.width, plan.height);
+    decoded.draw(ctx, plan.width, plan.height);
 
     // Always use image/jpeg (iOS/iPadOS Safari/WKWebView does NOT support canvas WebP encoding and silently falls back to uncompressed PNG!)
     const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.82),
+      canvas.toBlob((b) => resolve(b), "image/jpeg", JPEG_QUALITY),
     );
-    if (!blob || blob.size >= file.size) return file;
+    if (!blob || blob.size === 0 || blob.size >= file.size) return file;
 
     const baseName = file.name.replace(/\.[^.]+$/, "") || "image";
     return new File([blob], `${baseName}.jpg`, {
@@ -184,12 +183,26 @@ export function createTeleBotAttachmentAdapter(
           label: `正在上传 (${sizeKb} KB)...`,
         });
 
-        const res = await api.uploadAttachment(sessionId, prepared, (pct) => {
+        const uploadOnce = () =>
+          api.uploadAttachment(sessionId, prepared, (pct) => {
+            callbacks?.onStatus?.({
+              state: "uploading",
+              label: `上传中 ${pct}% (${sizeKb} KB)`,
+            });
+          });
+
+        let res: Awaited<ReturnType<typeof api.uploadAttachment>>;
+        try {
+          res = await uploadOnce();
+        } catch (firstErr) {
+          if (!isTransientUploadError(firstErr)) throw firstErr;
           callbacks?.onStatus?.({
             state: "uploading",
-            label: `上传中 ${pct}% (${sizeKb} KB)`,
+            label: `网络波动，正在自动重试 (${sizeKb} KB)...`,
           });
-        });
+          await new Promise((r) => window.setTimeout(r, 600));
+          res = await uploadOnce();
+        }
 
         byClientId.set(clientId, res.attachment);
         byServerId.set(res.attachment.id, res.attachment);

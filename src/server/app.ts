@@ -335,6 +335,7 @@ export class AppHttpServer {
     this.server = Bun.serve<WsClientData>({
       hostname: cfg.host,
       port: cfg.port,
+      idleTimeout: 120,
       fetch: (req, server) => {
         const url = new URL(req.url);
         if (url.pathname === "/ws") {
