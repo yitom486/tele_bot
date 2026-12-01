@@ -537,7 +537,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
 
       {/* Dismissible send error alert */}
       {sendError && (
-        <div className="shrink-0 flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <div className="animate-in fade-in-0 slide-in-from-top-1 duration-150 motion-reduce:animate-none shrink-0 flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           <span className="flex items-center gap-1.5 min-w-0">
             <AlertCircle className="size-3.5 shrink-0" />
             <span className="truncate">{sendError}</span>

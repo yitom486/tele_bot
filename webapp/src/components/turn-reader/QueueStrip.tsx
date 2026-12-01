@@ -12,7 +12,7 @@ export const QueueStrip: FC = () => {
   if (queuedItems.length === 0) return null;
 
   return (
-    <div className="rounded-xl border border-border/80 bg-card/85 px-2.5 py-2 text-xs shadow-xs space-y-1.5">
+    <div className="animate-in fade-in-0 slide-in-from-bottom-2 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none rounded-xl border border-border/80 bg-card/85 px-2.5 py-2 text-xs shadow-xs space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <span className="flex items-center gap-1.5 font-medium text-foreground/90">
           <Clock className="size-3.5 text-primary" />

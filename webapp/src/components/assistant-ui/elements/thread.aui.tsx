@@ -52,7 +52,6 @@ import {
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  ChevronUpIcon,
   CopyIcon,
   DownloadIcon,
   MicIcon,
@@ -891,20 +890,16 @@ const UserTextPart: TextMessagePartComponent = ({ text }) => {
           <button
             type="button"
             aria-expanded={expanded}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out active:scale-95 hover:bg-foreground/5 hover:text-foreground motion-reduce:transition-none"
             onClick={() => setExpanded((v) => !v)}
           >
-            {expanded ? (
-              <>
-                <span>收起</span>
-                <ChevronUpIcon className="size-3.5" />
-              </>
-            ) : (
-              <>
-                <span>展开全文</span>
-                <ChevronDownIcon className="size-3.5" />
-              </>
-            )}
+            <span>{expanded ? "收起" : "展开全文"}</span>
+            <ChevronDownIcon
+              className={cn(
+                "size-3.5 transition-transform duration-200 ease-out motion-reduce:transition-none",
+                expanded && "rotate-180",
+              )}
+            />
           </button>
         </div>
       )}

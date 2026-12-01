@@ -173,7 +173,7 @@ export const SlashCommandMenu: FC = () => {
     <div
       role="listbox"
       aria-label="斜杠命令列表"
-      className="rounded-xl border border-border/80 bg-popover/95 px-2 py-1.5 text-xs shadow-sm backdrop-blur-xs space-y-1"
+      className="animate-in fade-in-0 slide-in-from-bottom-2 zoom-in-[0.98] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none rounded-xl border border-border/80 bg-popover/95 px-2 py-1.5 text-xs shadow-sm backdrop-blur-xs space-y-1"
     >
       <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground">
         <span className="flex items-center gap-1.5 font-medium text-foreground/90">

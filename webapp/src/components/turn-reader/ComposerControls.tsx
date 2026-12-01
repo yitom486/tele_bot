@@ -130,7 +130,7 @@ export const StableComposerExtra: FC = () => {
             <Sparkles className="size-3 shrink-0 text-primary" />
             <SelectValue>{view?.meta.modelLabel}</SelectValue>
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent side="top" align="start" sideOffset={8}>
             {modelOpt.options.map((o) => (
               <SelectItem key={o.value} value={o.value} className="text-xs">
                 {o.name}
@@ -153,7 +153,7 @@ export const StableComposerExtra: FC = () => {
           <SelectTrigger className="h-7 shrink-0 max-w-[74px] sm:max-w-[96px] gap-1 border-border/70 bg-background/60 px-1.5 text-[11px]">
             <SelectValue>{view?.meta.thinkingLabel}</SelectValue>
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent side="top" align="start" sideOffset={8}>
             {thinkingOpt.options.map((o) => (
               <SelectItem key={o.value} value={o.value} className="text-xs">
                 {o.name}

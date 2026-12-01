@@ -221,9 +221,9 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
                   setActiveSession.mutate(s.id);
                   onSessionChosen?.();
                 }}
-                className={`rounded-lg border p-3 transition-colors cursor-pointer ${
+                className={`rounded-lg border p-3 transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-out active:scale-[0.985] motion-reduce:transition-none cursor-pointer ${
                   active
-                    ? "border-primary bg-primary/10"
+                    ? "border-primary bg-primary/10 shadow-xs"
                     : "border-border bg-card hover:bg-accent/50"
                 }`}
               >

@@ -119,9 +119,9 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
                           setOpenFilePath(item.relPath);
                         }
                       }}
-                      className={`w-full flex items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs cursor-pointer transition-colors ${
+                      className={`w-full flex items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs cursor-pointer transition-[color,background-color,transform] duration-150 ease-out active:scale-[0.985] motion-reduce:transition-none ${
                         openFilePath === item.relPath
-                          ? "bg-primary/20 text-primary"
+                          ? "bg-primary/20 text-primary font-medium"
                           : "hover:bg-accent"
                       }`}
                     >

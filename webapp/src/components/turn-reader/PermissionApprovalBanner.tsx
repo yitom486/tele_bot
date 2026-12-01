@@ -23,7 +23,7 @@ export const PermissionApprovalBanner: FC<PermissionApprovalBannerProps> = ({
       {items.map((perm) => (
         <div
           key={perm.token}
-          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs space-y-2"
+          className="animate-in fade-in-0 slide-in-from-top-2 duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs space-y-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-medium text-amber-200">

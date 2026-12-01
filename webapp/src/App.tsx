@@ -146,7 +146,7 @@ export function App() {
                     <button
                       key={item.id}
                       onClick={() => setActiveTab(item.id)}
-                      className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                      className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer transition-[color,background-color,box-shadow,transform] duration-150 ease-out active:scale-[0.97] motion-reduce:transition-none ${
                         active
                           ? "bg-card text-foreground shadow-sm"
                           : "text-muted-foreground hover:text-foreground"
@@ -196,11 +196,15 @@ export function App() {
           {/* Main View */}
           <main className="flex-1 min-w-0 min-h-0 p-2.5 sm:p-4">
             {activeTab === "sessions" && (
-              <div className="h-full md:hidden">
+              <div className="h-full md:hidden animate-in fade-in-0 duration-150 motion-reduce:animate-none">
                 <SessionsPanel onSessionChosen={() => setActiveTab("reader")} />
               </div>
             )}
-            {activeTab === "reader" && <TurnReaderView sessionId={selectedSessionId} />}
+            {activeTab === "reader" && (
+              <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
+                <TurnReaderView sessionId={selectedSessionId} />
+              </div>
+            )}
             {terminalMounted && selectedSessionId && (
               <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
                 <Suspense fallback={<TabLoadingFallback />}>
@@ -217,14 +221,18 @@ export function App() {
               </Card>
             )}
             {activeTab === "controls" && (
-              <Suspense fallback={<TabLoadingFallback />}>
-                <ControlsPanel sessionId={selectedSessionId} />
-              </Suspense>
+              <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
+                <Suspense fallback={<TabLoadingFallback />}>
+                  <ControlsPanel sessionId={selectedSessionId} />
+                </Suspense>
+              </div>
             )}
             {activeTab === "files" && (
-              <Suspense fallback={<TabLoadingFallback />}>
-                <WorkspaceExplorer sessionId={selectedSessionId} />
-              </Suspense>
+              <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
+                <Suspense fallback={<TabLoadingFallback />}>
+                  <WorkspaceExplorer sessionId={selectedSessionId} />
+                </Suspense>
+              </div>
             )}
           </main>
         </div>
@@ -244,11 +252,15 @@ export function App() {
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center py-2 text-[11px] leading-tight gap-0.5 cursor-pointer ${
+                className={`flex flex-col items-center justify-center py-2 text-[11px] leading-tight gap-0.5 cursor-pointer transition-[color,transform] duration-150 ease-out active:scale-95 motion-reduce:transition-none ${
                   active ? "text-primary font-semibold" : "text-muted-foreground"
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon
+                  className={`h-4 w-4 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none ${
+                    active ? "scale-110" : "scale-100"
+                  }`}
+                />
                 <span>{item.label}</span>
               </button>
             );
