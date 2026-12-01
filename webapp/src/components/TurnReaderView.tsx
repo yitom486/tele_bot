@@ -178,47 +178,57 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     [queuedPromptsMap, sessionId],
   );
 
-  const messages = useMemo<ThreadMessageLike[]>(() => {
+  const liveTurnId = liveStream?.turnId;
+
+  const historicalMessages = useMemo<ThreadMessageLike[]>(() => {
     if (!sessionId) return [];
-    // listTurns returns newest first; render chronological oldest -> newest
+    // listTurns returns newest first; render chronological oldest -> newest.
+    // Memoized independently of liveStream text deltas so streaming never re-parses historical turns.
     const ordered = [...allTurns]
-      .filter((t) => !(liveStream?.turnId && t.id === liveStream.turnId))
+      .filter((t) => !(liveTurnId && t.id === liveTurnId))
       .reverse();
     const list: ThreadMessageLike[] = [];
     for (const t of ordered) {
       list.push(...turnToMessages(t, sessionId));
     }
+    return list;
+  }, [sessionId, allTurns, liveTurnId]);
 
-    if (liveStream) {
-      const liveAttachments = liveStream.attachments ?? [];
-      if (liveStream.userPrompt || liveAttachments.length > 0) {
-        list.push({
-          id: `live-${liveStream.sessionId}-user`,
-          role: "user",
-          content: liveStream.userPrompt ? [{ type: "text", text: liveStream.userPrompt }] : [],
-          ...(liveAttachments.length > 0
-            ? { attachments: toCompleteAttachments(sessionId, liveAttachments) }
-            : {}),
-        });
-      }
+  const liveMessages = useMemo<ThreadMessageLike[]>(() => {
+    if (!sessionId || !liveStream) return [];
+    const list: ThreadMessageLike[] = [];
+    const liveAttachments = liveStream.attachments ?? [];
+    if (liveStream.userPrompt || liveAttachments.length > 0) {
       list.push({
-        id: `live-${liveStream.sessionId}-assistant`,
-        role: "assistant",
-        status: { type: "running" },
-        content: buildAssistantContent({
-          sessionId,
-          thoughtText: liveStream.thoughtText,
-          tools: liveStream.tools ?? [],
-          answerMarkdown: liveStream.answerMarkdown || liveStream.answerPreview,
-          outputImages: liveStream.outputImages,
-          segments: liveStream.segments,
-          isStreaming: true,
-        }),
+        id: `live-${liveStream.sessionId}-user`,
+        role: "user",
+        content: liveStream.userPrompt ? [{ type: "text", text: liveStream.userPrompt }] : [],
+        ...(liveAttachments.length > 0
+          ? { attachments: toCompleteAttachments(sessionId, liveAttachments) }
+          : {}),
       });
     }
-
+    list.push({
+      id: `live-${liveStream.sessionId}-assistant`,
+      role: "assistant",
+      status: { type: "running" },
+      content: buildAssistantContent({
+        sessionId,
+        thoughtText: liveStream.thoughtText,
+        tools: liveStream.tools ?? [],
+        answerMarkdown: liveStream.answerMarkdown || liveStream.answerPreview,
+        outputImages: liveStream.outputImages,
+        segments: liveStream.segments,
+        isStreaming: true,
+      }),
+    });
     return list;
-  }, [sessionId, allTurns, liveStream]);
+  }, [sessionId, liveStream]);
+
+  const messages = useMemo<ThreadMessageLike[]>(
+    () => (liveMessages.length === 0 ? historicalMessages : [...historicalMessages, ...liveMessages]),
+    [historicalMessages, liveMessages],
+  );
 
   const onNew = useCallback(
     async (message: AppendMessage) => {

@@ -69,6 +69,60 @@ function reconcileSegments(
   });
 }
 
+function mergeLiveStreamEntry(
+  prev: LiveStreamState | undefined,
+  payload: LiveStreamState,
+): LiveStreamState {
+  if (payload.incremental) {
+    const mergedThought =
+      (prev?.thoughtText ?? "") + (payload.thoughtDelta ?? payload.thoughtText ?? "");
+    const mergedAnswer =
+      (prev?.answerMarkdown ?? "") + (payload.answerDelta ?? payload.answerMarkdown ?? "");
+    let mergedSegments = prev?.segments;
+    if (payload.segmentDelta) {
+      const { index, id, type, delta } = payload.segmentDelta;
+      const base = mergedSegments ?? [];
+      const target = base[index];
+      if (target && target.id === id && target.type === type) {
+        mergedSegments = base.slice();
+        mergedSegments[index] = { ...target, text: target.text + delta };
+      } else if (index === base.length) {
+        mergedSegments = [...base, { type, id, text: delta }];
+      } else if (payload.segments) {
+        mergedSegments = reconcileSegments(base, payload.segments);
+      }
+    }
+    return {
+      turnId: payload.turnId ?? prev?.turnId,
+      sessionId: payload.sessionId,
+      userPrompt: payload.userPrompt || prev?.userPrompt || "",
+      attachments: payload.attachments ?? prev?.attachments,
+      outputImages: payload.outputImages ?? prev?.outputImages,
+      segments: mergedSegments,
+      startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
+      phase: payload.phase,
+      elapsedSec: payload.elapsedSec,
+      thoughtLength: mergedThought.length,
+      thoughtText: mergedThought,
+      toolCount: payload.toolCount,
+      tools: payload.tools ?? prev?.tools ?? [],
+      answerLength: mergedAnswer.length,
+      answerMarkdown: mergedAnswer,
+      answerPreview: mergedAnswer.slice(-2400),
+    };
+  }
+
+  return {
+    ...payload,
+    turnId: payload.turnId ?? prev?.turnId,
+    attachments: payload.attachments ?? prev?.attachments,
+    outputImages: payload.outputImages ?? prev?.outputImages,
+    tools: payload.tools ?? prev?.tools ?? [],
+    segments: reconcileSegments(prev?.segments, payload.segments),
+    startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
+  };
+}
+
 export type WorkbenchTab = "reader" | "terminal" | "controls" | "files" | "sessions";
 
 export type LiveStreamState = LiveStreamDeltaDto;
@@ -97,6 +151,7 @@ interface WorkbenchStore {
   setWsConnected: (connected: boolean) => void;
   hydrateLiveStreams: (streams: LiveStreamState[]) => void;
   upsertLiveStream: (payload: LiveStreamState) => void;
+  batchUpsertLiveStreams: (payloads: LiveStreamState[]) => void;
   clearLiveStream: (sessionId: string) => void;
   hydratePendingPermissions: (items: PendingPermissionDto[]) => void;
   upsertPendingPermission: (item: PendingPermissionDto) => void;
@@ -150,65 +205,20 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           return { liveStreams: next };
         }),
       upsertLiveStream: (payload) =>
+        set((s) => ({
+          liveStreams: {
+            ...s.liveStreams,
+            [payload.sessionId]: mergeLiveStreamEntry(s.liveStreams[payload.sessionId], payload),
+          },
+        })),
+      batchUpsertLiveStreams: (payloads) =>
         set((s) => {
-          const prev = s.liveStreams[payload.sessionId];
-          if (payload.incremental) {
-            const mergedThought =
-              (prev?.thoughtText ?? "") + (payload.thoughtDelta ?? payload.thoughtText ?? "");
-            const mergedAnswer =
-              (prev?.answerMarkdown ?? "") + (payload.answerDelta ?? payload.answerMarkdown ?? "");
-            let mergedSegments = prev?.segments;
-            if (payload.segmentDelta) {
-              const { index, id, type, delta } = payload.segmentDelta;
-              const base = mergedSegments ?? [];
-              const target = base[index];
-              if (target && target.id === id && target.type === type) {
-                mergedSegments = base.slice();
-                mergedSegments[index] = { ...target, text: target.text + delta };
-              } else if (index === base.length) {
-                mergedSegments = [...base, { type, id, text: delta }];
-              } else if (payload.segments) {
-                mergedSegments = reconcileSegments(base, payload.segments);
-              }
-            }
-            return {
-              liveStreams: {
-                ...s.liveStreams,
-                [payload.sessionId]: {
-                  turnId: payload.turnId ?? prev?.turnId,
-                  sessionId: payload.sessionId,
-                  userPrompt: payload.userPrompt || prev?.userPrompt || "",
-                  attachments: payload.attachments ?? prev?.attachments,
-                  outputImages: payload.outputImages ?? prev?.outputImages,
-                  segments: mergedSegments,
-                  startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
-                  phase: payload.phase,
-                  elapsedSec: payload.elapsedSec,
-                  thoughtLength: mergedThought.length,
-                  thoughtText: mergedThought,
-                  toolCount: payload.toolCount,
-                  tools: payload.tools,
-                  answerLength: mergedAnswer.length,
-                  answerMarkdown: mergedAnswer,
-                  answerPreview: mergedAnswer.slice(-2400),
-                },
-              },
-            };
+          if (payloads.length === 0) return s;
+          const next = { ...s.liveStreams };
+          for (const payload of payloads) {
+            next[payload.sessionId] = mergeLiveStreamEntry(next[payload.sessionId], payload);
           }
-
-          return {
-            liveStreams: {
-              ...s.liveStreams,
-              [payload.sessionId]: {
-                ...payload,
-                turnId: payload.turnId ?? prev?.turnId,
-                attachments: payload.attachments ?? prev?.attachments,
-                outputImages: payload.outputImages ?? prev?.outputImages,
-                segments: reconcileSegments(prev?.segments, payload.segments),
-                startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
-              },
-            },
-          };
+          return { liveStreams: next };
         }),
       clearLiveStream: (sessionId) =>
         set((s) => {

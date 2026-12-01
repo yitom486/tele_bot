@@ -18,7 +18,10 @@ import {
   formatPeleCssVars,
 } from "@/lib/mermaid-config";
 import { haptic, triggerPlatformDownload } from "@/lib/platform";
+import { useSmoothStreamText } from "@/hooks/use-smooth-stream-text";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+
+const EMPTY_MERMAID_SOURCES: string[] = [];
 
 type PluginKey = "cjk" | "code" | "math" | "mermaid";
 
@@ -76,13 +79,14 @@ const streamdownControls = {
 };
 
 function extractMermaidSources(md: string): string[] {
+  if (!md.includes("mermaid")) return EMPTY_MERMAID_SOURCES;
   const sources: string[] = [];
   const regex = /^[ \t]*(`{3,}|~{3,})mermaid\b[^\n]*\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm;
   for (const match of md.matchAll(regex)) {
     const src = (match[2] ?? "").trim();
     if (src) sources.push(src);
   }
-  return sources;
+  return sources.length > 0 ? sources : EMPTY_MERMAID_SOURCES;
 }
 
 function makeMermaidErrorComponent(isStreaming: boolean): FC<MermaidErrorComponentProps> {
@@ -350,7 +354,8 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     };
   }, []);
 
-  const normalized = useMemo(() => normalizeStreamdownMarkdown(markdown), [markdown]);
+  const smoothMarkdown = useSmoothStreamText(markdown, isStreaming);
+  const normalized = useMemo(() => normalizeStreamdownMarkdown(smoothMarkdown), [smoothMarkdown]);
   const mermaidSources = useMemo(() => extractMermaidSources(normalized), [normalized]);
   const ErrorFallback = useMemo(() => makeMermaidErrorComponent(isStreaming), [isStreaming]);
 
@@ -398,11 +403,19 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     activePlugins.mermaid ? "d" : "",
   ].join("");
 
+  const mermaidCount = mermaidSources.length;
+
   useEffect(() => {
+    if (mermaidCount === 0) {
+      setMounts((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
     const root = wrapperRef.current;
     if (!root) return;
 
+    let rafId: number | null = null;
     const syncMounts = () => {
+      rafId = null;
       const blocks = Array.from(
         root.querySelectorAll<HTMLElement>('[data-streamdown="mermaid-block"]'),
       );
@@ -432,11 +445,21 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
       });
     };
 
+    const scheduleSync = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(syncMounts);
+    };
+
     syncMounts();
-    const obs = new MutationObserver(syncMounts);
+    const obs = new MutationObserver(scheduleSync);
     obs.observe(root, { childList: true, subtree: true });
-    return () => obs.disconnect();
-  }, [normalized, pluginSignature]);
+    return () => {
+      obs.disconnect();
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [mermaidCount, pluginSignature]);
 
   const mermaidOptions = useMemo(
     () => ({
@@ -455,12 +478,12 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     () =>
       isStreaming
         ? ({
-            animation: "blurIn",
-            duration: 120,
-            easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+            animation: "fadeIn",
+            duration: 140,
+            easing: "ease-out",
             sep: "word",
-            stagger: 14,
-            maxBacklogMs: 280,
+            stagger: 12,
+            maxBacklogMs: 260,
           } as const)
         : false,
     [isStreaming],

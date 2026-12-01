@@ -347,7 +347,8 @@ export interface LiveStreamDeltaDto {
   thoughtText: string;
   thoughtDelta?: string;
   toolCount: number;
-  tools: ToolTraceItemDto[];
+  /** Omitted on compact incremental text/thought frames when tools have not changed. */
+  tools?: ToolTraceItemDto[];
   answerLength: number;
   answerMarkdown: string;
   answerDelta?: string;

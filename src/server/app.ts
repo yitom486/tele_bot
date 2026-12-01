@@ -77,6 +77,29 @@ function resolveWebAuthService(deps: AppHttpServerDeps): WebAuthServicePort {
   );
 }
 
+function areToolTracesEqual(
+  a?: LiveStreamDeltaDto["tools"],
+  b?: LiveStreamDeltaDto["tools"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.status !== y.status ||
+      x.title !== y.title ||
+      x.kind !== y.kind ||
+      x.approvalNote !== y.approvalNote ||
+      x.detail !== y.detail
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
   switch (event.type) {
     case "session.updated":
@@ -273,13 +296,14 @@ export class AppHttpServer {
             (thoughtDelta !== undefined || answerDelta !== undefined) &&
             (!segmentDelta || segmentDelta.index <= prevSegmentCount);
 
+          const includeTools =
+            !canSendIncremental || !areToolTracesEqual(prevEntry?.delta.tools, ev.payload.tools);
+
           const wirePayload: LiveStreamDeltaDto = canSendIncremental
             ? {
                 ...(ev.payload.turnId ? { turnId: ev.payload.turnId } : {}),
                 sessionId: ev.payload.sessionId,
-                userPrompt: ev.payload.userPrompt,
-                ...(ev.payload.attachments ? { attachments: ev.payload.attachments } : {}),
-                ...(ev.payload.outputImages ? { outputImages: ev.payload.outputImages } : {}),
+                userPrompt: "",
                 ...(segmentDelta ? { segmentDelta } : {}),
                 startedAt: ev.payload.startedAt,
                 phase: ev.payload.phase,
@@ -288,7 +312,7 @@ export class AppHttpServer {
                 thoughtText: "",
                 thoughtDelta,
                 toolCount: ev.payload.toolCount,
-                tools: ev.payload.tools,
+                ...(includeTools ? { tools: ev.payload.tools } : {}),
                 answerLength: ev.payload.answerLength,
                 answerMarkdown: "",
                 answerDelta,

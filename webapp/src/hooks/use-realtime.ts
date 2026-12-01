@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import type { TurnRecordDto, WebAppRealtimeEvent } from "@shared/contracts";
+import type { LiveStreamDeltaDto, TurnRecordDto, WebAppRealtimeEvent } from "@shared/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { computeReconnectInvalidations } from "@/lib/realtime-sync";
 import { appendAuthQueryParams } from "@/lib/platform";
@@ -27,7 +27,7 @@ export function useRealtimeSocket(): void {
   const qc = useQueryClient();
   const setWsConnected = useWorkbenchStore((s) => s.setWsConnected);
   const hydrateLiveStreams = useWorkbenchStore((s) => s.hydrateLiveStreams);
-  const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
+  const batchUpsertLiveStreams = useWorkbenchStore((s) => s.batchUpsertLiveStreams);
   const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
   const hydratePendingPermissions = useWorkbenchStore((s) => s.hydratePendingPermissions);
   const upsertPendingPermission = useWorkbenchStore((s) => s.upsertPendingPermission);
@@ -44,6 +44,33 @@ export function useRealtimeSocket(): void {
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let pongTimer: ReturnType<typeof setTimeout> | null = null;
     let hiddenAt: number | null = null;
+    let pendingDeltas: LiveStreamDeltaDto[] = [];
+    let deltaFlushRaf: number | null = null;
+
+    const flushPendingDeltas = () => {
+      if (deltaFlushRaf !== null) {
+        window.cancelAnimationFrame(deltaFlushRaf);
+        deltaFlushRaf = null;
+      }
+      if (pendingDeltas.length === 0) return;
+      const batch = pendingDeltas;
+      pendingDeltas = [];
+      batchUpsertLiveStreams(batch);
+    };
+
+    const enqueueDelta = (payload: LiveStreamDeltaDto) => {
+      pendingDeltas.push(payload);
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        flushPendingDeltas();
+        return;
+      }
+      if (deltaFlushRaf === null) {
+        deltaFlushRaf = window.requestAnimationFrame(() => {
+          deltaFlushRaf = null;
+          flushPendingDeltas();
+        });
+      }
+    };
 
     const clearHeartbeatTimers = () => {
       if (pingTimer) {
@@ -165,6 +192,7 @@ export function useRealtimeSocket(): void {
             return;
           }
           if (data.type === "hello") {
+            flushPendingDeltas();
             const storeSnapshot = useWorkbenchStore.getState();
             const prevLiveStreamSessionIds = Object.keys(storeSnapshot.liveStreams);
             const activeStreams = data.activeStreams ?? [];
@@ -202,8 +230,9 @@ export function useRealtimeSocket(): void {
             void qc.invalidateQueries({ queryKey: ["sessions"] });
             void qc.invalidateQueries({ queryKey: ["session-state", data.sessionId] });
           } else if (data.type === "turn_delta") {
-            upsertLiveStream(data.payload);
+            enqueueDelta(data.payload);
           } else if (data.type === "turn_finished") {
+            flushPendingDeltas();
             if (data.turn) {
               const finishedTurn = data.turn;
               qc.setQueryData<TurnRecordDto[]>(["session-turns", data.sessionId], (prev) => {
@@ -270,6 +299,7 @@ export function useRealtimeSocket(): void {
     return () => {
       closed = true;
       if (activeProbeFn === sendPing) activeProbeFn = null;
+      flushPendingDeltas();
       clearHeartbeatTimers();
       if (retryTimer) {
         clearTimeout(retryTimer);
@@ -285,7 +315,7 @@ export function useRealtimeSocket(): void {
     qc,
     setWsConnected,
     hydrateLiveStreams,
-    upsertLiveStream,
+    batchUpsertLiveStreams,
     clearLiveStream,
     hydratePendingPermissions,
     upsertPendingPermission,
