@@ -8,6 +8,12 @@ import type {
   TurnSegmentDto,
 } from "@shared/contracts";
 import { getDeepLinkParams } from "@/lib/platform";
+import {
+  pruneQueuedPromptsMap,
+  shouldClearLiveStream,
+  sortQueuedPrompts,
+  upsertQueuedPromptList,
+} from "@/lib/queue-state";
 
 const MAX_PERSISTED_DRAFTS = 50;
 const MAX_SINGLE_DRAFT_CHARS = 100_000;
@@ -138,6 +144,7 @@ interface WorkbenchStore {
   liveStreams: Record<string, LiveStreamState>;
   pendingPermissions: Record<string, PendingPermissionDto>;
   queuedPrompts: Record<string, QueuedPromptDto[]>;
+  queueRevisions: Record<string, number>;
   composerDrafts: Record<string, string>;
   cachedCommandsByRuntime: Record<string, AvailableCommandDto[]>;
   pendingComposerDraft: string | null;
@@ -152,12 +159,21 @@ interface WorkbenchStore {
   hydrateLiveStreams: (streams: LiveStreamState[]) => void;
   upsertLiveStream: (payload: LiveStreamState) => void;
   batchUpsertLiveStreams: (payloads: LiveStreamState[]) => void;
-  clearLiveStream: (sessionId: string) => void;
+  clearLiveStream: (
+    sessionId: string,
+    guard?: { expectedTurnId?: string; maxStartedAt?: number },
+  ) => void;
   hydratePendingPermissions: (items: PendingPermissionDto[]) => void;
   upsertPendingPermission: (item: PendingPermissionDto) => void;
   removePendingPermission: (token: string) => void;
   hydrateQueuedPrompts: (items: QueuedPromptDto[]) => void;
   setSessionQueuedPrompts: (sessionId: string, items: QueuedPromptDto[]) => void;
+  upsertQueuedPrompt: (sessionId: string, item: QueuedPromptDto) => void;
+  reconcileSessionQueuedPrompts: (
+    sessionId: string,
+    items: QueuedPromptDto[],
+    expectedRevision: number,
+  ) => void;
   setComposerDraft: (sessionId: string, text: string) => void;
   clearComposerDraft: (sessionId: string) => void;
   setRuntimeCommandsCache: (runtimeId: string, commands: AvailableCommandDto[]) => void;
@@ -179,6 +195,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       liveStreams: {},
       pendingPermissions: {},
       queuedPrompts: {},
+      queueRevisions: {},
       composerDrafts: {},
       cachedCommandsByRuntime: {},
       pendingComposerDraft: null,
@@ -220,8 +237,11 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           }
           return { liveStreams: next };
         }),
-      clearLiveStream: (sessionId) =>
+      clearLiveStream: (sessionId, guard) =>
         set((s) => {
+          if (!shouldClearLiveStream(s.liveStreams[sessionId], guard)) {
+            return s;
+          }
           const next = { ...s.liveStreams };
           delete next[sessionId];
           return { liveStreams: next };
@@ -246,13 +266,28 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           return { pendingPermissions: next };
         }),
       hydrateQueuedPrompts: (items) =>
-        set(() => {
+        set((s) => {
           const next: Record<string, QueuedPromptDto[]> = {};
           for (const item of items) {
             if (!next[item.sessionId]) next[item.sessionId] = [];
             next[item.sessionId].push(item);
           }
-          return { queuedPrompts: next };
+          for (const sid of Object.keys(next)) {
+            next[sid] = sortQueuedPrompts(next[sid]);
+          }
+          const nextRevs: Record<string, number> = { ...s.queueRevisions };
+          const touched = new Set<string>([
+            ...Object.keys(s.queuedPrompts),
+            ...Object.keys(next),
+            ...Object.keys(s.queueRevisions),
+          ]);
+          for (const sid of touched) {
+            nextRevs[sid] = (nextRevs[sid] ?? 0) + 1;
+          }
+          return {
+            queuedPrompts: pruneQueuedPromptsMap(next),
+            queueRevisions: nextRevs,
+          };
         }),
       setSessionQueuedPrompts: (sessionId, items) =>
         set((s) => {
@@ -260,9 +295,49 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           if (items.length === 0) {
             delete next[sessionId];
           } else {
-            next[sessionId] = items;
+            next[sessionId] = sortQueuedPrompts(items);
           }
-          return { queuedPrompts: next };
+          return {
+            queuedPrompts: pruneQueuedPromptsMap(next),
+            queueRevisions: {
+              ...s.queueRevisions,
+              [sessionId]: (s.queueRevisions[sessionId] ?? 0) + 1,
+            },
+          };
+        }),
+      upsertQueuedPrompt: (sessionId, item) =>
+        set((s) => {
+          const prev = s.queuedPrompts[sessionId] ?? [];
+          const merged = upsertQueuedPromptList(prev, item);
+          return {
+            queuedPrompts: pruneQueuedPromptsMap({
+              ...s.queuedPrompts,
+              [sessionId]: merged,
+            }),
+            queueRevisions: {
+              ...s.queueRevisions,
+              [sessionId]: (s.queueRevisions[sessionId] ?? 0) + 1,
+            },
+          };
+        }),
+      reconcileSessionQueuedPrompts: (sessionId, items, expectedRevision) =>
+        set((s) => {
+          if ((s.queueRevisions[sessionId] ?? 0) !== expectedRevision) {
+            return s;
+          }
+          const next = { ...s.queuedPrompts };
+          if (items.length === 0) {
+            delete next[sessionId];
+          } else {
+            next[sessionId] = sortQueuedPrompts(items);
+          }
+          return {
+            queuedPrompts: pruneQueuedPromptsMap(next),
+            queueRevisions: {
+              ...s.queueRevisions,
+              [sessionId]: expectedRevision + 1,
+            },
+          };
         }),
       setComposerDraft: (sessionId, text) =>
         set((s) => {
@@ -318,6 +393,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       partialize: (state) => ({
         composerDrafts: state.composerDrafts,
         cachedCommandsByRuntime: state.cachedCommandsByRuntime,
+        queuedPrompts: state.queuedPrompts,
       }),
       version: 1,
     },

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { LiveStreamDeltaDto, TurnRecordDto, WebAppRealtimeEvent } from "@shared/contracts";
 import { useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api";
 import { computeReconnectInvalidations } from "@/lib/realtime-sync";
 import { appendAuthQueryParams } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -34,6 +35,7 @@ export function useRealtimeSocket(): void {
   const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
   const hydrateQueuedPrompts = useWorkbenchStore((s) => s.hydrateQueuedPrompts);
   const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
+  const reconcileSessionQueuedPrompts = useWorkbenchStore((s) => s.reconcileSessionQueuedPrompts);
   const selectTurn = useWorkbenchStore((s) => s.selectTurn);
 
   useEffect(() => {
@@ -233,6 +235,11 @@ export function useRealtimeSocket(): void {
             enqueueDelta(data.payload);
           } else if (data.type === "turn_finished") {
             flushPendingDeltas();
+            const finishedAt = Date.now();
+            const clearGuard = {
+              ...(data.turnId ? { expectedTurnId: data.turnId } : {}),
+              maxStartedAt: finishedAt,
+            };
             if (data.turn) {
               const finishedTurn = data.turn;
               qc.setQueryData<TurnRecordDto[]>(["session-turns", data.sessionId], (prev) => {
@@ -242,11 +249,11 @@ export function useRealtimeSocket(): void {
                 }
                 return [finishedTurn, ...list];
               });
-              clearLiveStream(data.sessionId);
+              clearLiveStream(data.sessionId, clearGuard);
             } else {
               void qc
                 .refetchQueries({ queryKey: ["session-turns", data.sessionId] })
-                .finally(() => clearLiveStream(data.sessionId));
+                .finally(() => clearLiveStream(data.sessionId, clearGuard));
             }
             void qc.invalidateQueries({ queryKey: ["sessions"] });
             void qc.invalidateQueries({ queryKey: ["session-state", data.sessionId] });
@@ -261,11 +268,26 @@ export function useRealtimeSocket(): void {
       };
     };
 
+    const refreshSelectedSessionQueue = () => {
+      if (closed) return;
+      const sid = useWorkbenchStore.getState().selectedSessionId;
+      if (!sid) return;
+      const startRev = useWorkbenchStore.getState().queueRevisions[sid] ?? 0;
+      void api
+        .listQueue(sid)
+        .then((res) => {
+          if (closed) return;
+          reconcileSessionQueuedPrompts(sid, res.items, startRev);
+        })
+        .catch(() => undefined);
+    };
+
     const handleResumeFromBackground = () => {
       if (closed) return;
       const hiddenDurationMs = hiddenAt ? Date.now() - hiddenAt : 0;
       hiddenAt = null;
       sendPing(FOREGROUND_PONG_TIMEOUT_MS);
+      refreshSelectedSessionQueue();
 
       // If the Mini App was backgrounded for a while, proactively refresh the visible session
       if (hiddenDurationMs >= HIDDEN_REFETCH_THRESHOLD_MS) {
@@ -288,6 +310,7 @@ export function useRealtimeSocket(): void {
 
     const onOnline = () => {
       sendPing(FOREGROUND_PONG_TIMEOUT_MS);
+      refreshSelectedSessionQueue();
     };
 
     activeProbeFn = sendPing;
@@ -322,6 +345,7 @@ export function useRealtimeSocket(): void {
     removePendingPermission,
     hydrateQueuedPrompts,
     setSessionQueuedPrompts,
+    reconcileSessionQueuedPrompts,
     selectTurn,
   ]);
 }

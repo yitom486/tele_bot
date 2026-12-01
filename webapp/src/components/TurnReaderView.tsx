@@ -57,6 +57,8 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
   const queuedPromptsMap = useWorkbenchStore((s) => s.queuedPrompts);
   const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
+  const upsertQueuedPrompt = useWorkbenchStore((s) => s.upsertQueuedPrompt);
+  const reconcileSessionQueuedPrompts = useWorkbenchStore((s) => s.reconcileSessionQueuedPrompts);
   const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
   const clearComposerDraft = useWorkbenchStore((s) => s.clearComposerDraft);
   const busySubmitTriggerRef = useRef<((mode: "follow_up" | "steer") => void) | null>(null);
@@ -111,17 +113,18 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         }
       })
       .catch(() => undefined);
+    const queueStartRev = useWorkbenchStore.getState().queueRevisions[sessionId] ?? 0;
     void api
       .listQueue(sessionId)
       .then((res) => {
         if (cancelled) return;
-        setSessionQueuedPrompts(sessionId, res.items);
+        reconcileSessionQueuedPrompts(sessionId, res.items, queueStartRev);
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [sessionId, upsertPendingPermission, setSessionQueuedPrompts]);
+  }, [sessionId, upsertPendingPermission, reconcileSessionQueuedPrompts]);
 
   useEffect(() => {
     if (!liveStream) return;
@@ -294,8 +297,13 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
           requestId,
           whenBusy: "follow_up",
         });
-        if (res.queued && !wasRunning) {
-          clearLiveStream(sessionId);
+        if (res.queued) {
+          if (res.item) {
+            upsertQueuedPrompt(sessionId, res.item);
+          }
+          if (!wasRunning) {
+            clearLiveStream(sessionId);
+          }
         }
       } catch (err) {
         if (!wasRunning) {
@@ -305,7 +313,15 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         setSendError(msg);
       }
     },
-    [sessionId, attachmentHandle, upsertLiveStream, clearLiveStream, clearComposerDraft, sendPrompt],
+    [
+      sessionId,
+      attachmentHandle,
+      upsertLiveStream,
+      clearLiveStream,
+      upsertQueuedPrompt,
+      clearComposerDraft,
+      sendPrompt,
+    ],
   );
 
   const handleBusySubmit = useCallback(
@@ -322,13 +338,24 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         });
         clearComposerDraft(sessionId);
         if (res.queued && res.item) {
-          const prev = useWorkbenchStore.getState().queuedPrompts[sessionId] ?? [];
-          if (!prev.some((i) => i.id === res.item!.id)) {
-            setSessionQueuedPrompts(
-              sessionId,
-              mode === "steer" ? [res.item, ...prev] : [...prev, res.item],
-            );
-          }
+          upsertQueuedPrompt(sessionId, res.item);
+        } else if (!res.queued) {
+          const displayPrompt = text.trim() || (attachmentIds.length > 0 ? "请查看附件" : "");
+          setScrollToBottomSignal((n) => n + 1);
+          upsertLiveStream({
+            sessionId,
+            userPrompt: displayPrompt,
+            startedAt: Date.now(),
+            phase: "thinking",
+            elapsedSec: 0,
+            thoughtLength: 0,
+            thoughtText: "",
+            toolCount: 0,
+            tools: [],
+            answerLength: 0,
+            answerMarkdown: "",
+            answerPreview: "",
+          });
         }
         return true;
       } catch (err) {
@@ -336,7 +363,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         return false;
       }
     },
-    [sessionId, sendPrompt, clearComposerDraft, setSessionQueuedPrompts],
+    [sessionId, sendPrompt, clearComposerDraft, upsertQueuedPrompt, upsertLiveStream],
   );
 
   const handleSteerQueued = useCallback(
@@ -432,11 +459,14 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       });
   }, [sessionId, qc]);
 
+  const isTurnRunning = Boolean(liveStream);
+
   const quickComposerValue = useMemo<QuickComposerContextValue>(
     () => ({
       sessionId,
       view,
       isUpdating: updateConfig.isPending,
+      isTurnRunning,
       isSubmittingBusy: sendPrompt.isPending,
       isMutatingQueue: cancelQueuedPrompt.isPending || steerQueuedPrompt.isPending,
       isConnectingCommands,
@@ -453,6 +483,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       sessionId,
       view,
       updateConfig.isPending,
+      isTurnRunning,
       sendPrompt.isPending,
       cancelQueuedPrompt.isPending,
       steerQueuedPrompt.isPending,

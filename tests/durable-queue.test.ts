@@ -277,4 +277,99 @@ describe("Durable turns (deferred progress commits) & persistent prompt queue", 
     expect(repo.getTurnById("stale-turn-1")?.phase).toBe("interrupted");
     db.close();
   });
+
+  test("queued handoff emits bootstrap turn.delta synchronously before queue.updated clears QueueStrip", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const eventBus = new AppEventBus();
+    const session = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 13,
+      runtimeId: "antigravity-cli",
+      workspaceRoot: "/tmp/ws",
+      title: "zero-gap-handoff",
+    });
+    const view = createFakeView(session.id);
+
+    const observedEvents: Array<{ type: string; userPrompt?: string; queueLen?: number }> = [];
+    eventBus.on((ev) => {
+      if (ev.type === "turn.delta") {
+        observedEvents.push({ type: "turn.delta", userPrompt: ev.payload.userPrompt });
+      } else if (ev.type === "queue.updated") {
+        observedEvents.push({ type: "queue.updated", queueLen: ev.items.length });
+      }
+    });
+
+    let releaseTurn1!: () => void;
+    let promptCall = 0;
+    const fakeRuntime = {
+      openOrRestoreSession: async () => {
+        // Simulate slow ACP restore/connect on the queued second turn
+        if (promptCall >= 1) {
+          await new Promise((r) => setTimeout(r, 35));
+        }
+        return { ok: true, value: view };
+      },
+      getRuntimeView: () => view,
+      ensureInitialAutoTitle: () => undefined,
+      sendPrompt: async (
+        _sid: string,
+        prompt: string,
+        _opts?: unknown,
+        sink?: { onEvent: (ev: any) => void },
+      ) => {
+        promptCall += 1;
+        if (promptCall === 1) {
+          await new Promise<void>((resolve) => {
+            releaseTurn1 = resolve;
+          });
+        }
+        sink?.onEvent({ type: "message_delta", sessionId: session.id, text: `Reply:${prompt}` });
+        return { ok: true, value: {} };
+      },
+      cancelTurn: async () => ({ ok: true, value: undefined }),
+    } as unknown as AgentRuntimePort;
+
+    const turnService = new TurnService({
+      repo,
+      runtime: fakeRuntime,
+      eventBus,
+      persistWithinMs: 0,
+    });
+
+    const first = await turnService.submitPrompt({
+      sessionId: session.id,
+      promptText: "Turn 1",
+    });
+    expect(first.status).toBe("started");
+
+    const second = await turnService.submitPrompt({
+      sessionId: session.id,
+      promptText: "Queued Turn 2",
+      whenBusy: "follow_up",
+    });
+    expect(second.status).toBe("queued");
+
+    // Release Turn 1 and wait for Turn 2 to finish
+    releaseTurn1();
+    for (let i = 0; i < 100; i++) {
+      if (!turnService.isSessionTurnRunning(session.id) && repo.listTurnsBySession(session.id, 10, 0).length === 2) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    const turn2DeltaIdx = observedEvents.findIndex(
+      (e) => e.type === "turn.delta" && e.userPrompt === "Queued Turn 2",
+    );
+    const queueClearedIdx = observedEvents.findIndex(
+      (e) => e.type === "queue.updated" && e.queueLen === 0,
+    );
+    expect(turn2DeltaIdx).toBeGreaterThanOrEqual(0);
+    expect(queueClearedIdx).toBeGreaterThanOrEqual(0);
+    // Bootstrap turn.delta for Turn 2 must arrive BEFORE queue.updated clears QueueStrip
+    expect(turn2DeltaIdx).toBeLessThan(queueClearedIdx);
+    db.close();
+  });
 });

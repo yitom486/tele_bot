@@ -262,6 +262,41 @@ export const StableComposerBusyActions: FC = () => {
   );
 };
 
+export const StableLiveTurnIndicator: FC = () => {
+  const { sessionId } = useContext(QuickComposerContext);
+  const phase = useWorkbenchStore((s) =>
+    sessionId ? s.liveStreams[sessionId]?.phase : undefined,
+  );
+  const toolCount = useWorkbenchStore((s) =>
+    sessionId ? s.liveStreams[sessionId]?.toolCount ?? 0 : 0,
+  );
+
+  const label =
+    phase === "tooling"
+      ? toolCount > 0
+        ? `正在执行工具（${toolCount} 项），尚未生成最终回答…`
+        : "正在执行工具，尚未生成最终回答…"
+      : phase === "answering"
+        ? "正在生成回答…"
+        : "正在思考规划，尚未生成最终回答…";
+
+  return (
+    <div
+      data-slot="tele-live-turn-indicator"
+      role="status"
+      aria-live="polite"
+      className="mt-2 inline-flex items-center gap-2 rounded-full border border-primary/20 bg-primary/[0.05] px-2.5 py-1 text-xs text-muted-foreground"
+    >
+      {phase === "tooling" ? (
+        <Loader2 className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
+      ) : (
+        <Sparkles className="size-3.5 shrink-0 animate-pulse text-primary motion-reduce:animate-none" />
+      )}
+      <span className="shimmer shimmer-speed-140 font-medium text-foreground/75">{label}</span>
+    </div>
+  );
+};
+
 export const StableComposerTop: FC = () => (
   <>
     <QueueStrip />
@@ -271,6 +306,7 @@ export const StableComposerTop: FC = () => (
 
 export const THREAD_COMPONENTS = {
   Welcome: TeleBotWelcome,
+  Indicator: StableLiveTurnIndicator,
   ComposerExtra: StableComposerExtra,
   ComposerTop: StableComposerTop,
   ComposerBusyActions: StableComposerBusyActions,

@@ -112,11 +112,13 @@ const ReasoningRoot = forwardRef<
       ref={ref}
       data-slot="reasoning-root"
       data-variant={variant}
+      data-streaming={streaming ? "true" : undefined}
       open={isOpen}
       onOpenChange={handleOpenChange}
       className={cn(
-        "group/reasoning-root",
+        "group/reasoning-root relative overflow-hidden transition-colors",
         reasoningVariants({ variant, className }),
+        streaming && "border-primary/35 bg-primary/[0.03]",
       )}
       style={
         {
@@ -125,6 +127,12 @@ const ReasoningRoot = forwardRef<
       }
       {...props}
     >
+      {streaming && (
+        <div
+          aria-hidden
+          className="tele-shimmer-bar pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-primary/10"
+        />
+      )}
       <ReasoningPreviewContext.Provider value={isPreview}>
         {children}
       </ReasoningPreviewContext.Provider>
@@ -194,13 +202,16 @@ function ReasoningTrigger({
     >
       <BrainIcon
         data-slot="reasoning-trigger-icon"
-        className="aui-reasoning-trigger-icon size-4 shrink-0"
+        className={cn(
+          "aui-reasoning-trigger-icon size-4 shrink-0",
+          active && "text-primary animate-pulse motion-reduce:animate-none",
+        )}
       />
       <span
         data-slot="reasoning-trigger-label"
         className={cn(
           "aui-reasoning-trigger-label-wrapper inline-block leading-normal tabular-nums",
-          active && "shimmer motion-reduce:animate-none",
+          active && "shimmer shimmer-speed-140 font-medium text-foreground/80 motion-reduce:animate-none",
         )}
       >
         {label}

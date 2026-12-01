@@ -90,6 +90,8 @@ const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
   children,
 }) => {
   const [open, setOpen] = useState(false);
+  const running = group.status.type === "running";
+  const count = group.indices.length;
 
   return (
     <ToolGroupRoot
@@ -98,8 +100,9 @@ const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
       onOpenChange={setOpen}
     >
       <ToolGroupTrigger
-        count={group.indices.length}
-        active={group.status.type === "running"}
+        count={count}
+        active={running}
+        label={running ? `正在调用 ${count} 项工具…` : `已调用 ${count} 项工具`}
       />
       <ToolGroupContent>{children}</ToolGroupContent>
     </ToolGroupRoot>
@@ -719,6 +722,7 @@ const AssistantMessage: FC = () => {
                     <ReasoningTrigger
                       active={running}
                       duration={reasoningDuration(part.timing)}
+                      label={running ? "正在思考…" : "思考过程"}
                     />
                     <ReasoningContent aria-busy={running}>
                       <ReasoningText>{children}</ReasoningText>

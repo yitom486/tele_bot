@@ -10,6 +10,7 @@ export interface QuickComposerContextValue {
   sessionId: string | null;
   view: SessionRuntimeViewDto | undefined;
   isUpdating: boolean;
+  isTurnRunning: boolean;
   isSubmittingBusy: boolean;
   isMutatingQueue: boolean;
   isConnectingCommands: boolean;
@@ -37,6 +38,7 @@ export const QuickComposerContext = createContext<QuickComposerContextValue>({
   sessionId: null,
   view: undefined,
   isUpdating: false,
+  isTurnRunning: false,
   isSubmittingBusy: false,
   isMutatingQueue: false,
   isConnectingCommands: false,

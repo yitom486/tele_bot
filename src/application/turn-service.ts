@@ -203,10 +203,10 @@ export class TurnService implements TurnUseCases {
     if (!this.draining) {
       const next = this.deps.repo.popNextPendingPrompt(sessionId);
       if (next) {
-        this.emitQueueUpdated(sessionId);
         void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
           console.error("[tele_bot] Promoted queued turn error:", err);
         });
+        this.emitQueueUpdated(sessionId);
       }
     }
     return { ok: true, item: toQueuedPromptDto(promoted) };
@@ -231,10 +231,10 @@ export class TurnService implements TurnUseCases {
         if (this.runningSessions.has(sessionId)) continue;
         const next = this.deps.repo.popNextPendingPrompt(sessionId);
         if (!next) continue;
-        this.emitQueueUpdated(sessionId);
         void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
           console.error("[tele_bot] Startup recovered queued turn error:", err);
         });
+        this.emitQueueUpdated(sessionId);
       }
     }
 
@@ -419,6 +419,36 @@ export class TurnService implements TurnUseCases {
     }
     this.manualCancelSessions.delete(params.sessionId);
     let emittedFinished = false;
+
+    // Emit an immediate synchronous bootstrap delta before awaiting openOrRestoreSession /
+    // Telegram panel refresh so dequeued prompts hand off into the live thread with zero gap.
+    const bootstrapDisplayPrompt =
+      (params.displayPrompt ?? params.promptText).trim() ||
+      (params.images?.length || params.attachments?.some((a) => a.kind === "image")
+        ? "请查看附图"
+        : params.attachments?.length || params.attachmentIds?.length
+          ? "请查看附件"
+          : "");
+    eventBus.emit({
+      type: "turn.delta",
+      payload: {
+        sessionId: params.sessionId,
+        userPrompt: bootstrapDisplayPrompt,
+        attachments:
+          params.attachments && params.attachments.length > 0 ? params.attachments : undefined,
+        startedAt: Date.now(),
+        phase: "thinking",
+        elapsedSec: 0,
+        thoughtLength: 0,
+        thoughtText: "",
+        toolCount: 0,
+        tools: [],
+        answerLength: 0,
+        answerMarkdown: "",
+        answerPreview: "",
+      },
+    });
+
     try {
       const openRes = await runtime.openOrRestoreSession(params.sessionId);
       if (!openRes.ok) {
@@ -603,10 +633,10 @@ export class TurnService implements TurnUseCases {
       if (!this.draining && (shouldSteerNext || !wasManualCancel)) {
         const next = repo.popNextPendingPrompt(params.sessionId);
         if (next) {
-          this.emitQueueUpdated(params.sessionId);
           void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
             console.error("[tele_bot] Queued follow-up turn error:", err);
           });
+          this.emitQueueUpdated(params.sessionId);
         }
       }
 

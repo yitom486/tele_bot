@@ -6,7 +6,7 @@ import { haptic } from "@/lib/platform";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
 
 export const QueueStrip: FC = () => {
-  const { queuedItems, isMutatingQueue, onSteerQueued, onCancelQueued } =
+  const { queuedItems, isTurnRunning, isMutatingQueue, onSteerQueued, onCancelQueued } =
     useContext(QuickComposerContext);
 
   if (queuedItems.length === 0) return null;
@@ -17,8 +17,20 @@ export const QueueStrip: FC = () => {
         <span className="flex items-center gap-1.5 font-medium text-foreground/90">
           <Clock className="size-3.5 text-primary" />
           <span>持久化排队队列（{queuedItems.length}）</span>
+          {!isTurnRunning && (
+            <Badge
+              variant="outline"
+              className="h-4 px-1.5 text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300"
+            >
+              已暂停
+            </Badge>
+          )}
         </span>
-        <span className="hidden sm:inline text-[10px]">本轮结束后自动按序执行，支持立即插队</span>
+        <span className="hidden sm:inline text-[10px]">
+          {isTurnRunning
+            ? "本轮结束后自动按序执行，支持立即插队"
+            : "上一轮已手动停止，点击「立即执行」继续"}
+        </span>
       </div>
 
       <div className="space-y-1 max-h-32 overflow-y-auto">
@@ -51,7 +63,11 @@ export const QueueStrip: FC = () => {
               size="sm"
               variant="ghost"
               disabled={isMutatingQueue}
-              title="立即中断当前回复并插队执行本条"
+              title={
+                isTurnRunning
+                  ? "立即中断当前回复并插队执行本条"
+                  : "立即执行本条持久化排队指令"
+              }
               className="h-6 shrink-0 px-1.5 text-[11px] text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 hover:text-amber-700 dark:hover:text-amber-300"
               onClick={() => {
                 haptic("medium");
@@ -59,7 +75,9 @@ export const QueueStrip: FC = () => {
               }}
             >
               <Zap className="size-3" />
-              <span className="hidden sm:inline">插队</span>
+              <span className={isTurnRunning ? "hidden sm:inline" : ""}>
+                {isTurnRunning ? "插队" : "立即执行"}
+              </span>
             </Button>
             <Button
               type="button"

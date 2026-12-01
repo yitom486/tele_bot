@@ -1,5 +1,6 @@
 import type { CompleteAttachment, ThreadMessageLike } from "@assistant-ui/react";
 import { buildAttachmentUrl } from "@/lib/api";
+import { resolveToolCallResult } from "@/lib/queue-state";
 import type {
   ToolTraceItemDto,
   TurnAttachmentDto,
@@ -59,14 +60,15 @@ export function toCompleteAttachments(
   });
 }
 
-function buildToolCallPart(t: ToolTraceItemDto): MessageContentPart {
+function buildToolCallPart(t: ToolTraceItemDto, isStreaming: boolean): MessageContentPart {
+  const result = resolveToolCallResult(t, isStreaming);
   return {
     type: "tool-call",
     toolCallId: t.id,
     toolName: t.title,
     args: {},
     argsText: t.detail ?? "",
-    result: t.approvalNote ? `${t.status} · ${t.approvalNote}` : t.status,
+    ...(result !== undefined ? { result } : {}),
     isError: t.status === "failed",
   };
 }
@@ -109,7 +111,7 @@ export function buildAssistantContent(params: {
         const tool = toolById.get(seg.toolCallId);
         if (tool) {
           renderedToolIds.add(tool.id);
-          parts.push(buildToolCallPart(tool));
+          parts.push(buildToolCallPart(tool, params.isStreaming));
         }
       } else if (seg.type === "image") {
         renderedImageIds.add(seg.image.id);
@@ -124,7 +126,7 @@ export function buildAssistantContent(params: {
 
     for (const t of params.tools) {
       if (!renderedToolIds.has(t.id)) {
-        parts.push(buildToolCallPart(t));
+        parts.push(buildToolCallPart(t, params.isStreaming));
       }
     }
     for (const img of params.outputImages ?? []) {
@@ -172,7 +174,7 @@ export function buildAssistantContent(params: {
   }
 
   for (const t of params.tools) {
-    parts.push(buildToolCallPart(t));
+    parts.push(buildToolCallPart(t, params.isStreaming));
   }
 
   if (params.answerMarkdown) {

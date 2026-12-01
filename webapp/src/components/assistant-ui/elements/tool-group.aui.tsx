@@ -119,7 +119,7 @@ function ToolGroupTrigger({
       {active && (
         <LoaderIcon
           data-slot="tool-group-trigger-loader"
-          className="aui-tool-group-trigger-loader size-3 shrink-0 animate-spin [animation-duration:0.6s]"
+          className="aui-tool-group-trigger-loader size-3.5 shrink-0 animate-spin text-primary [animation-duration:0.7s] motion-reduce:animate-none"
         />
       )}
       <span
@@ -129,7 +129,8 @@ function ToolGroupTrigger({
           "group-data-[variant=ghost]/tool-group-root:font-normal",
           "group-data-[variant=outline]/tool-group-root:grow",
           "group-data-[variant=muted]/tool-group-root:grow",
-          active && "shimmer motion-reduce:animate-none",
+          active &&
+            "shimmer shimmer-speed-140 font-medium text-foreground/80 motion-reduce:animate-none",
         )}
       >
         {label}

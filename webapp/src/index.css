@@ -244,6 +244,43 @@
   }
 }
 
+@keyframes tele-shimmer-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.tele-shimmer-bar {
+  overflow: hidden;
+}
+
+.tele-shimmer-bar::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--primary) 65%, transparent) 50%,
+    transparent 100%
+  );
+  animation: tele-shimmer-sweep 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tele-shimmer-bar::after {
+    animation: none;
+    transform: translateX(70%);
+    opacity: 0.4;
+  }
+}
+
 .pele {
   --pele-bg: var(--background, #ffffff);
   --pele-fg: var(--foreground, #1f2328);

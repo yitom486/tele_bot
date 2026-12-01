@@ -298,15 +298,16 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   };
 
   const start = async (): Promise<void> => {
+    sessionManager.startHealthLoop();
+    notificationBus.startWebhook();
+    httpServer.start();
+
     const recovered = turnService.recoverOnStartup();
     if (recovered.interruptedTurns > 0 || recovered.pendingSessions.length > 0) {
       console.info(
         `[tele_bot] Startup durable recovery: interruptedTurns=${recovered.interruptedTurns}, resumingQueuedSessions=${recovered.pendingSessions.length}`,
       );
     }
-    sessionManager.startHealthLoop();
-    notificationBus.startWebhook();
-    httpServer.start();
 
     console.info(
       `[tele_bot] Starting bot (channels=${plugins.map((p) => p.channelId).join(",") || "web-only"}, defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,
