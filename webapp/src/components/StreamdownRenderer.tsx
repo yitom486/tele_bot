@@ -517,7 +517,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
   }
 
   return (
-    <div ref={wrapperRef} className="tele-streamdown">
+    <div ref={wrapperRef} className="tele-streamdown min-w-0 max-w-full">
       <Streamdown
         mode={isStreaming || everStreamedRef.current ? "streaming" : "static"}
         isAnimating={isStreaming}

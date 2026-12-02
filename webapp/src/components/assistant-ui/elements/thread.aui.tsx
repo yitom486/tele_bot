@@ -397,7 +397,7 @@ const ThreadRoot: FC<{
         className="flex-1 min-h-0"
         viewportClassName="px-3 sm:px-4 pt-4 pb-6"
         contentClassName={cn(
-          "mx-auto flex w-full max-w-(--thread-max-width) min-h-full flex-col",
+          "mx-auto flex w-full min-w-0 max-w-(--thread-max-width) min-h-full flex-col",
           isEmpty && "justify-center",
         )}
       >
@@ -412,7 +412,7 @@ const ThreadRoot: FC<{
 
         <div
           data-slot="aui_message-group"
-          className="flex flex-col gap-y-6 empty:hidden"
+          className="flex min-w-0 w-full flex-col gap-y-6 empty:hidden"
         >
           <ThreadPrimitive.Messages>
             {() => <ThreadMessage />}
@@ -795,11 +795,11 @@ const AssistantMessage: FC = () => {
       data-slot="message"
       data-from="assistant"
       data-role="assistant"
-      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150"
+      className="fade-in slide-in-from-bottom-1 animate-in relative min-w-0 max-w-full -mb-7.5 pb-7.5 duration-150"
     >
       <div
         data-slot="message-content"
-        className="text-foreground px-2 leading-relaxed wrap-break-word"
+        className="text-foreground min-w-0 max-w-full px-2 leading-relaxed wrap-break-word"
       >
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
           {({ part, children }) => {
@@ -1110,7 +1110,7 @@ const UserMessage: FC = () => {
     <MessagePrimitive.Root
       data-slot="message"
       data-from="user"
-      className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 [&:where(>*)]:col-start-2"
+      className="fade-in slide-in-from-bottom-1 animate-in grid min-w-0 max-w-full auto-rows-auto grid-cols-[minmax(48px,1fr)_minmax(0,auto)] content-start gap-y-2 px-2 duration-150 [&:where(>*)]:col-start-2"
       data-role="user"
     >
       <UserMessageAttachments />
@@ -1118,7 +1118,7 @@ const UserMessage: FC = () => {
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
         <div
           data-slot="message-bubble-content"
-          className="aui-user-message-content peer bg-muted text-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden"
+          className="aui-user-message-content peer bg-muted text-foreground min-w-0 max-w-full rounded-(--composer-radius) px-4 py-2 wrap-break-word [overflow-wrap:anywhere] empty:hidden"
         >
           <MessagePrimitive.Parts components={USER_MESSAGE_PARTS_COMPONENTS} />
         </div>

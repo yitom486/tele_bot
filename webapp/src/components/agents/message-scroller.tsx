@@ -19,7 +19,7 @@ import {
 import { Tooltip } from "@/components/motion/tooltip";
 import { EASE_OUT } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
-import { getNextFollowScrollTop } from "@/lib/scroll-follow";
+import { computeAnchorScrollDelta, getNextFollowScrollTop } from "@/lib/scroll-follow";
 import { cn } from "@/lib/utils";
 
 // The jump button rises in from the bottom edge and drops back out, faster.
@@ -181,10 +181,14 @@ export function MessageScroller({
   const contentRef = useRef<HTMLDivElement>(null);
   const followingRef = useRef(followOutput);
   const programmaticScrollRef = useRef(false);
+  const touchActiveRef = useRef(false);
   const userGestureUntilRef = useRef(0);
   const touchOriginYRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const lastScrollHeightRef = useRef(0);
+  const anchorRef = useRef<{ el: HTMLElement; offsetTop: number; scrollTop: number } | null>(null);
+  const firstMessageElRef = useRef<HTMLElement | null>(null);
+  const firstMessageOffsetTopRef = useRef(0);
   const scrollTimerRef = useRef<number | undefined>(undefined);
   const releaseRaf1Ref = useRef<number | undefined>(undefined);
   const releaseRaf2Ref = useRef<number | undefined>(undefined);
@@ -204,9 +208,42 @@ export function MessageScroller({
     onScroll: onViewportScroll,
     onWheel: onViewportWheel,
     onTouchStart: onViewportTouchStart,
+    onTouchEnd: onViewportTouchEnd,
+    onTouchCancel: onViewportTouchCancel,
     onKeyDown: onViewportKeyDown,
     ...restViewportProps
   } = viewportProps ?? {};
+
+  const captureScrollAnchor = useCallback(() => {
+    const content = contentRef.current;
+    const viewport = viewportRef.current;
+    if (!content || !viewport) return;
+
+    const messages = content.querySelectorAll<HTMLElement>('[data-slot="message"]');
+    if (messages.length === 0) {
+      anchorRef.current = null;
+      firstMessageElRef.current = null;
+      return;
+    }
+
+    const viewportRect = viewport.getBoundingClientRect();
+    const first = messages[0]!;
+    firstMessageElRef.current = first;
+    firstMessageOffsetTopRef.current = first.getBoundingClientRect().top - viewportRect.top;
+
+    let anchorEl = messages[messages.length - 1]!;
+    for (const candidate of messages) {
+      if (candidate.getBoundingClientRect().bottom > viewportRect.top + 8) {
+        anchorEl = candidate;
+        break;
+      }
+    }
+    anchorRef.current = {
+      el: anchorEl,
+      offsetTop: anchorEl.getBoundingClientRect().top - viewportRect.top,
+      scrollTop: viewport.scrollTop,
+    };
+  }, []);
 
   const setViewportRef = useCallback(
     (node: HTMLElement | null) => {
@@ -361,7 +398,10 @@ export function MessageScroller({
       viewport.scrollHeight > viewport.clientHeight + 1 &&
         displayMessages.length > 1,
     );
-  }, [navigation, railFilter]);
+    if (!firstMessageElRef.current || !firstMessageElRef.current.isConnected) {
+      captureScrollAnchor();
+    }
+  }, [captureScrollAnchor, navigation, railFilter]);
 
   const scheduleRailSync = useCallback(() => {
     if (navigation !== "rail") return;
@@ -390,6 +430,7 @@ export function MessageScroller({
         programmaticScrollRef.current = false;
         viewport.removeEventListener("scrollend", release);
         if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
+        captureScrollAnchor();
       };
       if (behavior !== "smooth") {
         // Hold the programmatic scroll guard across two animation frames so
@@ -407,7 +448,7 @@ export function MessageScroller({
       if (hasScrollEnd) viewport.addEventListener("scrollend", release);
       scrollTimerRef.current = window.setTimeout(release, hasScrollEnd ? 1200 : 320);
     },
-    [],
+    [captureScrollAnchor],
   );
 
   const cancelFollowAnimation = useCallback(() => {
@@ -432,9 +473,10 @@ export function MessageScroller({
       }
       lastScrollTopRef.current = viewport.scrollTop;
       lastScrollHeightRef.current = viewport.scrollHeight;
+      captureScrollAnchor();
       releaseAfterScroll(viewport, behavior);
     },
-    [cancelFollowAnimation, releaseAfterScroll],
+    [cancelFollowAnimation, captureScrollAnchor, releaseAfterScroll],
   );
 
   const scheduleFollowBottom = useCallback(() => {
@@ -454,9 +496,13 @@ export function MessageScroller({
         if (distance <= 1 && now > userGestureUntilRef.current && !programmaticScrollRef.current) {
           setFollowing(true);
         }
+        captureScrollAnchor();
         return;
       }
-      if (distance <= 1) return;
+      if (distance <= 1) {
+        captureScrollAnchor();
+        return;
+      }
 
       const next = reduce || !smoothFollow
         ? bottom
@@ -467,11 +513,13 @@ export function MessageScroller({
       if (bottom - followScrollTopRef.current > 1) {
         previousFrameTime = now;
         followRafRef.current = requestAnimationFrame(followFrame);
+      } else {
+        captureScrollAnchor();
       }
     };
 
     followRafRef.current = requestAnimationFrame(followFrame);
-  }, [followOutput, reduce, setFollowing, smoothFollow]);
+  }, [captureScrollAnchor, followOutput, reduce, setFollowing, smoothFollow]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -490,6 +538,7 @@ export function MessageScroller({
     if (distance <= followThreshold && (!userGestureActive || distance <= 1 || scrollTop > prevTop + 1)) {
       setFollowing(true);
       updateActiveRailItem();
+      captureScrollAnchor();
       return;
     }
 
@@ -499,12 +548,95 @@ export function MessageScroller({
     if (followingRef.current && !userGestureActive && !scrolledUpWithoutShrink) {
       scheduleFollowBottom();
       updateActiveRailItem();
+      captureScrollAnchor();
       return;
     }
 
     setFollowing(false);
     updateActiveRailItem();
-  }, [followThreshold, scheduleFollowBottom, setFollowing, updateActiveRailItem]);
+    captureScrollAnchor();
+  }, [captureScrollAnchor, followThreshold, scheduleFollowBottom, setFollowing, updateActiveRailItem]);
+
+  const compensatePrependOrShift = useCallback((): boolean => {
+    const viewport = viewportRef.current;
+    const content = contentRef.current;
+    if (!viewport || !content || programmaticScrollRef.current || touchActiveRef.current) {
+      return false;
+    }
+
+    const currentFirst = content.querySelector<HTMLElement>('[data-slot="message"]');
+    const prevFirst = firstMessageElRef.current;
+
+    if (!prevFirst && currentFirst && followingRef.current) {
+      scrollToEnd("auto");
+      captureScrollAnchor();
+      return true;
+    }
+
+    if (prevFirst && currentFirst && prevFirst !== currentFirst && prevFirst.isConnected) {
+      if (followingRef.current) {
+        scrollToEnd("auto");
+        captureScrollAnchor();
+        return true;
+      }
+
+      const viewportRect = viewport.getBoundingClientRect();
+      const anchor = anchorRef.current?.el.isConnected
+        ? anchorRef.current
+        : {
+            el: prevFirst,
+            offsetTop: firstMessageOffsetTopRef.current,
+            scrollTop: viewport.scrollTop,
+          };
+      const delta = computeAnchorScrollDelta(
+        anchor.el.getBoundingClientRect().top - viewportRect.top,
+        anchor.offsetTop,
+        1,
+      );
+      if (delta !== 0) {
+        programmaticScrollRef.current = true;
+        viewport.scrollTop = Math.max(0, viewport.scrollTop + delta);
+        lastScrollTopRef.current = viewport.scrollTop;
+        lastScrollHeightRef.current = viewport.scrollHeight;
+        releaseAfterScroll(viewport, "auto");
+      }
+      captureScrollAnchor();
+      return true;
+    }
+
+    if (
+      !followingRef.current &&
+      anchorRef.current &&
+      anchorRef.current.el.isConnected &&
+      Math.abs(viewport.scrollTop - anchorRef.current.scrollTop) <= 1
+    ) {
+      const viewportRect = viewport.getBoundingClientRect();
+      const delta = computeAnchorScrollDelta(
+        anchorRef.current.el.getBoundingClientRect().top - viewportRect.top,
+        anchorRef.current.offsetTop,
+        2,
+      );
+      if (delta !== 0) {
+        programmaticScrollRef.current = true;
+        viewport.scrollTop = Math.max(0, viewport.scrollTop + delta);
+        lastScrollTopRef.current = viewport.scrollTop;
+        lastScrollHeightRef.current = viewport.scrollHeight;
+        releaseAfterScroll(viewport, "auto");
+        captureScrollAnchor();
+        return true;
+      }
+    }
+
+    if (!prevFirst || !prevFirst.isConnected || !anchorRef.current?.el.isConnected) {
+      captureScrollAnchor();
+    }
+    return false;
+  }, [captureScrollAnchor, releaseAfterScroll, scrollToEnd]);
+
+  const handleContentLayoutChange = useCallback(() => {
+    if (compensatePrependOrShift()) return;
+    scheduleFollowBottom();
+  }, [compensatePrependOrShift, scheduleFollowBottom]);
 
   const markUserScrollAway = useCallback((windowMs = 800) => {
     cancelFollowAnimation();
@@ -515,13 +647,16 @@ export function MessageScroller({
 
   useLayoutEffect(() => {
     followingRef.current = followOutput;
-    if (!followOutput) return;
+    if (!followOutput) {
+      captureScrollAnchor();
+      return;
+    }
 
     frameRef.current = requestAnimationFrame(() => scrollToEnd("auto"));
     return () => {
       if (frameRef.current) cancelAnimationFrame(frameRef.current);
     };
-  }, [followOutput, scrollToEnd]);
+  }, [captureScrollAnchor, followOutput, scrollToEnd]);
 
   useEffect(() => {
     if (!followSignal || !followOutput) return;
@@ -550,18 +685,18 @@ export function MessageScroller({
 
   useEffect(() => {
     const content = contentRef.current;
-    if (!followOutput || !content) return;
+    if (!content) return;
 
     const resizeObserver =
       typeof ResizeObserver === "undefined"
         ? null
-        : new ResizeObserver(scheduleFollowBottom);
+        : new ResizeObserver(handleContentLayoutChange);
     resizeObserver?.observe(content);
 
     const mutationObserver =
       typeof MutationObserver === "undefined"
         ? null
-        : new MutationObserver(scheduleFollowBottom);
+        : new MutationObserver(handleContentLayoutChange);
     mutationObserver?.observe(content, {
       childList: true,
       characterData: true,
@@ -573,7 +708,7 @@ export function MessageScroller({
       mutationObserver?.disconnect();
       cancelFollowAnimation();
     };
-  }, [cancelFollowAnimation, followOutput, scheduleFollowBottom]);
+  }, [cancelFollowAnimation, handleContentLayoutChange]);
 
   useEffect(() => {
     if (navigation !== "rail") {
@@ -673,9 +808,10 @@ export function MessageScroller({
       }
       lastScrollTopRef.current = viewport.scrollTop;
       lastScrollHeightRef.current = viewport.scrollHeight;
+      captureScrollAnchor();
       releaseAfterScroll(viewport, behavior);
     },
-    [cancelFollowAnimation, railFilter, railItems, reduce, releaseAfterScroll, scrollToEnd, setFollowing, smooth],
+    [cancelFollowAnimation, captureScrollAnchor, railFilter, railItems, reduce, releaseAfterScroll, scrollToEnd, setFollowing, smooth],
   );
 
   const visibleRailItems = (() => {
@@ -709,6 +845,7 @@ export function MessageScroller({
         onViewportWheel?.(event);
       }}
       onTouchStart={(event) => {
+        touchActiveRef.current = true;
         touchOriginYRef.current = event.touches[0]?.clientY ?? null;
         onViewportTouchStart?.(event);
       }}
@@ -722,8 +859,15 @@ export function MessageScroller({
           }
         }
       }}
-      onTouchEnd={() => {
+      onTouchEnd={(event) => {
+        touchActiveRef.current = false;
         touchOriginYRef.current = null;
+        onViewportTouchEnd?.(event);
+      }}
+      onTouchCancel={(event) => {
+        touchActiveRef.current = false;
+        touchOriginYRef.current = null;
+        onViewportTouchCancel?.(event);
       }}
       onKeyDown={(event) => {
         if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
@@ -732,12 +876,13 @@ export function MessageScroller({
         onViewportKeyDown?.(event);
       }}
       className={cn(
-        "h-full overflow-y-auto overscroll-contain outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "h-full overflow-x-hidden overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        atLiveEdge ? "[overflow-anchor:none]" : "[overflow-anchor:auto]",
         navigation === "rail"
           ? "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           : "[scrollbar-gutter:stable]",
         viewportClassName,
-        navigation === "rail" && railOverflowing && "pl-6 sm:pl-7 [@media(pointer:coarse)]:pl-7",
+        navigation === "rail" && railOverflowing && "pl-6 sm:pl-7",
       )}
     >
       <div
@@ -777,10 +922,10 @@ export function MessageScroller({
           touchScrub
           itemSize={railItemSize}
           className="h-full min-h-0 overflow-hidden"
-          previewContainerClassName="top-10 bottom-auto right-3 left-6 content-start py-1 [@media(pointer:coarse)]:left-7"
+          previewContainerClassName="top-10 bottom-auto right-3 left-6 content-start py-1"
           previewClassName="ml-1 w-64 max-w-full [&_[data-slot=preview-rail-card]]:h-20 [&_[data-slot=preview-rail-card]]:overflow-hidden [&_[data-slot=preview-rail-card]]:p-3 [&_[data-slot=preview-rail-title]]:line-clamp-1 [&_[data-slot=preview-rail-title]]:text-xs [&_[data-slot=preview-rail-title]]:leading-4 [&_[data-slot=preview-rail-description]]:line-clamp-2 [&_[data-slot=preview-rail-description]]:text-xs [&_[data-slot=preview-rail-description]]:leading-4"
           railClassName={cn(
-            "absolute top-10 left-1 h-fit w-5 content-start py-1 [@media(pointer:coarse)]:w-7 [&_[data-slot=preview-rail-item]]:h-auto [&_[data-slot=preview-rail-item]]:w-full [&_[data-slot=preview-rail-item]]:justify-start [&_[data-slot=preview-rail-tick]]:h-px [&_[data-slot=preview-rail-tick]]:w-3 [&_[data-slot=preview-rail-tick]]:origin-left",
+            "absolute top-10 left-1 h-fit w-5 content-start py-1 [&_[data-slot=preview-rail-item]]:h-auto [&_[data-slot=preview-rail-item]]:w-full [&_[data-slot=preview-rail-item]]:justify-start [&_[data-slot=preview-rail-tick]]:h-px [&_[data-slot=preview-rail-tick]]:w-3 [&_[data-slot=preview-rail-tick]]:origin-left",
             railOverflowing
               ? "pointer-events-auto opacity-100"
               : "pointer-events-none opacity-0",

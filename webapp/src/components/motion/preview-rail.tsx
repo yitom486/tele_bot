@@ -6,6 +6,7 @@ import {
   type PointerEvent,
   type ReactNode,
   useCallback,
+  useEffect,
   useId,
   useRef,
   useState,
@@ -15,6 +16,15 @@ import { useDismiss } from "@/lib/hooks/use-dismiss";
 import { useHoverGesture } from "@/lib/hooks/use-hover-gesture";
 import { useTapGesture } from "@/lib/hooks/use-tap-gesture";
 import { useMessages } from "@/lib/i18n";
+import {
+  createTouchScrubGesture,
+  engageTouchScrubOnHold,
+  resolveTouchScrubItemId,
+  shouldCommitTouchScrub,
+  TOUCH_SCRUB_HOLD_MS,
+  type TouchScrubGestureState,
+  updateTouchScrubOnMove,
+} from "@/lib/preview-rail-gesture";
 import { cn } from "@/lib/utils";
 
 /** English defaults. Override per instance with `labels`, or app-wide with `LocaleProvider`. */
@@ -141,14 +151,23 @@ export function PreviewRail({
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [scrubbedId, setScrubbedId] = useState<string | null>(null);
-  const scrubRef = useRef<{ pointerId: number; start: number; itemSize: number; ids: string[] } | null>(null);
-  const suppressTouchClickRef = useRef(false);
+  const scrubRef = useRef<TouchScrubGestureState | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const suppressTouchClickUntilRef = useRef(0);
   // A click carries no pointerType, so the pointerdown before it is what says
   // whether the activation was a tap. Keyboard activation has none at all.
   const tap = useTapGesture<boolean>();
   const hover = useHoverGesture();
 
   const clearPinned = useCallback(() => setPinnedId(null), []);
+  const clearHoldTimer = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearHoldTimer, [clearHoldTimer]);
 
   // The next tap outside the rail stands in for the pointer leaving it. The
   // card is a preview, so that tap passes through to whatever it landed on.
@@ -171,41 +190,52 @@ export function PreviewRail({
     onActiveChange?.(id);
   };
 
-  const getScrubbedId = (event: PointerEvent<HTMLElement>) => {
-    const gesture = scrubRef.current;
-    if (!gesture || event.pointerId !== gesture.pointerId) return null;
-    const index = Math.floor((event.clientY - gesture.start) / gesture.itemSize);
-    return gesture.ids[Math.max(0, Math.min(index, gesture.ids.length - 1))] ?? null;
-  };
-
   const handleScrubStart = (event: PointerEvent<HTMLElement>) => {
     if (!event.isPrimary || scrubRef.current) return;
-    suppressTouchClickRef.current = false;
     if (!canScrub || event.pointerType !== "touch") return;
     const first = event.currentTarget.querySelector('[data-slot="preview-rail-item"]')?.getBoundingClientRect();
     if (!first?.height) return;
+    clearHoldTimer();
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    scrubRef.current = {
-      pointerId: event.pointerId,
-      start: first.top,
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // ignore synthetic events that cannot acquire pointer capture
+    }
+    const pointerId = event.pointerId;
+    scrubRef.current = createTouchScrubGesture({
+      pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startTop: first.top,
       itemSize: first.height,
       ids: items.map((item) => item.id),
-    };
-    setHoveredId(null);
-    setPinnedId(null);
-    setFocusedId(null);
-    setScrubbedId(getScrubbedId(event));
+    });
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      const current = scrubRef.current;
+      if (!current || current.pointerId !== pointerId) return;
+      const next = engageTouchScrubOnHold(current);
+      scrubRef.current = next;
+      if (next.engaged && !next.cancelled && !next.bailedOut) {
+        setHoveredId(null);
+        setPinnedId(null);
+        setFocusedId(null);
+        setScrubbedId(resolveTouchScrubItemId(next, next.startY));
+      }
+    }, TOUCH_SCRUB_HOLD_MS);
   };
 
   const handleScrubEnd = (event: PointerEvent<HTMLElement>, select: boolean) => {
-    if (scrubRef.current?.pointerId !== event.pointerId) return;
-    const id = getScrubbedId(event);
+    clearHoldTimer();
+    const gesture = scrubRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
     scrubRef.current = null;
     tap.drop();
     setScrubbedId(null);
-    if (!select) return;
-    suppressTouchClickRef.current = true;
+    suppressTouchClickUntilRef.current = performance.now() + 400;
+    if (!shouldCommitTouchScrub(gesture, select)) return;
+    const id = resolveTouchScrubItemId(gesture, event.clientY);
     const item = items.find((candidate) => candidate.id === id);
     if (item) {
       selectItem(item.id);
@@ -238,7 +268,36 @@ export function PreviewRail({
         aria-label={label}
         onPointerDown={handleScrubStart}
         onPointerMove={(event) => {
-          if (scrubRef.current?.pointerId === event.pointerId) setScrubbedId(getScrubbedId(event));
+          const gesture = scrubRef.current;
+          if (!gesture || gesture.pointerId !== event.pointerId) return;
+          const next = updateTouchScrubOnMove(gesture, event.clientX, event.clientY);
+          scrubRef.current = next;
+          if (next.cancelled) {
+            clearHoldTimer();
+            scrubRef.current = null;
+            tap.drop();
+            suppressTouchClickUntilRef.current = performance.now() + 400;
+            setScrubbedId(null);
+            try {
+              if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                event.currentTarget.releasePointerCapture(event.pointerId);
+              }
+            } catch {
+              // ignore release errors on synthetic or ended pointers
+            }
+            return;
+          }
+          if (next.engaged) {
+            clearHoldTimer();
+            if (next.bailedOut) {
+              setScrubbedId(null);
+            } else {
+              setHoveredId(null);
+              setPinnedId(null);
+              setFocusedId(null);
+              setScrubbedId(resolveTouchScrubItemId(next, event.clientY));
+            }
+          }
         }}
         onPointerUp={(event) => handleScrubEnd(event, true)}
         onPointerCancel={(event) => handleScrubEnd(event, false)}
@@ -320,8 +379,10 @@ export function PreviewRail({
           };
           const handleSelect = (event: MouseEvent<HTMLElement>) => {
             const gesture = tap.take();
-            if (suppressTouchClickRef.current && event.detail > 0) {
-              suppressTouchClickRef.current = false;
+            if (
+              performance.now() <= suppressTouchClickUntilRef.current &&
+              (gesture?.pointerType === "touch" || event.detail > 0)
+            ) {
               return;
             }
             const tapped =

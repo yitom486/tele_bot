@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api } from "@/lib/api";
 import { getPlatformCacheUserKey } from "@/lib/platform";
+import { mergeBootstrapTurns } from "@/lib/realtime-sync";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
 const BOOT_CACHE_PREFIX = "tele_bot:boot:v1:";
@@ -49,7 +50,11 @@ export function useBootstrap(preferredSessionId?: string | null) {
       const res = await api.bootstrap(initialSessionRef.current);
       qc.setQueryData<SessionSummary[]>(["sessions"], res.sessions);
       if (res.initialSessionId && res.initialTurns) {
-        qc.setQueryData(["session-turns", res.initialSessionId], res.initialTurns);
+        const incomingTurns = res.initialTurns;
+        qc.setQueryData<NonNullable<BootstrapResponse["initialTurns"]>>(
+          ["session-turns", res.initialSessionId],
+          (prev) => mergeBootstrapTurns(prev, incomingTurns),
+        );
       }
       if (res.initialSessionId && res.initialSessionState) {
         qc.setQueryData(["session-state", res.initialSessionId], res.initialSessionState);

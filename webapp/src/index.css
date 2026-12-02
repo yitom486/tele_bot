@@ -195,9 +195,13 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior-x: none;
+  }
   body {
     @apply bg-background text-foreground font-sans;
-    overflow: hidden;
   }
 }
 
@@ -255,6 +259,11 @@
 
 .tele-shimmer-bar {
   overflow: hidden;
+}
+
+.tele-streamdown [data-streamdown="inline-code"] {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .tele-shimmer-bar::after {

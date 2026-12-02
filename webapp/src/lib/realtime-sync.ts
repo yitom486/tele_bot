@@ -3,6 +3,84 @@ export interface ReconnectInvalidationPlan {
   sessionIdsToRefresh: string[];
 }
 
+export interface MergeableTurnLike {
+  id: string;
+  updatedAt?: number;
+  phase?: string;
+  answerMarkdown?: string;
+  errorMessage?: string | null;
+}
+
+function shouldPreferIncomingTurn<T extends MergeableTurnLike>(prev: T, next: T): boolean {
+  const prevUpdated = prev.updatedAt ?? 0;
+  const nextUpdated = next.updatedAt ?? 0;
+  if (nextUpdated > prevUpdated) return true;
+  if (nextUpdated < prevUpdated) return false;
+  if (next.phase !== undefined && next.phase !== prev.phase) return true;
+  if (
+    next.answerMarkdown !== undefined &&
+    next.answerMarkdown.length > (prev.answerMarkdown?.length ?? 0)
+  ) {
+    return true;
+  }
+  if (next.errorMessage !== undefined && next.errorMessage !== prev.errorMessage) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Merges a shallow `/api/bootstrap` turn window (e.g. latest 8 turns) into an existing
+ * cached `["session-turns", sessionId]` list without truncating older loaded history or
+ * downgrading fuller turn records with compacted bootstrap copies.
+ */
+export function mergeBootstrapTurns<T extends MergeableTurnLike>(
+  existing: T[] | undefined,
+  incoming: T[],
+): T[] {
+  if (!existing || existing.length === 0) return incoming;
+  if (incoming.length === 0) return existing;
+
+  const existingById = new Map<string, T>();
+  const existingIndexById = new Map<string, number>();
+  existing.forEach((turn, idx) => {
+    existingById.set(turn.id, turn);
+    existingIndexById.set(turn.id, idx);
+  });
+
+  const incomingIds = new Set(incoming.map((t) => t.id));
+  const mergedIncoming = incoming.map((next) => {
+    const prev = existingById.get(next.id);
+    if (!prev) return next;
+    return shouldPreferIncomingTurn(prev, next) ? next : prev;
+  });
+
+  // Preserve any brand-new head turns already delivered via WebSocket before bootstrap returned.
+  let firstMatchedIdx = Number.POSITIVE_INFINITY;
+  for (const next of incoming) {
+    const idx = existingIndexById.get(next.id);
+    if (idx !== undefined && idx < firstMatchedIdx) {
+      firstMatchedIdx = idx;
+    }
+  }
+
+  const leading =
+    Number.isFinite(firstMatchedIdx) && firstMatchedIdx > 0
+      ? existing.slice(0, firstMatchedIdx).filter((t) => !incomingIds.has(t.id))
+      : [];
+  const leadingIds = new Set(leading.map((t) => t.id));
+  const tail = existing.filter((t) => !incomingIds.has(t.id) && !leadingIds.has(t.id));
+
+  const merged = [...leading, ...mergedIncoming, ...tail];
+  if (
+    merged.length === existing.length &&
+    merged.every((item, idx) => item === existing[idx])
+  ) {
+    return existing;
+  }
+  return merged;
+}
+
 /**
  * Computes which TanStack Query keys should be invalidated after a WebSocket `hello` frame
  * so turns or approvals that finished while the socket was disconnected are immediately fetched.
