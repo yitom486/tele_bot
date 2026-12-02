@@ -360,8 +360,9 @@ export function MessageScroller({
 
   const scheduleRailSync = useCallback(() => {
     if (navigation !== "rail") return;
-    if (railFrameRef.current) cancelAnimationFrame(railFrameRef.current);
+    if (railFrameRef.current !== undefined) return;
     railFrameRef.current = requestAnimationFrame(() => {
+      railFrameRef.current = undefined;
       syncRailItems();
       updateActiveRailItem();
     });
@@ -507,35 +508,25 @@ export function MessageScroller({
     if (!content) return;
 
     const scheduleFollowBottom = () => {
-      if (!followOutput) return;
-      if (!followingRef.current) {
-        // Re-check live edge when layout shrinks (e.g., chain-of-thought auto-collapse)
-        // so the floating jump-to-bottom button never stays stuck while already at bottom.
-        const viewport = viewportRef.current;
-        if (viewport) {
-          const distance =
-            viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
-          if (distance <= followThreshold) {
-            setFollowing(true);
-          }
-        }
-        return;
-      }
-      if (followMutRafRef.current !== undefined) return;
+      if (!followOutput || followMutRafRef.current !== undefined) return;
       followMutRafRef.current = requestAnimationFrame(() => {
         followMutRafRef.current = undefined;
-        if (!followingRef.current) return;
-        scrollToEnd(reduce || !smooth ? "auto" : "smooth");
+        const viewport = viewportRef.current;
+        if (!viewport) return;
+        const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+        if (!followingRef.current) {
+          // A collapsed trace can bring the live edge back into view.
+          if (distance <= followThreshold) setFollowing(true);
+        } else if (distance > 1) {
+          scrollToEnd(reduce || !smooth ? "auto" : "smooth");
+        }
       });
     };
 
     const resizeObserver =
       typeof ResizeObserver === "undefined"
         ? null
-        : new ResizeObserver(() => {
-            scheduleRailSync();
-            scheduleFollowBottom();
-          });
+        : new ResizeObserver(scheduleFollowBottom);
     resizeObserver?.observe(content);
 
     const mutationObserver =
@@ -558,7 +549,7 @@ export function MessageScroller({
         followMutRafRef.current = undefined;
       }
     };
-  }, [followOutput, followThreshold, reduce, scheduleRailSync, scrollToEnd, setFollowing, smooth]);
+  }, [followOutput, followThreshold, reduce, scrollToEnd, setFollowing, smooth]);
 
   useEffect(() => {
     if (navigation !== "rail") {
@@ -573,10 +564,22 @@ export function MessageScroller({
     if (!content || !viewport) return;
 
     scheduleRailSync();
+    let previewTimer: number | undefined;
+    const schedulePreview = () => {
+      if (!busy) {
+        scheduleRailSync();
+      } else if (previewTimer === undefined) {
+        // Rail previews read all message nodes. The live edge follows on its own frame.
+        previewTimer = window.setTimeout(() => {
+          previewTimer = undefined;
+          scheduleRailSync();
+        }, 100);
+      }
+    };
     const mutationObserver =
       typeof MutationObserver === "undefined"
         ? null
-        : new MutationObserver(scheduleRailSync);
+        : new MutationObserver(schedulePreview);
     mutationObserver?.observe(content, {
       childList: true,
       characterData: true,
@@ -586,15 +589,16 @@ export function MessageScroller({
     const resizeObserver =
       typeof ResizeObserver === "undefined"
         ? null
-        : new ResizeObserver(scheduleRailSync);
+        : new ResizeObserver(schedulePreview);
     resizeObserver?.observe(content);
     resizeObserver?.observe(viewport);
 
     return () => {
       mutationObserver?.disconnect();
       resizeObserver?.disconnect();
+      if (previewTimer !== undefined) window.clearTimeout(previewTimer);
     };
-  }, [navigation, scheduleRailSync]);
+  }, [busy, navigation, scheduleRailSync]);
 
   useEffect(
     () => () => {
@@ -603,7 +607,10 @@ export function MessageScroller({
       if (releaseRaf2Ref.current) cancelAnimationFrame(releaseRaf2Ref.current);
       if (followMutRafRef.current) cancelAnimationFrame(followMutRafRef.current);
       if (frameRef.current) cancelAnimationFrame(frameRef.current);
-      if (railFrameRef.current) cancelAnimationFrame(railFrameRef.current);
+      if (railFrameRef.current !== undefined) {
+        cancelAnimationFrame(railFrameRef.current);
+        railFrameRef.current = undefined;
+      }
     },
     [],
   );

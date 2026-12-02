@@ -1,7 +1,25 @@
 import { describe, expect, test } from "bun:test";
-import { normalizeStreamdownMarkdown } from "../webapp/src/lib/markdown-preprocess";
+import { createStreamdownMarkdownNormalizer, normalizeStreamdownMarkdown } from "../webapp/src/lib/markdown-preprocess";
 
 describe("normalizeStreamdownMarkdown", () => {
+  test("reuses complete lines while preserving fence state, CRLF, and rewritten tails", () => {
+    const normalize = createStreamdownMarkdownNormalizer();
+    const chunks = [
+      "See [link](file:///tmp/src.ts#L2)\r\n``",
+      "`md\r\n[inside](file:///tmp/foo.ts)\r",
+      "\n```\r\n\\(x",
+      "^2\\)",
+    ];
+    let text = "";
+    for (const chunk of chunks) {
+      text += chunk;
+      expect(normalize(text)).toBe(normalizeStreamdownMarkdown(text));
+    }
+    const rewritten = "[new](file:///tmp/new.ts)\r\n";
+    expect(normalize(rewritten)).toBe(normalizeStreamdownMarkdown(rewritten));
+    expect(normalize("")).toBe("");
+  });
+
   test("rewrites local file:// links into clean inline code citations with optional line ranges", () => {
     const input = [
       "Updated [session.ts](file:///home/tty123/src/session.ts#L41-L78),",

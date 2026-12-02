@@ -3,15 +3,17 @@ import { createPortal } from "react-dom";
 import { Check, Download, Loader2, RefreshCw, Send } from "lucide-react";
 import { cjk } from "@streamdown/cjk";
 import {
+  defaultComponents,
   defaultRehypePlugins,
   Streamdown,
+  useIsCodeFenceIncomplete,
   type MermaidErrorComponentProps,
   type PluginConfig,
 } from "streamdown";
 import type { MermaidExportFormat } from "@shared/contracts";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
-import { normalizeStreamdownMarkdown } from "@/lib/markdown-preprocess";
+import { createStreamdownMarkdownNormalizer } from "@/lib/markdown-preprocess";
 import {
   createPeleMermaidPlugin,
   createStreamdownMermaidConfig,
@@ -23,7 +25,7 @@ import { useWorkbenchStore } from "@/stores/workbench-store";
 
 const EMPTY_MERMAID_SOURCES: string[] = [];
 
-type PluginKey = "cjk" | "code" | "math" | "mermaid";
+type PluginKey = "code" | "math" | "mermaid";
 
 // Keep `@streamdown/cjk` eager (1.8 KB) so streaming Chinese text never triggers mid-stream remounts.
 const cachedPlugins: PluginConfig = { cjk };
@@ -33,10 +35,7 @@ async function loadStreamdownPlugin(key: PluginKey): Promise<void> {
   if (cachedPlugins[key]) return;
   if (!inflightLoads[key]) {
     inflightLoads[key] = (async () => {
-      if (key === "cjk") {
-        const mod = await import("@streamdown/cjk");
-        cachedPlugins.cjk = mod.cjk;
-      } else if (key === "code") {
+      if (key === "code") {
         const mod = await import("@streamdown/code");
         cachedPlugins.code = mod.code;
       } else if (key === "math") {
@@ -78,6 +77,40 @@ const streamdownControls = {
   },
 };
 
+const shikiTheme: NonNullable<React.ComponentProps<typeof Streamdown>["shikiTheme"]> = [
+  "github-light", "github-dark",
+];
+
+const streamingAnimation = {
+  animation: "fadeIn",
+  duration: 140,
+  easing: "ease-out",
+  sep: "word",
+  stagger: 12,
+  maxBacklogMs: 260,
+} as const;
+
+const MERMAID_ACTIONS = '[data-streamdown="mermaid-block-actions"]';
+
+const streamdownComponents = {
+  code: function StreamingCode(props: React.ComponentProps<typeof defaultComponents.code>) {
+    const incomplete = useIsCodeFenceIncomplete();
+    if (incomplete && props.className?.split(/\s+/).includes("language-mermaid")) {
+      return <MermaidStreamingPlaceholder />;
+    }
+    return <defaultComponents.code {...props} />;
+  },
+};
+
+function MermaidStreamingPlaceholder() {
+  return (
+    <div className="my-2 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+      <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none text-primary" />
+      <span>Mermaid 图表流式生成中，完成后自动渲染交互视图…</span>
+    </div>
+  );
+}
+
 function extractMermaidSources(md: string): string[] {
   if (!md.includes("mermaid")) return EMPTY_MERMAID_SOURCES;
   const sources: string[] = [];
@@ -92,12 +125,7 @@ function extractMermaidSources(md: string): string[] {
 function makeMermaidErrorComponent(isStreaming: boolean): FC<MermaidErrorComponentProps> {
   return function StreamdownMermaidFallback({ error, chart, retry }: MermaidErrorComponentProps) {
     if (isStreaming) {
-      return (
-        <div className="my-2 flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin text-primary" />
-          <span>Mermaid 图表流式生成中，完成后自动渲染交互视图…</span>
-        </div>
-      );
+      return <MermaidStreamingPlaceholder />;
     }
 
     return (
@@ -339,6 +367,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [mounts, setMounts] = useState<MermaidMountTarget[]>([]);
   const [, setPluginEpoch] = useState(0);
+  const [normalize] = useState(() => createStreamdownMarkdownNormalizer());
   const [isDark, setIsDark] = useState(() =>
     typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : true,
   );
@@ -355,20 +384,22 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
   }, []);
 
   const smoothMarkdown = useSmoothStreamText(markdown, isStreaming);
-  const normalized = useMemo(() => normalizeStreamdownMarkdown(smoothMarkdown), [smoothMarkdown]);
-  const mermaidSources = useMemo(() => extractMermaidSources(normalized), [normalized]);
+  const normalized = useMemo(() => normalize(smoothMarkdown), [normalize, smoothMarkdown]);
+  const mermaidSources = useMemo(
+    () => extractMermaidSources(markdown.includes("\r\n") ? markdown.replaceAll("\r\n", "\n") : markdown),
+    [markdown],
+  );
   const ErrorFallback = useMemo(() => makeMermaidErrorComponent(isStreaming), [isStreaming]);
 
   const neededPlugins = useMemo<PluginKey[]>(() => {
     const needed: PluginKey[] = [];
-    if (/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(normalized)) needed.push("cjk");
-    if (/```|~~~/.test(normalized)) needed.push("code");
-    if (mermaidSources.length > 0 || /```mermaid\b|~~~mermaid\b/i.test(normalized)) {
+    if (/```|~~~/.test(markdown)) needed.push("code");
+    if (mermaidSources.length > 0 || /```mermaid\b|~~~mermaid\b/i.test(markdown)) {
       needed.push("mermaid");
     }
-    if (/\$\$|\$[^$\n]+\$/.test(normalized)) needed.push("math");
+    if (/\$\$|\$[^$\n]+\$|\\\[|\\\(/.test(markdown)) needed.push("math");
     return needed;
-  }, [normalized, mermaidSources.length]);
+  }, [markdown, mermaidSources.length]);
 
   useEffect(() => {
     const missing = neededPlugins.filter((k) => !cachedPlugins[k]);
@@ -421,9 +452,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
       );
       const next: MermaidMountTarget[] = [];
       blocks.forEach((blockEl, index) => {
-        const actionsEl = blockEl.querySelector<HTMLElement>(
-          '[data-streamdown="mermaid-block-actions"]',
-        );
+        const actionsEl = blockEl.querySelector<HTMLElement>(MERMAID_ACTIONS);
         if (!actionsEl) return;
         let mountEl = actionsEl.querySelector<HTMLElement>('[data-telebot-mermaid-dl="1"]');
         if (!mountEl) {
@@ -451,7 +480,20 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     };
 
     syncMounts();
-    const obs = new MutationObserver(scheduleSync);
+    const obs = new MutationObserver((records) => {
+      // Text fades and streaming code mutate the subtree on most frames.
+      // Only rediscover portals if diagram controls actually entered or left it.
+      for (const record of records) {
+        for (const nodes of [record.addedNodes, record.removedNodes]) {
+          for (const node of nodes) {
+            if (node instanceof Element && (node.matches(MERMAID_ACTIONS) || node.querySelector(MERMAID_ACTIONS))) {
+              scheduleSync();
+              return;
+            }
+          }
+        }
+      }
+    });
     obs.observe(root, { childList: true, subtree: true });
     return () => {
       obs.disconnect();
@@ -474,35 +516,20 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     everStreamedRef.current = true;
   }
 
-  const streamingAnimated = useMemo(
-    () =>
-      isStreaming
-        ? ({
-            animation: "fadeIn",
-            duration: 140,
-            easing: "ease-out",
-            sep: "word",
-            stagger: 12,
-            maxBacklogMs: 260,
-          } as const)
-        : false,
-    [isStreaming],
-  );
-
   return (
-    <div ref={wrapperRef}>
+    <div ref={wrapperRef} className="tele-streamdown">
       <Streamdown
-        key={pluginSignature || "default"}
         mode={isStreaming || everStreamedRef.current ? "streaming" : "static"}
         isAnimating={isStreaming}
-        animated={streamingAnimated}
+        animated={isStreaming ? streamingAnimation : false}
+        components={streamdownComponents}
         caret={undefined}
         parseIncompleteMarkdown={isStreaming}
         plugins={activePlugins}
         rehypePlugins={streamdownRehypePlugins}
         controls={streamdownControls}
         mermaid={mermaidOptions}
-        shikiTheme={["github-light", "github-dark"]}
+        shikiTheme={shikiTheme}
         className={className ?? "text-sm leading-relaxed"}
       >
         {normalized}

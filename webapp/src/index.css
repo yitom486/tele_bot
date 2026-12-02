@@ -274,6 +274,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .tele-streamdown [data-sd-animate],
+  .tele-streamdown [data-sd-animate-marker]::marker {
+    animation: none;
+  }
+
   .tele-shimmer-bar::after {
     animation: none;
     transform: translateX(70%);
