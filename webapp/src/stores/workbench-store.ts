@@ -130,11 +130,13 @@ function mergeLiveStreamEntry(
 }
 
 export type WorkbenchTab = "reader" | "terminal" | "controls" | "files" | "sessions";
+export type WorkbenchLayoutWidth = "comfortable" | "full";
 
 export type LiveStreamState = LiveStreamDeltaDto;
 
 interface WorkbenchStore {
   activeTab: WorkbenchTab;
+  layoutWidth: WorkbenchLayoutWidth;
   selectedSessionId: string | null;
   selectedTurnId: string | null;
   currentDir: string;
@@ -150,6 +152,7 @@ interface WorkbenchStore {
   pendingComposerDraft: string | null;
 
   setActiveTab: (tab: WorkbenchTab) => void;
+  setLayoutWidth: (width: WorkbenchLayoutWidth) => void;
   selectSession: (sessionId: string | null) => void;
   selectTurn: (turnId: string | null) => void;
   setCurrentDir: (dir: string) => void;
@@ -186,6 +189,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
   persist(
     (set) => ({
       activeTab: "reader",
+      layoutWidth: "comfortable",
       selectedSessionId: initialDeepLink.sessionId ?? null,
       selectedTurnId: initialDeepLink.turnId ?? null,
       currentDir: "",
@@ -201,6 +205,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       pendingComposerDraft: null,
 
       setActiveTab: (activeTab) => set({ activeTab }),
+      setLayoutWidth: (layoutWidth) => set({ layoutWidth }),
       selectSession: (selectedSessionId) =>
         set((s) => ({
           selectedSessionId,
@@ -391,6 +396,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       name: "tele_bot:drafts:v1",
       storage: createJSONStorage(() => safeDraftStorage),
       partialize: (state) => ({
+        layoutWidth: state.layoutWidth,
         composerDrafts: state.composerDrafts,
         cachedCommandsByRuntime: state.cachedCommandsByRuntime,
         queuedPrompts: state.queuedPrompts,

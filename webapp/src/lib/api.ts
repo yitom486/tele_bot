@@ -24,6 +24,7 @@ import type {
   WorkspaceGitDiffDto,
   WorkspaceQuickEntryDto,
 } from "@shared/contracts";
+import { consumeEarlyBootstrap } from "./early-bootstrap";
 import { appendAuthQueryParams, getAuthHeaders } from "./platform";
 
 export type RuntimeEntry = RuntimeEntryDto;
@@ -80,10 +81,24 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  bootstrap: (sessionId?: string) =>
-    apiFetch<BootstrapResponse>(
-      sessionId ? `/api/bootstrap?sessionId=${encodeURIComponent(sessionId)}` : "/api/bootstrap",
-    ),
+  bootstrap: async (sessionId?: string): Promise<BootstrapResponse> => {
+    const path = sessionId
+      ? `/api/bootstrap?sessionId=${encodeURIComponent(sessionId)}`
+      : "/api/bootstrap";
+    const headers = getAuthHeaders();
+    const early = consumeEarlyBootstrap<BootstrapResponse>(
+      path,
+      headers["x-telegram-init-data"] ?? "",
+      headers["x-dev-bypass"] === "1",
+    );
+    if (early) {
+      const prefetched = await early;
+      if (prefetched && Array.isArray(prefetched.sessions)) {
+        return prefetched;
+      }
+    }
+    return apiFetch<BootstrapResponse>(path);
+  },
   listSessions: () => apiFetch<{ sessions: SessionSummary[] }>("/api/sessions"),
   createSession: (payload: { runtimeId: string; workspacePath: string }) =>
     apiFetch<{ ok: boolean; session: SessionSummary }>("/api/sessions", {

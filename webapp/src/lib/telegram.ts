@@ -43,6 +43,13 @@ interface TelegramWebAppApi {
   showAlert?: (message: string) => void;
   onEvent?: (event: string, handler: () => void) => void;
   offEvent?: (event: string, handler: () => void) => void;
+  BackButton?: {
+    isVisible?: boolean;
+    show: () => void;
+    hide: () => void;
+    onClick: (handler: () => void) => void;
+    offClick: (handler: () => void) => void;
+  };
   HapticFeedback?: {
     impactOccurred?: (style: "light" | "medium" | "heavy") => void;
     notificationOccurred?: (type: "success" | "warning" | "error") => void;
@@ -53,7 +60,38 @@ function getTg(): TelegramWebAppApi | undefined {
   return (window as unknown as { Telegram?: { WebApp?: TelegramWebAppApi } }).Telegram?.WebApp;
 }
 
+export function mountTelegramBackButton(handler: () => void): () => void {
+  const button = getTg()?.BackButton;
+  if (!button) return () => undefined;
+  const wasVisible = button.isVisible;
+  button.onClick(handler);
+  button.show();
+  return () => {
+    button.offClick(handler);
+    if (!wasVisible) button.hide();
+  };
+}
+
 const fullscreenListeners = new Set<(isFullscreen: boolean) => void>();
+const FULLSCREEN_PREF_KEY = "tele_bot:pref:fullscreen:v1";
+
+function readFullscreenPreference(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(FULLSCREEN_PREF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveFullscreenPreference(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(FULLSCREEN_PREF_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function notifyFullscreenListeners(): void {
   const fs = isTelegramFullscreen();
@@ -78,11 +116,13 @@ export function supportsTelegramFullscreen(): boolean {
 export function toggleTelegramFullscreen(): void {
   const tg = getTg();
   if (!tg) return;
+  const nextFullscreen = !Boolean(tg.isFullscreen);
+  saveFullscreenPreference(nextFullscreen);
   try {
-    if (tg.isFullscreen) {
-      tg.exitFullscreen?.();
-    } else {
+    if (nextFullscreen) {
       tg.requestFullscreen?.();
+    } else {
+      tg.exitFullscreen?.();
     }
   } catch {
     // ignore unsupported host
@@ -139,8 +179,10 @@ export function initTelegramWebApp(): void {
     tg.expand?.();
     tg.disableVerticalSwipes?.();
 
-    // Telegram Bot API 8.0+: break out of iPad/mobile small modal popup into full-screen workbench
+    // Only auto-enter Telegram Bot API 8.0+ fullscreen when the user has explicitly opted in;
+    // by default respect Telegram's native expanded window so desktop/mobile aren't forced full-bleed.
     if (
+      readFullscreenPreference() &&
       typeof tg.requestFullscreen === "function" &&
       (typeof tg.isVersionAtLeast !== "function" || tg.isVersionAtLeast("8.0")) &&
       !tg.isFullscreen
@@ -159,6 +201,7 @@ export function initTelegramWebApp(): void {
     tg.onEvent?.("safeAreaChanged", syncTelegramSafeAreas);
     tg.onEvent?.("contentSafeAreaChanged", syncTelegramSafeAreas);
     tg.onEvent?.("fullscreenChanged", () => {
+      saveFullscreenPreference(isTelegramFullscreen());
       syncTelegramViewport();
       notifyFullscreenListeners();
     });

@@ -7,6 +7,7 @@ import {
   isDevBypassEnabled,
   isInsideTelegramWebApp,
   isTelegramFullscreen,
+  mountTelegramBackButton,
   subscribeTelegramFullscreen,
   supportsTelegramFullscreen,
   toggleTelegramFullscreen,
@@ -99,6 +100,10 @@ export function togglePlatformFullscreen(): void {
 
 export function subscribePlatformFullscreen(listener: (isFullscreen: boolean) => void): () => void {
   return subscribeTelegramFullscreen(listener);
+}
+
+export function mountPlatformBackButton(handler: () => void): () => void {
+  return getHostPlatformName() === "telegram" ? mountTelegramBackButton(handler) : () => undefined;
 }
 
 export { isDevBypassEnabled };

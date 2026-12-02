@@ -187,7 +187,10 @@ export function createTeleBotAttachmentAdapter(
           api.uploadAttachment(sessionId, prepared, (pct) => {
             callbacks?.onStatus?.({
               state: "uploading",
-              label: `上传中 ${pct}% (${sizeKb} KB)`,
+              label:
+                pct >= 99
+                  ? `已发出，等待服务端确认 (${sizeKb} KB)...`
+                  : `上传中 ${pct}% (${sizeKb} KB)`,
             });
           });
 

@@ -1,16 +1,17 @@
-import { useState } from "react";
-import { ChevronRight, FileText, Folder, GitBranch, MessageSquarePlus, Terminal } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
+import { ChevronRight, FileText, Folder, GitBranch, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  useWorkspaceFile,
   useWorkspaceFiles,
   useWorkspaceGitDiff,
 } from "@/hooks/use-queries";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+import { WorkspaceCodePreview } from "./workspace/WorkspaceCodePreview";
+import { WorkspaceFilePreview } from "./workspace/WorkspaceFilePreview";
 
 export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
   const [subTab, setSubTab] = useState("files");
@@ -20,10 +21,37 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
   const openFilePath = useWorkbenchStore((s) => s.openFilePath);
   const setOpenFilePath = useWorkbenchStore((s) => s.setOpenFilePath);
   const setPendingComposerDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
+  const returnFocus = useRef<HTMLElement>(null);
+  const [fragment, setFragment] = useState("");
+  const [fileHistory, setFileHistory] = useState<Array<{ path: string; fragment: string }>>([]);
 
   const filesQuery = useWorkspaceFiles(sessionId, currentDir);
-  const fileQuery = useWorkspaceFile(sessionId, openFilePath);
-  const diffQuery = useWorkspaceGitDiff(sessionId);
+  const diffQuery = useWorkspaceGitDiff(subTab === "git" ? sessionId : null);
+
+  const closePreview = useCallback(() => {
+    setOpenFilePath(null);
+    setFragment("");
+    setFileHistory([]);
+  }, [setOpenFilePath]);
+
+  const openLinkedFile = useCallback((path: string, hash: string) => {
+    if (openFilePath && openFilePath !== path) {
+      setFileHistory((previous) => [...previous, { path: openFilePath, fragment }]);
+      setOpenFilePath(path);
+    }
+    setFragment(hash);
+  }, [fragment, openFilePath, setOpenFilePath]);
+
+  const backPreview = useCallback(() => {
+    const previous = fileHistory.at(-1);
+    if (!previous) {
+      closePreview();
+      return;
+    }
+    setFileHistory((items) => items.slice(0, -1));
+    setOpenFilePath(previous.path);
+    setFragment(previous.fragment);
+  }, [closePreview, fileHistory, setOpenFilePath]);
 
   if (!sessionId) {
     return (
@@ -34,6 +62,10 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
   }
 
   const breadcrumbs = currentDir ? currentDir.split("/").filter(Boolean) : [];
+  const openDirectory = (path: string) => {
+    setCurrentDir(path);
+    closePreview();
+  };
 
   return (
     <Tabs value={subTab} onValueChange={setSubTab} className="flex flex-col h-full">
@@ -61,10 +93,7 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
         <div className="flex items-center flex-wrap gap-1 text-xs bg-card border border-border rounded-md px-2.5 py-1.5">
           <button
             className="text-primary hover:underline cursor-pointer"
-            onClick={() => {
-              setCurrentDir("");
-              setOpenFilePath(null);
-            }}
+            onClick={() => openDirectory("")}
           >
             根目录
           </button>
@@ -75,10 +104,7 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
                 <ChevronRight className="h-3 w-3 text-muted-foreground" />
                 <button
                   className="text-primary hover:underline cursor-pointer"
-                  onClick={() => {
-                    setCurrentDir(target);
-                    setOpenFilePath(null);
-                  }}
+                  onClick={() => openDirectory(target)}
                 >
                   {part}
                 </button>
@@ -87,115 +113,84 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
           })}
         </div>
 
-        <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-5 gap-2.5">
-          {/* File list */}
-          <Card className="md:col-span-2 flex flex-col min-h-0">
-            <ScrollArea className="flex-1 p-2">
-              {filesQuery.isLoading ? (
-                <div className="text-xs text-muted-foreground p-3">读取目录中...</div>
-              ) : (
-                <div className="space-y-0.5">
-                  {currentDir && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="w-full justify-start text-xs h-7"
-                      onClick={() => {
-                        const parent = breadcrumbs.slice(0, -1).join("/");
-                        setCurrentDir(parent);
-                      }}
-                    >
-                      .. (返回上级)
-                    </Button>
-                  )}
-                  {(filesQuery.data?.entries ?? []).map((item) => (
-                    <button
-                      key={item.relPath}
-                      onClick={() => {
-                        if (item.isDirectory) {
-                          setCurrentDir(item.relPath);
-                          setOpenFilePath(null);
-                        } else {
-                          setOpenFilePath(item.relPath);
-                        }
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs cursor-pointer transition-[color,background-color,transform] duration-150 ease-out active:scale-[0.985] motion-reduce:transition-none ${
-                        openFilePath === item.relPath
-                          ? "bg-primary/20 text-primary font-medium"
-                          : "hover:bg-accent"
-                      }`}
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        {item.isDirectory ? (
-                          <Folder className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                        ) : (
-                          <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                        )}
-                        <span className="truncate">{item.name}</span>
+        <Card className="flex min-h-0 flex-1 flex-col">
+          <ScrollArea className="flex-1 p-2">
+            {filesQuery.isLoading ? (
+              <div className="text-xs text-muted-foreground p-3">读取目录中...</div>
+            ) : filesQuery.isError ? (
+              <div className="flex items-center gap-3 p-3 text-xs text-muted-foreground">
+                <span role="alert">无法读取目录</span>
+                <Button size="sm" variant="outline" onClick={() => void filesQuery.refetch()}>重试</Button>
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {currentDir && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="w-full justify-start text-xs h-7"
+                    onClick={() => openDirectory(breadcrumbs.slice(0, -1).join("/"))}
+                  >
+                    .. (返回上级)
+                  </Button>
+                )}
+                {(filesQuery.data?.entries ?? []).map((item) => (
+                  <button
+                    key={item.relPath}
+                    onClick={(event) => {
+                      if (item.isDirectory) {
+                        openDirectory(item.relPath);
+                      } else {
+                        returnFocus.current = event.currentTarget;
+                        setFragment("");
+                        setFileHistory([]);
+                        setOpenFilePath(item.relPath);
+                      }
+                    }}
+                    className={`w-full min-h-11 sm:min-h-8 flex items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs cursor-pointer transition-[color,background-color,transform] duration-150 ease-out active:scale-[0.985] motion-reduce:transition-none ${
+                      openFilePath === item.relPath
+                        ? "bg-primary/20 text-primary font-medium"
+                        : "hover:bg-accent"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {item.isDirectory ? (
+                        <Folder className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                      ) : (
+                        <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      )}
+                      <span className="truncate">{item.name}</span>
+                    </span>
+                    {!item.isDirectory && (
+                      <span className="text-[10px] text-muted-foreground shrink-0">
+                        {item.size >= 1024 ? `${(item.size / 1024).toFixed(1)}K` : `${item.size}B`}
                       </span>
-                      {!item.isDirectory && (
-                        <span className="text-[10px] text-muted-foreground shrink-0">
-                          {item.size >= 1024 ? `${(item.size / 1024).toFixed(1)}K` : `${item.size}B`}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </ScrollArea>
-          </Card>
+                    )}
+                  </button>
+                ))}
+                {filesQuery.data?.entries.length === 0 && (
+                  <p className="p-3 text-xs text-muted-foreground">此目录为空</p>
+                )}
+              </div>
+            )}
+          </ScrollArea>
+        </Card>
 
-          {/* File viewer */}
-          <Card className="md:col-span-3 flex flex-col min-h-0">
-            <CardContent className="flex-1 min-h-0 p-3 flex flex-col">
-              {!openFilePath ? (
-                <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
-                  点击左侧文件只读预览源码
-                </div>
-              ) : fileQuery.isLoading ? (
-                <div className="text-xs text-muted-foreground">加载文件内容中...</div>
-              ) : fileQuery.data?.isBinary ? (
-                <div className="text-xs text-muted-foreground">二进制文件（暂不预览文本）</div>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-border text-xs">
-                    <span className="font-mono truncate">{fileQuery.data?.relPath}</span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {fileQuery.data?.truncated && (
-                        <Badge
-                          variant="outline"
-                          className="border-amber-500/40 bg-amber-500/15 text-amber-300"
-                        >
-                          已截断预览
-                        </Badge>
-                      )}
-                      {fileQuery.data?.relPath && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-6 gap-1 px-2 text-[11px]"
-                          onClick={() => {
-                            setPendingComposerDraft(
-                              `请查看工作区文件 \`${fileQuery.data!.relPath}\`：`,
-                            );
-                            setActiveTab("reader");
-                          }}
-                        >
-                          <MessageSquarePlus className="size-3" /> 引用到对话
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                  <ScrollArea className="flex-1 min-h-0">
-                    <pre className="text-[11px] leading-relaxed font-mono whitespace-pre overflow-x-auto">
-                      {fileQuery.data?.content}
-                    </pre>
-                  </ScrollArea>
-                </>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+        <WorkspaceFilePreview
+          sessionId={sessionId}
+          path={openFilePath}
+          fragment={fragment}
+          canGoBack={fileHistory.length > 0}
+          returnFocus={returnFocus}
+          onClose={closePreview}
+          onBack={backPreview}
+          onOpenFile={openLinkedFile}
+          onQuote={(path) => {
+            setPendingComposerDraft(`请查看工作区文件 \`${path}\`：`);
+            closePreview();
+            setActiveTab("reader");
+          }}
+        />
       </TabsContent>
 
       <TabsContent value="git" className="flex-1 min-h-0">
@@ -203,12 +198,20 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
           <CardContent className="flex-1 min-h-0 p-3 flex flex-col gap-2">
             {diffQuery.isLoading ? (
               <div className="text-xs text-muted-foreground">读取 Git 状态中...</div>
+            ) : diffQuery.isError ? (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span role="alert">无法读取 Git 状态</span>
+                <Button size="sm" variant="outline" onClick={() => void diffQuery.refetch()}>重试</Button>
+              </div>
             ) : !diffQuery.data?.isGitRepo ? (
               <div className="text-xs text-muted-foreground">当前工作区不是 Git 仓库</div>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-2">
-                  <Badge variant="secondary">{diffQuery.data.branch || "HEAD"}</Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="secondary">{diffQuery.data.branch || "HEAD"}</Badge>
+                    {diffQuery.data.truncated && <Badge variant="outline">已截断预览</Badge>}
+                  </div>
                   <span className="text-xs text-muted-foreground">
                     {diffQuery.data.statusLines.length} 项变更
                   </span>
@@ -218,11 +221,11 @@ export function WorkspaceExplorer({ sessionId }: { sessionId: string | null }) {
                     {diffQuery.data.statusLines.join("\n")}
                   </pre>
                 )}
-                <ScrollArea className="flex-1 min-h-0 rounded-md border border-border bg-[#0d1117] p-3">
-                  <pre className="text-[11px] font-mono whitespace-pre">
-                    {diffQuery.data.diff || "(工作区无未提交的文本 diff)"}
-                  </pre>
-                </ScrollArea>
+                <div className="min-h-0 flex-1 overflow-auto rounded-md border border-border bg-muted/30" tabIndex={0} aria-label="Git Diff">
+                  {diffQuery.data.diff
+                    ? <WorkspaceCodePreview content={diffQuery.data.diff} language="diff" />
+                    : <p className="p-3 text-xs text-muted-foreground">工作区无未提交的文本 Diff</p>}
+                </div>
               </>
             )}
           </CardContent>

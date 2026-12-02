@@ -1,10 +1,34 @@
 "use client";
 
-import { memo, type FC } from "react";
+import { lazy, memo, Suspense, type FC } from "react";
 import { useAuiState, type TextMessagePartProps } from "@assistant-ui/react";
-import { StreamdownRenderer } from "@/components/StreamdownRenderer";
 import { classifyInterimNarrationIndices } from "@/lib/assistant-parts";
 import { cn } from "@/lib/utils";
+
+const loadStreamdownRenderer = () =>
+  import("@/components/StreamdownRenderer").then((m) => ({
+    default: m.StreamdownRenderer,
+  }));
+
+const LazyStreamdownRenderer = lazy(loadStreamdownRenderer);
+
+export function preloadStreamdownRenderer(): void {
+  void loadStreamdownRenderer();
+}
+
+const PlainMarkdownFallback = memo(function PlainMarkdownFallback({
+  text,
+  className,
+}: {
+  text: string;
+  className?: string;
+}) {
+  return (
+    <div className={cn("whitespace-pre-wrap break-words text-sm leading-relaxed", className)}>
+      {text}
+    </div>
+  );
+});
 
 type MarkdownTextProps = Partial<TextMessagePartProps> & {
   className?: string;
@@ -67,21 +91,29 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
             <span className="shimmer shimmer-speed-140">过程播报 · 非最终回答</span>
           </div>
         )}
-        <StreamdownRenderer
-          markdown={text}
-          isStreaming={isStreaming}
-          className={cn("opacity-90", className)}
-        />
+        <Suspense
+          fallback={
+            <PlainMarkdownFallback text={text} className={cn("opacity-90", className)} />
+          }
+        >
+          <LazyStreamdownRenderer
+            markdown={text}
+            isStreaming={isStreaming}
+            className={cn("opacity-90", className)}
+          />
+        </Suspense>
       </div>
     );
   }
 
   return (
-    <StreamdownRenderer
-      markdown={text}
-      isStreaming={isStreaming}
-      className={className}
-    />
+    <Suspense fallback={<PlainMarkdownFallback text={text} className={className} />}>
+      <LazyStreamdownRenderer
+        markdown={text}
+        isStreaming={isStreaming}
+        className={className}
+      />
+    </Suspense>
   );
 };
 

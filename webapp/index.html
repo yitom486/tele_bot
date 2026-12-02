@@ -9,6 +9,44 @@
     <title>tele_bot · ACP Agent 工作台</title>
     <link rel="preconnect" href="https://telegram.org" crossorigin />
     <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script>
+      (function () {
+        try {
+          var sdk = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
+          var initData = typeof sdk === "string" ? sdk.trim() : "";
+          if (!initData && location.hash) {
+            var parts = location.hash.slice(1).split("&");
+            for (var i = 0; i < parts.length; i++) {
+              if (parts[i].indexOf("tgWebAppData=") === 0) {
+                initData = decodeURIComponent(parts[i].slice(13)).trim();
+                break;
+              }
+            }
+          }
+          var sp = new URLSearchParams(location.search);
+          if (!initData) initData = (sp.get("initData") || "").trim();
+          var devBypass = sp.get("devBypass") === "1";
+          if (!initData && !devBypass) return;
+          var sid = (sp.get("session") || "").trim();
+          var url = sid ? "/api/bootstrap?sessionId=" + encodeURIComponent(sid) : "/api/bootstrap";
+          var headers = {};
+          if (initData) headers["x-telegram-init-data"] = initData;
+          if (devBypass) headers["x-dev-bypass"] = "1";
+          window.__teleBotEarlyBootstrap = {
+            url: url,
+            initData: initData,
+            devBypass: devBypass,
+            promise: fetch(url, { headers: headers, credentials: "same-origin" })
+              .then(function (r) {
+                return r.ok ? r.json() : null;
+              })
+              .catch(function () {
+                return null;
+              }),
+          };
+        } catch (_e) {}
+      })();
+    </script>
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-primary/30">
     <div id="root"></div>

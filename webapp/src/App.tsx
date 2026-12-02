@@ -1,12 +1,14 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
   BookOpen,
+  FoldHorizontal,
   FolderCode,
   Layers,
   Maximize2,
   Minimize2,
   SlidersHorizontal,
   Terminal,
+  UnfoldHorizontal,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -17,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SessionsPanel } from "@/components/SessionsPanel";
 import { TurnReaderView } from "@/components/TurnReaderView";
+import { preloadStreamdownRenderer } from "@/components/assistant-ui/elements/markdown-text";
 import { useBootstrap, useSessions } from "@/hooks/use-queries";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
 import {
@@ -44,6 +47,8 @@ export function App() {
 
   const activeTab = useWorkbenchStore((s) => s.activeTab);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+  const layoutWidth = useWorkbenchStore((s) => s.layoutWidth);
+  const setLayoutWidth = useWorkbenchStore((s) => s.setLayoutWidth);
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
@@ -54,6 +59,13 @@ export function App() {
   useEffect(() => {
     setIsFullscreen(isPlatformFullscreen());
     return subscribePlatformFullscreen(setIsFullscreen);
+  }, []);
+
+  useEffect(() => {
+    const rafId = window.requestAnimationFrame(() => {
+      preloadStreamdownRenderer();
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, []);
 
   const bootstrap = useBootstrap(selectedSessionId);
@@ -157,6 +169,25 @@ export function App() {
                   );
                 })}
             </div>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="hidden lg:inline-flex h-7 w-7 text-muted-foreground hover:text-foreground"
+              title={
+                layoutWidth === "comfortable"
+                  ? "当前：居中舒适宽度（点击切换为铺满全宽）"
+                  : "当前：铺满全宽（点击切换为居中舒适宽度）"
+              }
+              onClick={() =>
+                setLayoutWidth(layoutWidth === "comfortable" ? "full" : "comfortable")
+              }
+            >
+              {layoutWidth === "comfortable" ? (
+                <UnfoldHorizontal className="h-3.5 w-3.5" />
+              ) : (
+                <FoldHorizontal className="h-3.5 w-3.5" />
+              )}
+            </Button>
             {canFullscreen && (
               <Button
                 size="icon"
@@ -187,7 +218,13 @@ export function App() {
         </header>
 
         {/* Main Responsive Body */}
-        <div className="flex-1 min-h-0 flex">
+        <div
+          className={
+            layoutWidth === "comfortable"
+              ? "flex-1 min-h-0 flex w-full lg:mx-auto lg:max-w-6xl lg:border-x lg:border-border/60"
+              : "flex-1 min-h-0 flex w-full"
+          }
+        >
           {/* Desktop Persistent Sessions Sidebar */}
           <aside className="hidden md:flex w-72 lg:w-80 shrink-0 border-r border-border p-3 flex-col bg-card/40">
             <SessionsPanel />
