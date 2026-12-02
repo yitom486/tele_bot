@@ -1,6 +1,6 @@
-# tele_bot 运维、API 与零 VPS 部署指南
+# tele_bot 运维、API 与公网隧道部署指南
 
-> 本文档整理了统一 Hono HTTP/WebSocket 协议参考、配置加载优先级、Cloudflare Tunnel 零 VPS 部署方案、`systemd --user` 后台守护与常用排障命令。架构与模块分层请参见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
+> 本文档整理了统一 Hono HTTP/WebSocket 协议参考、配置加载优先级、多种公网隧道接入方案（Cloudflare Tunnel 零 VPS、自建 `frp` + Caddy 动静分离、SSH 反向隧道）、`systemd --user` 后台守护与常用排障命令。架构与模块分层请参见 [ARCHITECTURE.md](./ARCHITECTURE.md)。
 
 ---
 
@@ -94,11 +94,23 @@
 
 ---
 
-## 3. 零 VPS 接入 Mini App：Cloudflare Tunnel 部署
+## 3. 公网接入 Mini App（三种自配隧道方案）
 
-`tele_bot` 仅监听本机回环地址 `127.0.0.1:8788`，通过 `cloudflared` 主动向 Cloudflare Edge 发起出站加密隧道即可获得可信 HTTPS 域名（无需公网 IP、无需 VPS、无需在路由器/防火墙放行入站端口）。
+`tele_bot` 仅监听本机回环地址 `127.0.0.1:8788`，代码仓库本身**不绑定任何特定服务器或域名**。任何人克隆代码后，都可以按自己手里是否有公网 VPS，选择以下任意一种方案为 Mini App 提供 HTTPS 入口：
 
-### 方式 A（推荐）：Cloudflare 远程托管 Token + `systemd --user`
+| 方案 | 是否需要 VPS | 原理与特点 | 适用场景 |
+| :--- | :---: | :--- | :--- |
+| **方案 1：Cloudflare Tunnel（零 VPS）** | 否 | `cloudflared` 主动出站连 Cloudflare Edge | 零服务器、最省心；免费版受限于 CF 单请求 100 MB 上传及 QUIC 国际线路波动 |
+| **方案 2：自建 `frp` + Caddy 动静分离（推荐）** | 是 | `frps` + Caddy 跑在自备 VPS；静态前端由 Caddy 本地预压缩直出，`/api*`、`/ws*` 经 `frp` 回源 | 多节点机器独立直连、大附件上传稳定、静态资源零回源且可随时迁移到任意美国/亚洲 VPS |
+| **方案 3：SSH 反向隧道 + Caddy（零新组件）** | 是 | 本机用 `ssh -NT -R` 将 VPS 回环端口反代到本机 `127.0.0.1:8788` | 已有 Linux VPS 与 SSH 密钥，不想额外安装 `frp` 二进制 |
+
+---
+
+### 方案 1：零 VPS — Cloudflare Tunnel
+
+适合没有公网 VPS 的场景，通过 Cloudflare 免费提供的 `cloudflared` 主动发起出站加密隧道（无需路由器/防火墙放行入站端口）：
+
+#### 方式 A（推荐）：Cloudflare 远程托管 Token + `systemd --user`
 
 适合在 Cloudflare Dashboard（Zero Trust -> Networks -> Tunnels）或通过 Cloudflare MCP 管理 Ingress 路由，本机只需保存一个 Token 文件并运行守护进程：
 
@@ -144,7 +156,7 @@ systemctl --user enable --now cloudflared-tele-bot.service
 sudo loginctl enable-linger "$USER"
 ```
 
-### 方式 B：本地配置文件模式
+#### 方式 B：本地配置文件模式
 
 若希望完全通过命令行和本地 YAML 管理隧道配置，可使用模板 [`deploy/cloudflared-config.example.yml`](../deploy/cloudflared-config.example.yml)：
 
@@ -157,7 +169,56 @@ cp deploy/cloudflared-config.example.yml ~/.cloudflared/config.yml
 cloudflared tunnel run tele-bot-miniapp
 ```
 
-隧道就绪后，在 `.env` 中设置 `TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com`（或在 `config.yaml` 中设置 `webapp.publicUrl`）并重启 `tele_bot`。当 `publicUrl` 以 `https://` 开头且 `webapp.setMenuButton: true` 时，机器人启动会自动刷新聊天左下角的 **🖥️ 工作台** 按钮。
+---
+
+### 方案 2（有 VPS 推荐）：自建 `frp` + Caddy 动静分离边缘加速
+
+如果你自己有一台公网 Linux VPS（例如美国/香港/日本/新加坡节点），可以用 `frp`（`frps` + `frpc`）配合 **Caddy v2** 实现**静态前端边缘直出 + 动态 API/WebSocket 回源**，完全摆脱第三方隧道的中转限制；并且配置与机器解耦，后续可随时迁往任意新 VPS：
+
+1. **在 VPS 部署 `frps`**（参考模板 [`deploy/frps.example.toml`](../deploy/frps.example.toml)）：
+   - 下载对应架构的 `frp`（如 `v0.72.0`）并将 `frps` 放到 `/usr/local/bin/frps`；
+   - 将配置保存为 `/etc/frp/frps.toml`（`chmod 0600`），务必设置：
+     - `proxyBindAddr = "127.0.0.1"`：强制所有映射端口只绑定 VPS 本地回环，绝不裸露给公网；
+     - `allowPorts = [{ start = 18788, end = 18790 }]`：仅放行所需的回环端口白名单；
+     - `transport.tls.force = true` 与强随机 `auth.token`（如 `openssl rand -hex 32`）。
+   - 用 systemd 守护 `frps.service` 并放通防火墙隧道控制口（如 `17443/tcp`）与 HTTPS（`80/443`）。
+
+2. **在每台运行 `tele_bot` 的机器部署独立 `frpc`**（参考模板 [`deploy/frpc.example.toml`](../deploy/frpc.example.toml)）：
+   - 多台设备各跑一个 `frpc`，各自直连 VPS（互不依赖，某台机器关机不影响其他机器）；
+   - 保存为 `~/.config/tele_bot/frpc.toml`（`chmod 0600`），配置 `serverAddr`、`auth.token`、`transport.tls.enable = true` 与 `transport.poolCount = 4`，将本地 `127.0.0.1:8788` 映射到 VPS `127.0.0.1:18788`；
+   - 注册用户态服务 `~/.config/systemd/user/frpc-tele-bot.service` 并 `systemctl --user enable --now frpc-tele-bot.service`。
+
+3. **在 VPS 配置 Caddy 动静分离**（参考模板 [`deploy/Caddyfile.edge.example`](../deploy/Caddyfile.edge.example)）：
+   - **DNS 解析**：将 `agent.yourdomain.com` 的 `A` 记录指向你的 VPS IP（若直连可用灰云 `DNS Only`，也可按需套 Cloudflare 橙云并开启 `Full (strict)`）。
+   - **动静分离与性能细节**：
+     - 动态路径 `/api`、`/api/*`、`/ws`、`/ws/*`、`/dl/*`、`/health`、`/webhook`、`/webhook/*` 走 `reverse_proxy 127.0.0.1:18788`（开启 `flush_interval -1` 与长连接池 `keepalive 110s` / `keepalive_idle_conns 16`；Caddy 自动注入 `X-Forwarded-For`，因此 `devBypass` 依然被安全拦截）；
+     - 静态前端 `webapp/dist/` 同步至 VPS 目录（如 `/srv/tele-bot-webapp/agent/`），Caddy 通过 `tls { key_type p256 }` 签发轻量 ECDSA P-256 证书，使用 `file_server { precompressed zstd br gzip }` 直接下发预压缩静态资源（支持可选离线 `zstd -19` / `gzip -9` 生成 `.zst` / `.gz` 伴生文件，零 CPU 开销），并对 `/assets/*` 设置一年强缓存、对不存在的资源返回 `404`；
+     - 可选内核调优：在发送端（VPS 及运行 `tele_bot` 且内核支持 `tcp_bbr` 的 Linux 主机）开启 `net.core.default_qdisc=fq` 与 `net.ipv4.tcp_congestion_control=bbr`，可进一步减轻跨洋链路丢包抖动。
+
+---
+
+### 方案 3（零新增组件）：SSH 反向隧道 (`ssh -NT -R`) + Caddy
+
+如果已有 Linux VPS 且不想在服务端/客户端额外安装 `frp`，可直接用 OpenSSH 反向端口转发搭配上述 Caddy 配置（仅复用 `22` 端口，无需新增隧道控制端口）：
+
+```ini
+# ~/.config/systemd/user/ssh-tunnel-tele-bot.service
+[Unit]
+Description=SSH Reverse Tunnel for tele_bot Mini App
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -R 127.0.0.1:18788:127.0.0.1:8788 your-vps-ssh-alias
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+> **提示**：三种方案任选其一就绪后，在 `.env` 中设置 `TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com`（或在 `config.yaml` 中设置 `webapp.publicUrl`）并重启 `tele_bot`。当 `publicUrl` 以 `https://` 开头且 `webapp.setMenuButton: true` 时，机器人启动会自动刷新聊天左下角的 **🖥️ 工作台** 按钮。
 
 ---
 
@@ -203,7 +264,7 @@ bun run web:publish "$artifact_dir" --ssh your-ssh-alias /absolute/path/to/tele_
 
 发布会复用目标机已有的相同文件，传输差异后逐文件校验 SHA-256，再切换 `webapp/dist`。同一份产物重复执行时会跳过发布，保留窗口也不会推进。
 
-仅发布 Mini App 静态文件时，切换 `webapp/dist` 后检查首页和 `/health` 即可。后端代码或运行配置也有更新时，再执行 `bun run deploy:reload`。
+仅发布 Mini App 静态文件时，切换 `webapp/dist` 后检查首页和 `/health` 即可；如果同时采用了**方案 2（Caddy 边缘静态托管）**，请顺手用 `rsync`（配合可选的 `zstd -19` / `gzip -9` 预压缩）将最新 `webapp/dist/` 同步至边缘服务器对应静态目录。后端代码或运行配置也有更新时，再执行 `bun run deploy:reload`。
 
 > **提示**：首次启用热更新前需执行一次 `systemctl --user restart tele-bot.service` 让旧进程写入 `data/tele_bot.pid` 并加载 `SIGUSR2` 处理器；此后即使直接在 Telegram 对话里让 Agent 改代码并执行 `bun run deploy`，当前回合也能先把最终回复发回 Telegram 再平滑切换进程。
 

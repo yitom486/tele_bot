@@ -2,9 +2,11 @@
 Description=tele_bot Multi-Runtime ACP Telegram Bot & Mini App Workbench
 After=network-online.target
 Wants=network-online.target
-# Optional: start after Cloudflare Tunnel user unit if configured:
+# Optional: start after your tunnel user unit if configured (cloudflared or frpc):
 # After=network-online.target cloudflared-tele-bot.service
 # Wants=cloudflared-tele-bot.service
+# After=network-online.target frpc-tele-bot.service
+# Wants=frpc-tele-bot.service
 
 [Service]
 Type=simple

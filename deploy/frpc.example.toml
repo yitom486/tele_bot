@@ -1,0 +1,23 @@
+# frp client template for each host running tele_bot (tested with frp v0.72+)
+# Save to ~/.config/tele_bot/frpc.toml (chmod 0600)
+serverAddr = "your-vps-ip-or-domain"
+serverPort = 17443
+loginFailExit = false
+
+auth.method = "token"
+auth.token = "replace-with-same-token-as-frps"
+
+transport.protocol = "tcp"
+transport.tls.enable = true
+transport.tcpMux = true
+transport.tcpMuxKeepaliveInterval = 30
+transport.heartbeatInterval = 20
+transport.heartbeatTimeout = 90
+transport.poolCount = 4
+
+[[proxies]]
+name = "tele-bot-agent"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8788
+remotePort = 18788

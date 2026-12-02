@@ -9,7 +9,7 @@
 | 文档 | 内容摘要 |
 | :--- | :--- |
 | [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 六边形架构与依赖边界、多层 UI 设计、双通道流式时序图、会话隔离、SQLite ER 模型、前端技术栈与黑盒集成测试体系 |
-| [docs/OPERATIONS.md](./docs/OPERATIONS.md) | 统一 Hono HTTP/WS 协议参考、配置加载优先级、Cloudflare Tunnel 零 VPS 部署、`systemd --user` 常驻与排障速查 |
+| [docs/OPERATIONS.md](./docs/OPERATIONS.md) | 统一 Hono HTTP/WS 协议参考、配置加载优先级、多种公网隧道部署（Cloudflare Tunnel / 自建 `frp` + Caddy / SSH `-R`）、`systemd --user` 常驻与排障速查 |
 | [AGENTS.md](./AGENTS.md) | 开发者与 Coding Agent 协作成规、架构边界约束、扩展工作流与前端 Base UI 社区优先规范 |
 
 ---
@@ -27,8 +27,9 @@
   - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**原生零 Chrome 依赖的 `pele` + `@resvg/resvg-js` 引擎（自带 `NotoSansSC-Regular.otf` 中文字体，空白 Linux/Docker 开箱可用）将 ` ```mermaid ` 架构图极速渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
-  - 前端按需分包加载（首屏直出聊天线程，控制台 / 工作区 / PTY 终端 / Streamdown Mermaid-Code-KaTeX 插件全部懒加载），支持**按会话 Zustand `persist` 输入草稿持久化（刷新/退出/崩溃重开不丢字）**、**忙碌态直接输入并一键「排队 / 插队」及可视化队列条**、**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
+  - 前端按需分包与极速首屏加载（`index.html` 内联早期并行预取 `/api/bootstrap` 重叠 JS 加载与网络等待；`StreamdownRenderer` 本体及代码高亮/KaTeX/Mermaid 插件、控制台、工作区与 PTY 终端全部懒加载），支持**按会话 Zustand `persist` 输入草稿持久化（刷新/退出/崩溃重开不丢字）**、**忙碌态直接输入并一键「排队 / 插队」及可视化队列条**、**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
   - 移动端可按住右侧目录条沿刻度滑动查看问题摘要，松手跳到对应消息。回合进行时，状态徽标在本地刷新计时。
+  - 工作区 Markdown 文件用 TanStack Markdown 预览，可切换源码并打开文档中的工作区文件链接。源码与 Git Diff 支持语法高亮；文件预览可用关闭按钮、Esc 或 Telegram 返回键退出。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
   - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（有意默认为 `auto_all` 全自动：写文件与执行命令等工具调用会自动放行；也可改为 `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
 
@@ -96,7 +97,7 @@ TELEGRAM_BOT_TOKEN=123456789:your-bot-token
 # ALLOWED_USER_IDS=123456789
 # 可选：Webhook 校验密钥
 # TELE_BOT_WEBHOOK_SECRET=change-me
-# 可选：Mini App 公网 HTTPS 地址（Cloudflare Tunnel）
+# 可选：Mini App 公网 HTTPS 地址（Cloudflare Tunnel、自建 frp/Caddy 等）
 # TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com
 ```
 
@@ -192,14 +193,18 @@ bun run dev
 
 ---
 
-## 🌐 零 VPS 接入 Mini App（Cloudflare Tunnel）与后台守护
+## 🌐 接入 Mini App（多种公网隧道方案）与后台守护
 
-由于运行 Agent 的本地代码库和 CLI 均在你本机，**不需要额外购买公网 VPS**，只需通过 Cloudflare 免费提供的 `cloudflared` 隧道将空闲域名指向本机 `127.0.0.1:8788`：
+由于运行 Agent 的本地代码库和 CLI 均在你本机，`tele_bot` 默认仅监听 `127.0.0.1:8788` 且**不绑定任何特定服务器或域名**。拷贝本仓库后，你可以根据是否有公网 VPS，自选以下任意一种方式提供 HTTPS 公网入口：
 
-- **推荐：远程托管 Token + `systemd --user`**（在 Cloudflare 配置 `agent.yourdomain.com -> http://127.0.0.1:8788` 与 DNS CNAME，本机通过 `EnvironmentFile` 载入 `TUNNEL_TOKEN` 常驻运行）
-- **本地配置模式**：使用 `cloudflared tunnel login` / `create` / `route dns` 配合模板 [deploy/cloudflared-config.example.yml](./deploy/cloudflared-config.example.yml)
+- **方案 1（零 VPS）：Cloudflare Tunnel**
+  - 使用 Cloudflare 免费提供的 `cloudflared`（无需公网 IP 与 VPS），支持**远程托管 Token + `systemd --user`** 或 **本地配置文件模式**（模板见 [deploy/cloudflared-config.example.yml](./deploy/cloudflared-config.example.yml)）。
+- **方案 2（有 VPS 推荐）：自建 `frp` + Caddy 动静分离**
+  - 在自备 VPS 上运行 `frps` + Caddy，本地（及多台设备）各自运行 `frpc`：静态页面与 `/assets/*`（支持预压缩 `.zst`/`.gz`）由 VPS Caddy 直接响应，`/api*`、`/ws*` 与上传走 `frp` 复用长连接回源，模板见 [deploy/frps.example.toml](./deploy/frps.example.toml)、[deploy/frpc.example.toml](./deploy/frpc.example.toml) 与 [deploy/Caddyfile.edge.example](./deploy/Caddyfile.edge.example)。
+- **方案 3（零新增组件）：SSH 反向隧道 (`ssh -NT -R`) + Caddy**
+  - 复用已有 Linux VPS 的 22 端口运行反向隧道，由 Caddy 终结 TLS 并反代到远端回环端口。
 
-接着在 `.env` 填入 `TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com`（或写入 `config.yaml` 的 `webapp.publicUrl`）并重启 `tele_bot`，机器人聊天左下角就会自动出现 **🖥️ 工作台** 入口，长回复末尾也会附带 **📖 全屏阅读与代码视图** 按钮，详细隧道部署见 [docs/OPERATIONS.md](./docs/OPERATIONS.md)。
+接着在 `.env` 填入 `TELE_BOT_WEBAPP_URL=https://agent.yourdomain.com`（或写入 `config.yaml` 的 `webapp.publicUrl`）并重启 `tele_bot`，机器人聊天左下角就会自动出现 **🖥️ 工作台** 入口，长回复末尾也会附带 **📖 全屏阅读与代码视图** 按钮；三种方案的详细步骤均见 [docs/OPERATIONS.md](./docs/OPERATIONS.md)。
 
 ### 后台常驻守护（`systemd --user`）
 
@@ -212,9 +217,11 @@ bun run dev
 Description=tele_bot Multi-Runtime ACP Telegram Bot & Mini App Workbench
 After=network-online.target
 Wants=network-online.target
-# Optional: start after Cloudflare Tunnel user unit if configured:
+# Optional: start after your tunnel user unit if configured (cloudflared or frpc):
 # After=network-online.target cloudflared-tele-bot.service
 # Wants=cloudflared-tele-bot.service
+# After=network-online.target frpc-tele-bot.service
+# Wants=frpc-tele-bot.service
 
 [Service]
 Type=simple
@@ -260,11 +267,11 @@ bun run deploy
 tele_bot/
 ├── docs/                        # 规范化架构设计文档（含 Mermaid 图）与运维手册
 │   ├── ARCHITECTURE.md          # 六边形架构、时序图、隔离策略、ER 图与测试说明
-│   └── OPERATIONS.md            # HTTP/WS 协议、零 VPS Cloudflare Tunnel 与部署排障
+│   └── OPERATIONS.md            # HTTP/WS 协议、多种公网隧道方案（CF Tunnel / frp+Caddy / SSH）与排障
 ├── config.example.yaml          # 全量配置模板
 ├── .env.example                 # 环境变量模板
 ├── assets/fonts/                # 自带开源 NotoSansSC-Regular.otf（SIL OFL 1.1），零系统依赖出中文 PNG
-├── deploy/                      # systemd 与 Cloudflare Tunnel 模板
+├── deploy/                      # systemd、Cloudflare Tunnel、frp 与 Caddy 边缘部署模板
 ├── LICENSE                      # MIT 许可证
 ├── webapp/                      # React 19 + Base UI shadcn + assistant-ui + Streamdown Mini App 前端
 ├── src/

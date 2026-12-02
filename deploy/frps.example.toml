@@ -1,0 +1,20 @@
+# frp server template for self-hosted VPS (tested with frp v0.72+)
+# Save to /etc/frp/frps.toml (chmod 0600)
+bindAddr = "0.0.0.0"
+bindPort = 17443
+
+# CRITICAL: bind proxied backend ports to loopback only so Caddy terminates TLS
+proxyBindAddr = "127.0.0.1"
+
+auth.method = "token"
+auth.token = "replace-with-openssl-rand-hex-32"
+
+# Whitelist only the local loopback ports needed by your tele_bot instances
+allowPorts = [
+  { start = 18788, end = 18790 }
+]
+
+transport.tls.force = true
+transport.tcpMux = true
+transport.tcpMuxKeepaliveInterval = 30
+transport.heartbeatTimeout = 90

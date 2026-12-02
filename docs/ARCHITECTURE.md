@@ -1,6 +1,6 @@
 # tele_bot 系统架构文档（Hexagonal Architecture）
 
-> 本文档描述 `tele_bot` 的六边形架构（Ports & Adapters）、多层 Telegram 交互平台设计、多会话进程隔离、双通道实时流式输出、Mini App 工作台架构、SQLite 数据模型、零 VPS 部署拓扑与自动化边界测试体系。
+> 本文档描述 `tele_bot` 的六边形架构（Ports & Adapters）、多层 Telegram 交互平台设计、多会话进程隔离、双通道实时流式输出、Mini App 工作台架构、SQLite 数据模型、公网接入拓扑与自动化边界测试体系。
 
 ---
 
@@ -233,25 +233,28 @@ flowchart TD
 
 ## 6. Mini App 全屏工作台前端架构（`webapp/`）
 
-`webapp/` 采用完全社区优先（Community-First）的技术栈：严禁基于 `@radix-ui/*` 手写基础组件，全部底座组件均由官方 `shadcn` CLI 生成为 **Base UI（`base-nova`）** 变体，结合 `@assistant-ui/react`、`Streamdown` 与 `xterm.js` 并按路由/内容实现**按需懒加载与分包**：
+`webapp/` 采用完全社区优先（Community-First）的技术栈：严禁基于 `@radix-ui/*` 手写基础组件，全部底座组件均由官方 `shadcn` CLI 生成为 **Base UI（`base-nova`）** 变体，结合 `@assistant-ui/react`、`Streamdown`、`@tanstack/markdown` 与 `xterm.js`，并针对关键启动路径做了**并行预取与按需懒加载**：
 
-- **非首屏 Tab 懒加载**：`ControlsPanel`、`WorkspaceExplorer` 与 `WorkspaceTerminal`（含 `@xterm/xterm`）仅在切换对应页签时按需加载；
-- **Streamdown 插件按需加载**：`@streamdown/{code,math,cjk}`、`pele/lazy`（Mermaid）与 `katex.min.css` 仅当正文命中对应语法时动态加载；
+- **HTML 阶段并行预取 `/api/bootstrap`**：`webapp/index.html` 内联无依赖早期预取脚本（配合 `webapp/src/lib/early-bootstrap.ts` 与 `api.ts` 一次性消费），在浏览器下载解析前端 JS 的同时提前发出 `/api/bootstrap`，重叠跨洋网络往返耗时；
+- **非首屏视图与 `StreamdownRenderer` 懒加载**：`ControlsPanel`、`WorkspaceExplorer`、`WorkspaceTerminal`（含 `@xterm/xterm`）以及重型 Markdown 渲染器 `StreamdownRenderer` 本体均从首屏预加载链路剥离，待首屏挂载后静默预热；`@streamdown/{code,math,cjk}`、`pele/lazy`（Mermaid）与 `katex.min.css` 仅当正文命中对应语法时动态加载；
+- **工作区文件预览与多级导航**：使用 `@tanstack/markdown` 渲染工作区 Markdown（支持源码切换、相对路径链接跳转、语法高亮、以及关闭按钮 / `Esc` / Telegram `BackButton` 多级退回）；
 - **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()` / 回落直发当前对话。
 
 ```mermaid
 flowchart LR
-    CONTRACT["src/shared/contracts.ts · 前后端共享 DTO 与 WS 事件"] --> API["webapp/src/lib/api.ts · X-Telegram-Init-Data 自动注入"]
+    BOOT["index.html 内联并行预取 · early-bootstrap.ts"] --> API["webapp/src/lib/api.ts · X-Telegram-Init-Data 自动注入"]
+    CONTRACT["src/shared/contracts.ts · 前后端共享 DTO 与 WS 事件"] --> API
     API --> QUERY["TanStack Query · use-queries.ts 缓存与局部失效"]
     API --> WS["WebSocket · /ws + /ws/terminal 实时推流与终端桥接"]
-    QUERY --> STORE["Zustand · workbench-store.ts (含 persist 按会话草稿持久化与实时队列)"]
+    QUERY --> STORE["Zustand · workbench-store.ts"]
     WS --> STORE
 
-    STORE --> VIEWS["工作台懒加载视图 · 阅读器 / 控制台 / 工作区(文件+Git+xterm终端) / 会话"]
-    VIEWS --> AUI["@assistant-ui/react · useExternalStoreRuntime + Base UI @assistant-ui/thread"]
-    AUI --> SD["Streamdown 按需加载 · @streamdown/code + math + cjk + pele/lazy"]
-    SD --> MERMAID["Mermaid 交互与导出 · 缩放 / 全屏 / PNG+SVG+MMD 签名下载与直发对话"]
-    VIEWS --> SHADCN["shadcn CLI Base UI · @base-ui/react (零 @radix-ui/*)"]
+    STORE --> VIEWS["工作台懒加载视图 · 阅读器 / 控制台 / 工作区 / 会话"]
+    VIEWS --> AUI["@assistant-ui/react · Thread + Base UI"]
+    AUI --> SD["StreamdownRenderer 懒加载 · @streamdown + pele/lazy"]
+    SD --> MERMAID["Mermaid 交互与导出 · 缩放 / 全屏 / 下载与直发"]
+    VIEWS --> WSPREVIEW["工作区预览 · @tanstack/markdown + 代码高亮"]
+    VIEWS --> SHADCN["shadcn CLI Base UI · @base-ui/react"]
     SDK["Telegram WebApp SDK · viewportStableHeight + downloadFile"] --> VIEWS
 ```
 
@@ -364,15 +367,16 @@ erDiagram
 
 ---
 
-## 8. 零 VPS 部署拓扑与纵深安全边界
+## 8. 多种公网接入拓扑与纵深安全边界
 
-由于所有 Agent CLI（`agy`、`opencode`、`codex-acp`）和本地代码仓库均运行在用户本机，`tele_bot` 通过 **Cloudflare Tunnel（`cloudflared` 出站长连接）** 暴露 HTTPS 入口，无需公网 IP 或额外购买 VPS，同时构建了 4 层纵深安全防线：
+由于所有 Agent CLI（`agy`、`opencode`、`codex-acp`）和本地代码仓库均运行在用户本机，`tele_bot` 仅监听本机回环地址 `127.0.0.1:8788` 且不绑定特定隧道服务。你可以根据环境自选 **零 VPS 的 Cloudflare Tunnel（`cloudflared`）**，或 **自建 VPS 上的 `frp` / SSH `-R` + Caddy 动静分离**（静态前端直接由边缘 Caddy 提供预压缩直出，动态 API 与 WebSocket 经回环端口穿透回本机/各节点），同时共用 4 层纵深安全防线：
 
 ```mermaid
 flowchart LR
-    USER_TG["用户 Telegram 客户端 · Bot 与 Mini App"] -->|"HTTPS / WSS · agent.yourdomain.com"| CF["Cloudflare Edge · 免费 TLS 与边缘防护"]
-    CF -->|"出站加密隧道 · 无需入站防火墙开端口"| CFD["本机 cloudflared 守护进程"]
-    CFD -->|"仅回环 HTTP / WS · 127.0.0.1:8788"| HONO["tele_bot Hono + Bun.serve"]
+    USER_TG["用户 Telegram 客户端 · Bot 与 Mini App"] -->|"HTTPS / WSS · agent.yourdomain.com"| EDGE["公网入口 · Cloudflare Tunnel 或自建 Caddy + frp/SSH"]
+    EDGE -.->|"动静分离可选 · 预压缩静态前端直出"| STATIC["VPS 静态目录 · webapp/dist"]
+    EDGE -->|"出站加密隧道 · 无需本机开入站端口"| TUN["本机隧道客户端 · cloudflared / frpc / ssh -R"]
+    TUN -->|"仅回环 HTTP / WS · 127.0.0.1:8788"| HONO["tele_bot Hono + Bun.serve"]
 
     subgraph Security["纵深安全边界"]
         G1["Telegram 守卫 · allowedUserIds 拦截全部 4 类 update"]

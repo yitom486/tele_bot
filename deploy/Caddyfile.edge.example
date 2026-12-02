@@ -1,0 +1,67 @@
+# Portable Caddy v2 template for tele_bot Mini App static/dynamic split edge
+# Sync webapp/dist/ to /srv/tele-bot-webapp/agent/ (optionally with .zst/.gz sidecars)
+
+(tele_bot_site) {
+    tls {
+        key_type p256
+    }
+
+    @backend path /api /api/* /ws /ws/* /dl/* /health /webhook /webhook/*
+    handle @backend {
+        reverse_proxy 127.0.0.1:{args[0]} {
+            flush_interval -1
+            transport http {
+                keepalive 110s
+                keepalive_idle_conns 16
+                dial_timeout 5s
+            }
+        }
+    }
+
+    handle /assets/* {
+        root * /srv/tele-bot-webapp/{args[1]}
+        @missing_asset not file
+        handle @missing_asset {
+            header Cache-Control "no-store"
+            respond "Not Found" 404
+        }
+        header X-Content-Type-Options "nosniff"
+        header Referrer-Policy "no-referrer"
+        header Cache-Control "public, max-age=31536000, immutable"
+        encode zstd gzip
+        file_server {
+            precompressed zstd br gzip
+        }
+    }
+
+    handle {
+        root * /srv/tele-bot-webapp/{args[1]}
+        header X-Content-Type-Options "nosniff"
+        header Referrer-Policy "no-referrer"
+        encode zstd gzip
+
+        @existing_file file
+        handle @existing_file {
+            header Cache-Control "no-cache"
+            file_server {
+                precompressed zstd br gzip
+            }
+        }
+
+        @missing_ext path_regexp ^/.*\.[^/]+$
+        handle @missing_ext {
+            header Cache-Control "no-store"
+            respond "Not Found" 404
+        }
+
+        rewrite * /index.html
+        header Cache-Control "no-cache"
+        file_server {
+            precompressed zstd br gzip
+        }
+    }
+}
+
+agent.yourdomain.com {
+    import tele_bot_site 18788 agent
+}

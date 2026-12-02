@@ -4,7 +4,7 @@ This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, st
 
 > **Documentation Index**:
 > - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md): Hexagonal Architecture (Ports & Adapters), dependency rules, streaming sequences, session isolation, SQLite ER schema, and frontend topology (with Mermaid diagrams).
-> - [docs/OPERATIONS.md](./docs/OPERATIONS.md): Unified HTTP/WS API reference, env override order, zero-VPS Cloudflare Tunnel deployment, and troubleshooting.
+> - [docs/OPERATIONS.md](./docs/OPERATIONS.md): Unified HTTP/WS API reference, env override order, ingress tunnel deployment (Cloudflare Tunnel / self-hosted `frp` + Caddy / SSH `-R`), and troubleshooting.
 > - [README.md](./README.md): Quickstart, command summary, and project overview.
 
 ---
@@ -19,7 +19,7 @@ This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, st
   - `hono` (`^4.13.x`, Mini App REST, Webhook & static SPA server)
   - `pele` + `@resvg/resvg-js` (zero-Chrome synchronous Mermaid → SVG + Rust PNG rasterizer), `zod`, `yaml`
 - **Mini App Frontend (`webapp/`)**:
-  - React 19 + Vite + Tailwind v4 + **official `shadcn` CLI Base UI (`@base-ui/react`, `"style": "base-nova"`)** + **`@assistant-ui/react`** + **`streamdown`** (`@streamdown/{code,math,cjk}` + `pele/lazy` DiagramPlugin) + Zustand + TanStack Query.
+  - React 19 + Vite + Tailwind v4 + **official `shadcn` CLI Base UI (`@base-ui/react`, `"style": "base-nova"`)** + **`@assistant-ui/react`** + **`streamdown`** (`@streamdown/{code,math,cjk}` + `pele/lazy` DiagramPlugin) + **`@tanstack/markdown`** (workspace Markdown preview) + Zustand + TanStack Query.
 
 Run after any code changes:
 
@@ -76,7 +76,8 @@ bun run start           # bun src/index.ts
 - `src/telegram/plugin.ts`: Self-contained Telegram `ChannelPluginPort` factory (`createTelegramChannelPlugin`) wiring grammY `Bot`, `PanelManager`, `ActiveTurnRegistry`, `PermissionUiManager`, `TelegramChannelAdapter`, and `TelegramWebAuthProvider`.
 - `webapp/src/lib/platform.ts`: Frontend platform bridge decoupling auth headers/query params, viewport/fullscreen, haptics, and file downloads from Telegram WebApp SDK (`webapp/src/lib/telegram.ts`).
 - `tests/architecture-boundaries.test.ts`, `tests/integration/*.ts`: Automated hexagonal layer import checks and mock-adapter black-box integration tests (`FakeAcpController` + mock grammY `Bot`).
-- `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + Zustand + TanStack Query Mini App workbench frontend.
+- `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + **`@tanstack/markdown`** + Zustand + TanStack Query Mini App workbench frontend (with inline early `/api/bootstrap` prefetch in `webapp/index.html` + `webapp/src/lib/early-bootstrap.ts` and lazy `StreamdownRenderer` loading).
+- `deploy/`: Generic service and ingress templates (`tele-bot.service.example`, `cloudflared-config.example.yml`, `frps.example.toml`, `frpc.example.toml`, `Caddyfile.edge.example`).
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
 - `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities` including `hasSessionCapability` for `resume`/`close`/`delete`/`list`), config option normalization (`model`, `thinking`/`effort`, `mode` with `setMode` fallback, booleans), structured `AppError.nextAction` guidance (`formatAcpErrorWithGuidance`), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), `logoutCompat`, and compatibility helpers (supported baseline is `@yitom/acp-client@^0.3.1`).
 - `src/acp/event-normalizer.ts`: Maps raw ACP `session/update` payloads into the `NormalizedAgentEvent` discriminated union.
