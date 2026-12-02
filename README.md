@@ -295,6 +295,7 @@ bun run typecheck       # 后端 TypeScript 严格类型检查
 bun test                # 全部单元、架构边界守护（architecture-boundaries）与黑盒集成测试
 bun run web:typecheck   # Mini App 前端 TypeScript 检查
 bun run web:build       # Mini App 前端生产构建（输出到 webapp/dist/）
+bun run web:publish /path/to/fresh-build # 复用已有文件，增量发布一份现成的 Mini App 构建产物
 bun run smoke:runtimes  # 本地运行时可用性、配额探针与 Widget 压缩体积检查
 ```
 

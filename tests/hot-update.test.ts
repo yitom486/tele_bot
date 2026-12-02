@@ -17,7 +17,7 @@ import { Bot } from "grammy";
 import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema } from "../src/config/schema";
 import { resolveDefaultBrowsePath } from "../src/domain/rules";
-import { promoteWebappRelease } from "../src/scripts/build-webapp";
+import { getWebappArtifactHash, promoteWebappRelease } from "../src/scripts/build-webapp";
 import {
   createPeleMermaidPlugin,
   createStreamdownMermaidConfig,
@@ -163,6 +163,57 @@ describe("Zero-downtime hot update & Mermaid strict security", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test.skipIf(!Bun.which("rsync") || !Bun.which("flock"))(
+    "incremental publishing reuses files, skips identical artifacts and rejects corrupted staging",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "tele-bot-incremental-web-"));
+      const appDir = join(dir, "app");
+      const webappDir = join(appDir, "webapp");
+      const dist = join(webappDir, "dist");
+      const publisher = resolve("src/scripts/publish-webapp.ts");
+      const publish = (build: string) => {
+        const result = Bun.spawnSync([process.execPath, publisher, build, "--local", appDir]);
+        if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+        return result.stdout.toString();
+      };
+      try {
+        const first = join(dir, "first");
+        const second = join(dir, "second");
+        for (const build of [first, second]) {
+          mkdirSync(join(build, "assets"), { recursive: true });
+          writeFileSync(join(build, "index.html"), "<html>same entry point</html>");
+          writeFileSync(join(build, "assets", "shared.js"), "same shared chunk");
+        }
+        writeFileSync(join(first, "assets", "old.js"), "needed by open tabs");
+        writeFileSync(join(first, "favicon.svg"), "old icon");
+        writeFileSync(join(second, "favicon.svg"), "new icon");
+        publish(first);
+        const firstShared = lstatSync(join(dist, "assets", "shared.js"));
+        publish(second);
+        const active = readlinkSync(dist);
+        expect(readFileSync(join(dist, "favicon.svg"), "utf8")).toBe("new icon");
+        expect(lstatSync(join(dist, "assets", "shared.js")).ino).toBe(firstShared.ino);
+        expect(existsSync(join(dist, "assets", "old.js"))).toBe(true);
+        expect(publish(second)).toContain("no transfer or release rotation");
+        expect(readlinkSync(dist)).toBe(active);
+        expect(readdirSync(join(webappDir, ".releases")).filter((name) => name.startsWith("rel-"))).toHaveLength(2);
+
+        const corrupt = join(webappDir, ".releases", ".incoming-corrupt");
+        mkdirSync(corrupt);
+        writeFileSync(join(corrupt, "index.html"), "<html>broken transfer</html>");
+        const failed = Bun.spawnSync([
+          process.execPath, publisher, "--activate", appDir, corrupt, getWebappArtifactHash(second),
+          resolve(webappDir, active),
+        ]);
+        expect(failed.exitCode).toBe(1);
+        expect(failed.stderr.toString()).toContain("failed SHA-256 verification");
+        expect(readlinkSync(dist)).toBe(active);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("gracefulStop drains active Telegram turn until final reply is sent and rejects new turns while draining", async () => {
     const h = await createIntegrationHarness();

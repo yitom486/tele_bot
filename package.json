@@ -14,6 +14,7 @@
     "web:install": "cd webapp && bun install",
     "web:dev": "cd webapp && bun run dev",
     "web:build": "bun src/scripts/build-webapp.ts",
+    "web:publish": "bun src/scripts/publish-webapp.ts",
     "web:typecheck": "cd webapp && bun run typecheck",
     "deploy:reload": "bun src/scripts/reload-service.ts",
     "deploy": "bun run typecheck && bun test && bun run web:typecheck && bun run web:build && bun run deploy:reload"

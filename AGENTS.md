@@ -29,6 +29,7 @@ bun test                # bun test across tests/**/*.test.ts (includes boundary 
 bun run smoke:runtimes  # non-destructive runtime & Widget zlib-9 size check
 bun run web:typecheck   # Mini App frontend tsc --noEmit
 bun run web:build       # Atomic Mini App release into webapp/.releases/ + symlink webapp/dist (retaining prior hashed assets)
+bun run web:publish <build-dir> # Incrementally publish existing fresh artifacts locally or to a configured SSH target
 bun run deploy:reload   # Send SIGUSR2 graceful-drain reload to supervised tele-bot.service
 bun run deploy          # Full checks + atomic web:build + graceful SIGUSR2 reload
 ```

@@ -4,6 +4,7 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   readlinkSync,
@@ -48,6 +49,37 @@ function getReleaseAssets(dir: string): string[] {
     // Older releases did not distinguish their build output from inherited assets.
   }
   return listAssets(dir);
+}
+
+/** Fingerprint the files in a fresh build, excluding any carry-over files in a published release. */
+export function getWebappArtifactHash(dir: string, published = false): string {
+  const index = join(dir, "index.html");
+  if (!existsSync(index) || !lstatSync(index).isFile()) {
+    throw new Error(`Missing regular index.html in ${dir}`);
+  }
+  if (!published && existsSync(join(dir, RELEASE_ASSET_LIST))) {
+    throw new Error("Use fresh build output, not a published release with inherited files");
+  }
+  const ownedAssets = published ? new Set(getReleaseAssets(dir)) : null;
+  const hash = new Bun.CryptoHasher("sha256");
+  function scan(relativeDir: string): void {
+    const entries = readdirSync(join(dir, relativeDir), { withFileTypes: true })
+      .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    for (const entry of entries) {
+      const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+      if (published && relativePath === RELEASE_ASSET_LIST) continue;
+      if (entry.isDirectory()) {
+        scan(relativePath);
+      } else {
+        if (relativeDir === "assets" && ownedAssets && !ownedAssets.has(entry.name)) continue;
+        if (!entry.isFile()) throw new Error(`Unsupported build file: ${relativePath}`);
+        const digest = new Bun.CryptoHasher("sha256").update(readFileSync(join(dir, relativePath))).digest("hex");
+        hash.update(JSON.stringify([relativePath, digest]));
+      }
+    }
+  }
+  scan("");
+  return hash.digest("hex");
 }
 
 function collectOrderedReleaseDirs(
@@ -201,12 +233,12 @@ function symlinkSyncRelative(target: string, linkPath: string): void {
 if (import.meta.main) {
   const webappDir = resolve(import.meta.dir, "../../webapp");
   const releasesDir = join(webappDir, ".releases");
-  const stagingDir = join(releasesDir, `rel-${Date.now()}-${process.pid}`);
   mkdirSync(releasesDir, { recursive: true });
+  const buildDir = mkdtempSync(join(releasesDir, ".build-"));
 
-  console.info(`[tele_bot] Building Mini App into staging release: ${stagingDir}`);
+  console.info(`[tele_bot] Building Mini App into staging directory: ${buildDir}`);
   const proc = Bun.spawnSync(
-    ["bun", "run", "build", "--", "--outDir", stagingDir, "--emptyOutDir"],
+    ["bun", "run", "build", "--", "--outDir", buildDir, "--emptyOutDir"],
     {
       cwd: webappDir,
       stdio: ["inherit", "inherit", "inherit"],
@@ -214,17 +246,22 @@ if (import.meta.main) {
   );
 
   if (proc.exitCode !== 0) {
-    rmSync(stagingDir, { recursive: true, force: true });
+    rmSync(buildDir, { recursive: true, force: true });
     process.exit(proc.exitCode || 1);
   }
 
-  const res = promoteWebappRelease({
-    webappDir,
-    stagingDir,
-    retainReleases: 3,
-  });
-  console.info(
-    `[tele_bot] Mini App release promoted atomically -> ${basename(res.releaseDir)} ` +
-      `(retained ${res.retainedAssetCount} prior assets, pruned ${res.prunedReleases.length} old releases)`,
-  );
+  const activeDir = join(webappDir, "dist");
+  if (existsSync(join(activeDir, "index.html")) &&
+    getWebappArtifactHash(activeDir, true) === getWebappArtifactHash(buildDir)) {
+    rmSync(buildDir, { recursive: true, force: true });
+    console.info("[tele_bot] Mini App already up to date; no release rotation");
+  } else {
+    const stagingDir = join(releasesDir, `rel-${Date.now()}-${process.pid}`);
+    renameSync(buildDir, stagingDir);
+    const res = promoteWebappRelease({ webappDir, stagingDir, retainReleases: 3 });
+    console.info(
+      `[tele_bot] Mini App release promoted atomically -> ${basename(res.releaseDir)} ` +
+        `(retained ${res.retainedAssetCount} prior assets, pruned ${res.prunedReleases.length} old releases)`,
+    );
+  }
 }
