@@ -28,6 +28,7 @@
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
   - 前端按需分包加载（首屏直出聊天线程，控制台 / 工作区 / PTY 终端 / Streamdown Mermaid-Code-KaTeX 插件全部懒加载），支持**按会话 Zustand `persist` 输入草稿持久化（刷新/退出/崩溃重开不丢字）**、**忙碌态直接输入并一键「排队 / 插队」及可视化队列条**、**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
+  - 移动端可按住右侧目录条沿刻度滑动查看问题摘要，松手跳到对应消息。回合进行时，状态徽标在本地刷新计时。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
   - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（有意默认为 `auto_all` 全自动：写文件与执行命令等工具调用会自动放行；也可改为 `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
 

@@ -67,6 +67,9 @@
    - `{"type":"permission_resolved","token":"...","sessionId":"...","statusText":"..."}`
    - `{"type":"session_updated","sessionId":"..."}`
    - `{"type":"quota_updated","sessionId":"..."}`
+
+   回合计时从服务端受理请求开始。Mini App 本地刷新耗时显示，WebSocket 在回合开始、内容或状态变化、重连恢复以及回合结束时同步。重连的 `hello` 提供当前耗时，最终耗时随回合记录保存。WebSocket 探活及 Telegram 草稿保活使用各自的机制。
+
 2. **会话工作区交互式终端（`/ws/terminal?sessionId=...&initData=...&cols=80&rows=24`）**：
    - 基于 `Bun.Terminal` 原生 POSIX PTY 在绑定会话 `workspaceRoot` 下启动交互式登录 Shell（`SHELL -il`，可通过 `webapp.enableTerminal: false` 关闭；通过 Telegram `initData` 自动鉴权，打开终端**无需再输入密码**）。启动子进程前会剥离网关/部署密钥（`TELEGRAM_BOT_TOKEN`、`TUNNEL_TOKEN`、全部 `TELE_BOT_*` 等），同时保留 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`CURSOR_API_KEY` 等运行时密钥。切换页签保留 64 KB 回放缓冲、15 分钟无连接自动清理、归档会话立即回收。
    - 客户端消息：`input` / `resize` / `restart`；服务端消息：`ready` / `output` / `exit` / `error`。

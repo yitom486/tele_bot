@@ -129,6 +129,14 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
           e.payload.thoughtDelta === "Deep analysis step...",
       );
       expect(thoughtDeltaEv.type).toBe("turn_delta");
+      const liveDeltas = liveWs.events.filter((e) => e.type === "turn_delta");
+      const startedAt = liveDeltas[0]?.payload.startedAt;
+      expect(startedAt).toBeNumber();
+      expect(liveDeltas.every((event) => event.payload.startedAt === startedAt)).toBe(true);
+
+      // A quiet thinking interval does not resend the existing WebSocket snapshot.
+      await Bun.sleep(2150);
+      expect(liveWs.events.filter((e) => e.type === "turn_delta")).toHaveLength(liveDeltas.length);
 
       // Late-joining WS client must immediately observe accumulated thoughtText in `hello.activeStreams`
       const lateWs = await h.connectWs();
@@ -139,6 +147,8 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
         expect(helloEv.activeStreams?.[0].sessionId).toBe(created.session.id);
         expect(helloEv.activeStreams?.[0].userPrompt).toBe("Analyze architecture");
         expect(helloEv.activeStreams?.[0].thoughtText).toBe("Deep analysis step...");
+        expect(helloEv.activeStreams?.[0].startedAt).toBe(startedAt);
+        expect(helloEv.activeStreams?.[0].elapsedSec).toBeGreaterThanOrEqual(2);
       }
 
       h.acp.releaseGate();
@@ -148,7 +158,9 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
           Boolean(e.payload.incremental) &&
           e.payload.answerDelta === "Partial streaming markdown",
       );
-      await lateWs.waitForEvent((e) => e.type === "turn_finished");
+      const finished = await lateWs.waitForEvent((e) => e.type === "turn_finished");
+      expect(finished.type === "turn_finished" ? finished.turn?.elapsedSec : undefined)
+        .toBeGreaterThanOrEqual(2);
       liveWs.close();
       lateWs.close();
 

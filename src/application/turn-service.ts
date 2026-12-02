@@ -419,6 +419,7 @@ export class TurnService implements TurnUseCases {
     }
     this.manualCancelSessions.delete(params.sessionId);
     let emittedFinished = false;
+    const startedAt = Date.now();
 
     // Emit an immediate synchronous bootstrap delta before awaiting openOrRestoreSession /
     // Telegram panel refresh so dequeued prompts hand off into the live thread with zero gap.
@@ -436,7 +437,7 @@ export class TurnService implements TurnUseCases {
         userPrompt: bootstrapDisplayPrompt,
         attachments:
           params.attachments && params.attachments.length > 0 ? params.attachments : undefined,
-        startedAt: Date.now(),
+        startedAt,
         phase: "thinking",
         elapsedSec: 0,
         thoughtLength: 0,
@@ -568,6 +569,7 @@ export class TurnService implements TurnUseCases {
       });
 
       const coordinator = new TurnStreamCoordinator({
+        startedAt,
         view,
         userPrompt: cleanDisplayPrompt,
         attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,

@@ -66,6 +66,8 @@ export interface PreviewRailProps {
   highlightActive?: boolean;
   /** Length of each tick's slot along the rail (px). Default: 24 */
   itemSize?: number;
+  /** Let touch users slide over the tick buttons and jump on release. */
+  touchScrub?: boolean;
   children?: ReactNode;
   /** Classes merged onto the root element. */
   className?: string;
@@ -116,6 +118,7 @@ export function PreviewRail({
   previewSide = "after",
   highlightActive = false,
   itemSize = 24,
+  touchScrub = false,
   children,
   className,
   railClassName,
@@ -137,6 +140,9 @@ export function PreviewRail({
   // not clear a tick the keyboard or a tap chose.
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [scrubbedId, setScrubbedId] = useState<string | null>(null);
+  const scrubRef = useRef<{ pointerId: number; start: number; itemSize: number; ids: string[] } | null>(null);
+  const suppressTouchClickRef = useRef(false);
   // A click carries no pointerType, so the pointerdown before it is what says
   // whether the activation was a tap. Keyboard activation has none at all.
   const tap = useTapGesture<boolean>();
@@ -152,17 +158,59 @@ export function PreviewRail({
   const selectedId = items.some((item) => item.id === requestedActiveId)
     ? requestedActiveId
     : (items[0]?.id ?? "");
-  const displayedId = hoveredId ?? pinnedId ?? focusedId ?? "";
+  const displayedId = scrubbedId ?? hoveredId ?? pinnedId ?? focusedId ?? "";
   const highlightedId = displayedId || (highlightActive ? selectedId : "");
   const displayedIndex = items.findIndex((item) => item.id === highlightedId);
-  const rowTemplate = items.length
-    ? `repeat(${items.length}, ${itemSize}px)`
-    : undefined;
   const isHorizontal = orientation === "horizontal";
+  const canScrub = touchScrub && !isHorizontal && items.every((item) => !item.href);
+  const slotSize = canScrub ? `var(--preview-rail-touch-slot, ${itemSize}px)` : `${itemSize}px`;
+  const rowTemplate = items.length ? `repeat(${items.length}, ${slotSize})` : undefined;
 
   const selectItem = (id: string) => {
     if (activeId === undefined) setInternalActiveId(id);
     onActiveChange?.(id);
+  };
+
+  const getScrubbedId = (event: PointerEvent<HTMLElement>) => {
+    const gesture = scrubRef.current;
+    if (!gesture || event.pointerId !== gesture.pointerId) return null;
+    const index = Math.floor((event.clientY - gesture.start) / gesture.itemSize);
+    return gesture.ids[Math.max(0, Math.min(index, gesture.ids.length - 1))] ?? null;
+  };
+
+  const handleScrubStart = (event: PointerEvent<HTMLElement>) => {
+    if (!event.isPrimary || scrubRef.current) return;
+    suppressTouchClickRef.current = false;
+    if (!canScrub || event.pointerType !== "touch") return;
+    const first = event.currentTarget.querySelector('[data-slot="preview-rail-item"]')?.getBoundingClientRect();
+    if (!first?.height) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    scrubRef.current = {
+      pointerId: event.pointerId,
+      start: first.top,
+      itemSize: first.height,
+      ids: items.map((item) => item.id),
+    };
+    setHoveredId(null);
+    setPinnedId(null);
+    setFocusedId(null);
+    setScrubbedId(getScrubbedId(event));
+  };
+
+  const handleScrubEnd = (event: PointerEvent<HTMLElement>, select: boolean) => {
+    if (scrubRef.current?.pointerId !== event.pointerId) return;
+    const id = getScrubbedId(event);
+    scrubRef.current = null;
+    tap.drop();
+    setScrubbedId(null);
+    if (!select) return;
+    suppressTouchClickRef.current = true;
+    const item = items.find((candidate) => candidate.id === id);
+    if (item) {
+      selectItem(item.id);
+      onItemSelect?.(item);
+    }
   };
 
   return (
@@ -179,6 +227,7 @@ export function PreviewRail({
       }}
       className={cn(
         "isolate relative flex w-full overflow-visible",
+        canScrub && "[@media(pointer:coarse)]:[--preview-rail-touch-slot:16px]",
         isHorizontal
           ? "min-h-64 flex-col items-center justify-center"
           : "min-h-80",
@@ -187,6 +236,13 @@ export function PreviewRail({
     >
       <nav
         aria-label={label}
+        onPointerDown={handleScrubStart}
+        onPointerMove={(event) => {
+          if (scrubRef.current?.pointerId === event.pointerId) setScrubbedId(getScrubbedId(event));
+        }}
+        onPointerUp={(event) => handleScrubEnd(event, true)}
+        onPointerCancel={(event) => handleScrubEnd(event, false)}
+        onLostPointerCapture={(event) => handleScrubEnd(event, false)}
         onPointerLeave={(event) => {
           // A touch pointer leaves on lift, which would clear the tick the tap
           // just chose - that one is cleared by the outside tap instead.
@@ -199,6 +255,7 @@ export function PreviewRail({
         }
         className={cn(
           "relative z-10 grid shrink-0",
+          canScrub && "touch-none",
           isHorizontal
             ? "h-12 w-fit max-w-full self-center justify-center"
             : "w-12 content-center",
@@ -243,8 +300,8 @@ export function PreviewRail({
               : "h-6 w-12 items-center",
           );
           const sharedStyle = isHorizontal
-            ? { width: itemSize }
-            : { height: itemSize };
+            ? { width: slotSize }
+            : { height: slotSize };
           const handlePointerEnter = (event: PointerEvent<HTMLElement>) => {
             if (hover.enter(event)) setHoveredId(item.id);
           };
@@ -263,6 +320,10 @@ export function PreviewRail({
           };
           const handleSelect = (event: MouseEvent<HTMLElement>) => {
             const gesture = tap.take();
+            if (suppressTouchClickRef.current && event.detail > 0) {
+              suppressTouchClickRef.current = false;
+              return;
+            }
             const tapped =
               gesture !== null && gesture.pointerType !== "mouse";
 
@@ -349,7 +410,7 @@ export function PreviewRail({
             <div
               key={item.id}
               style={
-                isHorizontal ? { width: itemSize } : { height: itemSize }
+                isHorizontal ? { width: slotSize } : { height: slotSize }
               }
               className={cn(
                 "relative flex items-center",

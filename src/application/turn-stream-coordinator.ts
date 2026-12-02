@@ -17,6 +17,7 @@ import type {
 
 export interface TurnStreamCoordinatorDeps {
   turnId?: string;
+  startedAt?: number;
   view: SessionRuntimeSnapshot;
   userPrompt?: string;
   attachments?: TurnAttachmentDto[];
@@ -45,7 +46,7 @@ export interface TurnStreamCoordinatorDeps {
  */
 export class TurnStreamCoordinator {
   readonly turnId: string;
-  private readonly startedAt = Date.now();
+  private readonly startedAt: number;
   private thoughtText = "";
   private answerMarkdown = "";
   private readonly tools: ToolTraceItemDto[] = [];
@@ -66,6 +67,7 @@ export class TurnStreamCoordinator {
 
   constructor(private readonly deps: TurnStreamCoordinatorDeps) {
     this.turnId = deps.turnId ?? crypto.randomUUID();
+    this.startedAt = deps.startedAt ?? Date.now();
   }
 
   start(): void {
@@ -79,7 +81,7 @@ export class TurnStreamCoordinator {
   }
 
   private startThinkingTickTimer(): void {
-    if (this.finished || this.thinkingTickTimer) return;
+    if (this.finished || this.thinkingTickTimer || !this.deps.delivery?.onTick) return;
     const tickMs = this.deps.thinkingTickMs ?? 2000;
     if (tickMs <= 0) return;
     this.thinkingTickTimer = setInterval(() => {
@@ -87,7 +89,6 @@ export class TurnStreamCoordinator {
         this.stopThinkingTickTimer();
         return;
       }
-      this.emitLiveDelta();
       this.deps.delivery?.onTick?.(this.buildSnapshot(this.phase));
     }, tickMs);
     this.thinkingTickTimer.unref?.();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AssistantRuntimeProvider,
@@ -37,9 +37,38 @@ import type {
   PromptBusyModeDto,
   TurnAttachmentDto,
   TurnRecordDto,
+  TurnPhaseDto,
 } from "@shared/contracts";
 
 const PAGE_SIZE = 30;
+
+const LiveTurnBadge = memo(function LiveTurnBadge({
+  phase,
+  toolCount,
+  elapsedSec,
+}: {
+  phase: TurnPhaseDto;
+  toolCount: number;
+  elapsedSec: number;
+}) {
+  const [localElapsedSec, setLocalElapsedSec] = useState(elapsedSec);
+  useEffect(() => {
+    const receivedAt = performance.now();
+    const timer = window.setInterval(() => {
+      const estimate = elapsedSec + Math.floor((performance.now() - receivedAt) / 1000);
+      setLocalElapsedSec((previous) => Math.max(previous, estimate));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [elapsedSec]);
+
+  return (
+    <Badge variant="outline" className="gap-1 shrink-0 border-primary/40 bg-primary/15 text-primary">
+      <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
+      {phase === "tooling" ? `工具 ${toolCount} 项` : phase === "thinking" ? "思考中" : "生成中"}
+      {" · "}{Math.max(elapsedSec, localElapsedSec)}s
+    </Badge>
+  );
+});
 
 function createRequestId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -79,7 +108,6 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   } = useSessionMutations(sessionId);
 
   const [copiedLatest, setCopiedLatest] = useState(false);
-  const [nowTick, setNowTick] = useState(() => Date.now());
   const [sendError, setSendError] = useState<string | null>(null);
   const [uploadStatus, setUploadStatus] = useState<{
     state: "uploading" | "done" | "error";
@@ -126,21 +154,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     };
   }, [sessionId, upsertPendingPermission, reconcileSessionQueuedPrompts]);
 
-  useEffect(() => {
-    if (!liveStream) return;
-    setNowTick(Date.now());
-    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [Boolean(liveStream)]);
-
   useTurnStalenessWatchdog(sessionId, liveStream, clearLiveStream);
-
-  const liveElapsedSec = liveStream
-    ? Math.max(
-        liveStream.elapsedSec,
-        Math.floor((nowTick - (liveStream.startedAt ?? nowTick)) / 1000),
-      )
-    : 0;
 
   const latestTurns = turnsQuery.data ?? [];
   const allTurns = useMemo(() => {
@@ -543,18 +557,12 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
           )}
           <span className="text-[11px] text-muted-foreground shrink-0">{allTurns.length} 轮记录</span>
           {liveStream && (
-            <Badge
-              variant="outline"
-              className="gap-1 shrink-0 border-primary/40 bg-primary/15 text-primary"
-            >
-              <Loader2 className="size-3 animate-spin" />
-              {liveStream.phase === "tooling"
-                ? `工具 ${liveStream.toolCount} 项`
-                : liveStream.phase === "thinking"
-                  ? "思考中"
-                  : "生成中"}{" "}
-              · {liveElapsedSec}s
-            </Badge>
+            <LiveTurnBadge
+              key={`${sessionId}:${liveStream.startedAt ?? liveStream.turnId ?? ""}`}
+              phase={liveStream.phase}
+              toolCount={liveStream.toolCount}
+              elapsedSec={liveStream.elapsedSec}
+            />
           )}
         </div>
 

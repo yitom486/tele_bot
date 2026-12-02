@@ -399,7 +399,12 @@ export class AppHttpServer {
                   entry.ownerPrincipalId !== null &&
                   entry.ownerPrincipalId === ws.data.principalId,
               )
-              .map((entry) => entry.delta);
+              .map(({ delta }) => ({
+                ...delta,
+                elapsedSec: delta.startedAt === undefined
+                  ? delta.elapsedSec
+                  : Math.max(delta.elapsedSec, Math.round((Date.now() - delta.startedAt) / 1000)),
+              }));
             const pendingPermissions =
               this.deps.permissionUseCases?.listPendingForUser(ws.data.principalId) ?? [];
             const queuedPrompts = this.deps.turnUseCases.listAllQueuedPromptsForUser(
