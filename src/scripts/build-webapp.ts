@@ -4,10 +4,13 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
@@ -23,6 +26,30 @@ export interface PromoteWebappReleaseResult {
   prunedReleases: string[];
 }
 
+const RELEASE_ASSET_LIST = ".release-assets.json";
+
+function listAssets(dir: string): string[] {
+  const assetsDir = join(dir, "assets");
+  if (!existsSync(assetsDir)) return [];
+  return readdirSync(assetsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name);
+}
+
+function getReleaseAssets(dir: string): string[] {
+  try {
+    const names: unknown = JSON.parse(readFileSync(join(dir, RELEASE_ASSET_LIST), "utf8"));
+    if (Array.isArray(names) && names.every((name) =>
+      typeof name === "string" && name.length > 0 && basename(name) === name && name !== "." && name !== ".."
+    )) {
+      return names;
+    }
+  } catch {
+    // Older releases did not distinguish their build output from inherited assets.
+  }
+  return listAssets(dir);
+}
+
 function collectOrderedReleaseDirs(
   webappDir: string,
   releasesDir: string,
@@ -36,7 +63,7 @@ function collectOrderedReleaseDirs(
   const pushDir = (dir: string) => {
     const abs = resolve(dir);
     if (abs === resolvedStaging || seen.has(abs)) return;
-    if (existsSync(join(abs, "assets"))) {
+    if (existsSync(join(abs, "index.html")) && existsSync(join(abs, "assets"))) {
       seen.add(abs);
       candidates.push(abs);
     }
@@ -60,7 +87,7 @@ function collectOrderedReleaseDirs(
     const relDirs = readdirSync(releasesDir, { withFileTypes: true })
       .filter((d) => d.isDirectory() && d.name.startsWith("rel-"))
       .map((d) => join(releasesDir, d.name))
-      .filter((p) => resolve(p) !== resolvedStaging)
+      .filter((p) => p !== resolvedStaging && existsSync(join(p, "index.html")))
       .sort((a, b) => {
         try {
           return lstatSync(b).mtimeMs - lstatSync(a).mtimeMs;
@@ -68,12 +95,13 @@ function collectOrderedReleaseDirs(
           return 0;
         }
       });
-    for (const dir of relDirs.slice(0, retainReleases)) {
+    for (const dir of relDirs) {
       pushDir(dir);
+      if (candidates.length >= retainReleases) break;
     }
   }
 
-  return candidates;
+  return candidates.slice(0, retainReleases);
 }
 
 /**
@@ -93,18 +121,24 @@ export function promoteWebappRelease(
   }
 
   const priorDirs = collectOrderedReleaseDirs(webappDir, releasesDir, stagingDir, retainReleases);
+  const keptReleaseDirs = new Set([stagingDir, ...priorDirs]);
   const targetAssetsDir = join(stagingDir, "assets");
   mkdirSync(targetAssetsDir, { recursive: true });
+  const assetListPath = join(stagingDir, RELEASE_ASSET_LIST);
+  if (!existsSync(assetListPath)) {
+    // Record the fresh build before linking anything from older releases.
+    const tempAssetListPath = `${assetListPath}.tmp`;
+    writeFileSync(tempAssetListPath, JSON.stringify(listAssets(stagingDir)));
+    renameSync(tempAssetListPath, assetListPath);
+  }
 
   let retainedAssetCount = 0;
   for (const prevDir of priorDirs) {
     const prevAssetsDir = join(prevDir, "assets");
-    if (!existsSync(prevAssetsDir)) continue;
-    for (const entry of readdirSync(prevAssetsDir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      const dst = join(targetAssetsDir, entry.name);
-      if (existsSync(dst)) continue;
-      const src = join(prevAssetsDir, entry.name);
+    for (const name of getReleaseAssets(prevDir)) {
+      const dst = join(targetAssetsDir, name);
+      const src = join(prevAssetsDir, name);
+      if (existsSync(dst) || !existsSync(src) || !lstatSync(src).isFile()) continue;
       try {
         linkSync(src, dst);
       } catch {
@@ -134,24 +168,18 @@ export function promoteWebappRelease(
   if (legacyDir) {
     const archivedLegacy = join(releasesDir, `rel-legacy-${Date.now()}`);
     renameSync(distLink, archivedLegacy);
+    if (keptReleaseDirs.delete(distLink)) keptReleaseDirs.add(archivedLegacy);
   }
 
   renameSync(tmpLink, distLink);
 
   const prunedReleases: string[] = [];
-  const allRelDirs = readdirSync(releasesDir, { withFileTypes: true })
+  const staleReleaseDirs = readdirSync(releasesDir, { withFileTypes: true })
     .filter((d) => d.isDirectory() && d.name.startsWith("rel-"))
     .map((d) => join(releasesDir, d.name))
-    .filter((p) => resolve(p) !== stagingDir)
-    .sort((a, b) => {
-      try {
-        return lstatSync(b).mtimeMs - lstatSync(a).mtimeMs;
-      } catch {
-        return 0;
-      }
-    });
+    .filter((p) => !keptReleaseDirs.has(p) && existsSync(join(p, "index.html")));
 
-  for (const stale of allRelDirs.slice(retainReleases)) {
+  for (const stale of staleReleaseDirs) {
     rmSync(stale, { recursive: true, force: true });
     prunedReleases.push(basename(stale));
   }
@@ -163,7 +191,6 @@ export function promoteWebappRelease(
   };
 }
 
-import { symlinkSync } from "node:fs";
 function symlinkSyncRelative(target: string, linkPath: string): void {
   if (existsSync(linkPath)) {
     rmSync(linkPath, { recursive: true, force: true });

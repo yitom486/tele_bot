@@ -190,6 +190,10 @@ bun run deploy
 # bun run deploy:reload # 向运行中的 tele_bot 发送 SIGUSR2：等当前进行中的对话回合完整回复并落库后，自动退出并由 systemd 毫秒级拉起新版
 ```
 
+每个新版本会记录本次构建生成的资产清单。发布时只保留最近三个旧版本各自生成的静态分块，供仍打开旧页面的客户端按需加载。已有发布目录缺少清单时会暂时完整保留其分块，等这些版本退出保留窗口后自然回收。多台机器部署同一版本时，可以构建一次，逐台校验并原子切换同一份产物。
+
+仅发布 Mini App 静态文件时，切换 `webapp/dist` 后检查首页和 `/health` 即可。后端代码或运行配置也有更新时，再执行 `bun run deploy:reload`。
+
 > **提示**：首次启用热更新前需执行一次 `systemctl --user restart tele-bot.service` 让旧进程写入 `data/tele_bot.pid` 并加载 `SIGUSR2` 处理器；此后即使直接在 Telegram 对话里让 Agent 改代码并执行 `bun run deploy`，当前回合也能先把最终回复发回 Telegram 再平滑切换进程。
 
 ---

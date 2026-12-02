@@ -5,8 +5,10 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,6 +85,7 @@ describe("Zero-downtime hot update & Mermaid strict security", () => {
     // 1. Seed a legacy real webapp/dist directory with v1 assets
     writeFileSync(join(distDir, "index.html"), "<html>v1</html>");
     writeFileSync(join(distDir, "assets", "ControlsPanel-V1.js"), "console.log('v1');");
+    utimesSync(distDir, new Date(0), new Date(0));
 
     // 2. Promote v2 (migrates legacy dist, keeps V1 asset, swaps dist -> symlink)
     const relV2 = join(releasesDir, "rel-2");
@@ -93,6 +96,7 @@ describe("Zero-downtime hot update & Mermaid strict security", () => {
     expect(res2.retainedAssetCount).toBe(1);
     expect(lstatSync(distDir).isSymbolicLink()).toBe(true);
     expect(readlinkSync(distDir)).toBe(join(".releases", "rel-2"));
+    expect(existsSync(join(distDir, "assets", "ControlsPanel-V1.js"))).toBe(true);
 
     // 3. Promote v3 & v4 to verify release pruning while keeping recent assets
     for (const [name, chunk] of [
@@ -109,7 +113,9 @@ describe("Zero-downtime hot update & Mermaid strict security", () => {
 
     expect(readlinkSync(distDir)).toBe(join(".releases", "rel-4"));
     // Legacy + rel-2 + rel-3 + rel-4 existed; retainReleases=2 keeps rel-4 + 2 priors
-    expect(existsSync(join(distDir, "assets", "ControlsPanel-V1.js"))).toBe(true);
+    expect(readdirSync(releasesDir).sort()).toEqual(["rel-2", "rel-3", "rel-4"]);
+    expect(existsSync(join(distDir, "assets", "ControlsPanel-V1.js"))).toBe(false);
+    expect(existsSync(join(distDir, "assets", "ControlsPanel-V2.js"))).toBe(true);
     expect(existsSync(join(distDir, "assets", "ControlsPanel-V4.js"))).toBe(true);
 
     // 4. Serve via real AppHttpServer and verify old chunk 200, missing asset 404, SPA route 200
@@ -137,10 +143,13 @@ describe("Zero-downtime hot update & Mermaid strict security", () => {
       expect(idxRes.status).toBe(200);
       expect(await idxRes.text()).toContain("rel-4");
 
-      const oldAssetRes = await fetch(`${base}/assets/ControlsPanel-V1.js`);
+      const oldAssetRes = await fetch(`${base}/assets/ControlsPanel-V2.js`);
       expect(oldAssetRes.status).toBe(200);
       expect(oldAssetRes.headers.get("content-type")).toContain("javascript");
-      expect(await oldAssetRes.text()).toContain("v1");
+      expect(await oldAssetRes.text()).toContain("v2");
+
+      const expiredAssetRes = await fetch(`${base}/assets/ControlsPanel-V1.js`);
+      expect(expiredAssetRes.status).toBe(404);
 
       const missingAssetRes = await fetch(`${base}/assets/ControlsPanel-MISSING.js`);
       expect(missingAssetRes.status).toBe(404);
