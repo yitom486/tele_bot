@@ -13,6 +13,7 @@ import {
   toggleTelegramFullscreen,
   triggerPlatformDownload as triggerTelegramOrBrowserDownload,
 } from "./telegram";
+import { applyAppViewportHeight, resolveAppViewportHeight } from "./viewport";
 
 export type HostPlatformName = "telegram" | "wecom" | "web";
 
@@ -38,10 +39,10 @@ function syncGenericViewport(): void {
   if (typeof (tgViewport?.viewportStableHeight ?? tgViewport?.viewportHeight) === "number") {
     return;
   }
-  const h = window.innerHeight;
-  if (h > 0) {
-    document.documentElement.style.setProperty("--tg-viewport-stable-height", `${Math.floor(h)}px`);
-  }
+  const resolved = resolveAppViewportHeight({
+    windowInnerHeight: window.innerHeight,
+  });
+  applyAppViewportHeight(resolved);
 }
 
 export function initHostPlatform(): void {
@@ -50,6 +51,14 @@ export function initHostPlatform(): void {
     if (!genericViewportHooked) {
       genericViewportHooked = true;
       window.addEventListener("resize", syncGenericViewport);
+      window.addEventListener("pageshow", syncGenericViewport);
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") {
+            syncGenericViewport();
+          }
+        });
+      }
     }
   }
   if (getHostPlatformName() === "telegram") {

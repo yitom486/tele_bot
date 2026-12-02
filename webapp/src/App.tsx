@@ -166,7 +166,7 @@ export function App() {
   return (
     <TooltipProvider>
       <div
-        className="h-[var(--tg-viewport-stable-height,100dvh)] max-h-[100dvh] flex flex-col bg-background text-foreground overflow-hidden"
+        className="h-[var(--app-viewport-height,100dvh)] max-h-[100dvh] flex flex-col bg-background text-foreground overflow-hidden"
         style={{
           paddingTop: "var(--tg-effective-top-inset, 0px)",
         }}

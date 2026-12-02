@@ -34,7 +34,7 @@ export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
         aria-describedby={undefined}
         finalFocus={() => returnFocus.current}
         showCloseButton={false}
-        className="top-0 left-0 flex h-[min(var(--tg-viewport-stable-height,100dvh),100dvh)] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 sm:top-1/2 sm:left-1/2 sm:h-[min(86dvh,52rem)] sm:max-w-5xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl"
+        className="top-0 left-0 flex h-[min(var(--app-viewport-height,100dvh),100dvh)] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 sm:top-1/2 sm:left-1/2 sm:h-[min(86dvh,52rem)] sm:max-w-5xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl"
       >
         <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-2 pb-1.5 pt-[calc(0.375rem+var(--tg-effective-top-inset,0px))] sm:px-4 sm:pt-2">
           {canGoBack && (

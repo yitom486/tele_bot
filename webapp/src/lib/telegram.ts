@@ -1,4 +1,5 @@
 import { parseTelegramHashInitData } from "./early-bootstrap";
+import { applyAppViewportHeight, resolveAppViewportHeight } from "./viewport";
 
 export interface TelegramThemeParams {
   bg_color?: string;
@@ -78,6 +79,8 @@ const fullscreenListeners = new Set<(isFullscreen: boolean) => void>();
 const FULLSCREEN_PREF_KEY = "tele_bot:pref:fullscreen:v1";
 let telegramInitialized = false;
 let sdkLoadHooked = false;
+let viewportResyncRaf: number | null = null;
+let viewportResyncTimers: number[] = [];
 
 export function detectDarkFromBgHex(bgHex?: string): boolean | null {
   if (!bgHex) return null;
@@ -171,19 +174,42 @@ export function syncTelegramSafeAreas(): void {
 
 export function syncTelegramViewport(): void {
   const tg = getTg();
-  const root = document.documentElement;
-  const tgHeight = tg?.viewportStableHeight ?? tg?.viewportHeight;
   const winHeight = typeof window !== "undefined" ? window.innerHeight : 0;
-
-  // On Android fullscreen WebView, Telegram's viewportStableHeight can exceed actual window.innerHeight
-  // (causing the bottom tab bar to clip off-screen); always clamp to the visible height.
-  if (typeof tgHeight === "number" && tgHeight > 100) {
-    const clamped = winHeight > 100 ? Math.min(tgHeight, winHeight) : tgHeight;
-    root.style.setProperty("--tg-viewport-stable-height", `${clamped}px`);
-  } else if (winHeight > 100) {
-    root.style.setProperty("--tg-viewport-stable-height", `${winHeight}px`);
-  }
+  const resolved = resolveAppViewportHeight({
+    windowInnerHeight: winHeight,
+    tgViewportStableHeight: tg?.viewportStableHeight,
+    tgViewportHeight: tg?.viewportHeight,
+    tgIsExpanded: tg?.isExpanded,
+    tgIsFullscreen: tg?.isFullscreen,
+  });
+  applyAppViewportHeight(resolved);
   syncTelegramSafeAreas();
+}
+
+function scheduleTelegramViewportResync(): void {
+  syncTelegramViewport();
+  if (typeof window === "undefined") return;
+  if (viewportResyncRaf !== null) {
+    window.cancelAnimationFrame(viewportResyncRaf);
+    viewportResyncRaf = null;
+  }
+  for (const timer of viewportResyncTimers) {
+    window.clearTimeout(timer);
+  }
+  viewportResyncTimers = [];
+
+  viewportResyncRaf = window.requestAnimationFrame(() => {
+    viewportResyncRaf = null;
+    syncTelegramViewport();
+  });
+  viewportResyncTimers.push(
+    window.setTimeout(() => {
+      syncTelegramViewport();
+    }, 150),
+    window.setTimeout(() => {
+      syncTelegramViewport();
+    }, 400),
+  );
 }
 
 export function initTelegramWebApp(): void {
@@ -212,17 +238,30 @@ export function initTelegramWebApp(): void {
     }
 
     syncTelegramTheme();
-    syncTelegramViewport();
+    scheduleTelegramViewportResync();
     tg.onEvent?.("themeChanged", syncTelegramTheme);
     tg.onEvent?.("viewportChanged", syncTelegramViewport);
     tg.onEvent?.("safeAreaChanged", syncTelegramSafeAreas);
     tg.onEvent?.("contentSafeAreaChanged", syncTelegramSafeAreas);
     tg.onEvent?.("fullscreenChanged", () => {
       saveFullscreenPreference(isTelegramFullscreen());
-      syncTelegramViewport();
+      scheduleTelegramViewportResync();
       notifyFullscreenListeners();
     });
-    window.addEventListener("resize", syncTelegramViewport);
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", syncTelegramViewport);
+      window.addEventListener("orientationchange", scheduleTelegramViewportResync);
+      window.addEventListener("pageshow", scheduleTelegramViewportResync);
+      window.addEventListener("focus", scheduleTelegramViewportResync);
+      window.visualViewport?.addEventListener("resize", syncTelegramViewport);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          scheduleTelegramViewportResync();
+        }
+      });
+    }
   } catch {
     // ignore outside Telegram host
   }
