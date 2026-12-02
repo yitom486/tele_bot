@@ -297,6 +297,9 @@ export interface BootstrapResponseDto {
   initialSessionId?: string | null;
   initialSessionState?: SessionRuntimeViewDto | null;
   initialTurns?: TurnRecordDto[];
+  initialHasMoreTurns?: boolean;
+  initialQueuedPrompts?: QueuedPromptDto[];
+  initialPendingPermissions?: PendingPermissionDto[];
 }
 
 export interface WorkspaceDirEntryDto {

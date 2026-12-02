@@ -210,7 +210,7 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
   }
 
   app.use("/api/*", createWebAuthMiddleware(webAuth));
-  app.route("/api", createBootstrapRoutes(deps.sessionUseCases));
+  app.route("/api", createBootstrapRoutes(deps.sessionUseCases, deps.permissionUseCases));
   app.route(
     "/api",
     createSessionRoutes({

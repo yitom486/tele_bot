@@ -42,7 +42,7 @@ function parseJsonArraySafe<T>(raw?: string | null): T[] {
   }
 }
 
-function toQueuedPromptDto(record: PendingPromptRecord): QueuedPromptDto {
+export function toQueuedPromptDto(record: PendingPromptRecord): QueuedPromptDto {
   const attachments = parseJsonArraySafe<TurnAttachmentDto>(record.attachmentsJson);
   const attachmentIds = parseJsonArraySafe<string>(record.attachmentIdsJson);
   const images = parseJsonArraySafe<PromptImageInput>(record.imagesJson);

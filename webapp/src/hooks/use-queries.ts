@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api } from "@/lib/api";
 import { getPlatformCacheUserKey } from "@/lib/platform";
+import { useWorkbenchStore } from "@/stores/workbench-store";
 
 const BOOT_CACHE_PREFIX = "tele_bot:boot:v1:";
 
@@ -28,7 +29,7 @@ function writeBootCache(data: BootstrapResponse): void {
   try {
     const compact: BootstrapResponse = {
       ...data,
-      initialTurns: data.initialTurns?.slice(0, 15),
+      initialTurns: data.initialTurns?.slice(0, 8),
     };
     window.localStorage.setItem(getBootCacheKey(), JSON.stringify(compact));
   } catch {
@@ -44,6 +45,7 @@ export function useBootstrap(preferredSessionId?: string | null) {
   return useQuery({
     queryKey: ["bootstrap"],
     queryFn: async () => {
+      const startRevs = { ...useWorkbenchStore.getState().queueRevisions };
       const res = await api.bootstrap(initialSessionRef.current);
       qc.setQueryData<SessionSummary[]>(["sessions"], res.sessions);
       if (res.initialSessionId && res.initialTurns) {
@@ -51,6 +53,21 @@ export function useBootstrap(preferredSessionId?: string | null) {
       }
       if (res.initialSessionId && res.initialSessionState) {
         qc.setQueryData(["session-state", res.initialSessionId], res.initialSessionState);
+      }
+      if (res.initialSessionId && res.initialQueuedPrompts) {
+        useWorkbenchStore
+          .getState()
+          .reconcileSessionQueuedPrompts(
+            res.initialSessionId,
+            res.initialQueuedPrompts,
+            startRevs[res.initialSessionId] ?? 0,
+          );
+      }
+      if (res.initialPendingPermissions) {
+        const store = useWorkbenchStore.getState();
+        for (const p of res.initialPendingPermissions) {
+          store.upsertPendingPermission(p);
+        }
       }
       writeBootCache(res);
       return res;

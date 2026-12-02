@@ -1,3 +1,5 @@
+import { parseTelegramHashInitData } from "./early-bootstrap";
+
 export interface TelegramThemeParams {
   bg_color?: string;
   text_color?: string;
@@ -237,8 +239,13 @@ export function syncTelegramTheme(): void {
 export function getTelegramInitData(): string {
   const fromSdk = getTg()?.initData?.trim();
   if (fromSdk) return fromSdk;
-  const fromQuery = new URLSearchParams(window.location.search).get("initData")?.trim();
-  return fromQuery ?? "";
+  if (typeof window !== "undefined") {
+    const fromHash = parseTelegramHashInitData(window.location.hash).trim();
+    if (fromHash) return fromHash;
+    const fromQuery = new URLSearchParams(window.location.search).get("initData")?.trim();
+    if (fromQuery) return fromQuery;
+  }
+  return "";
 }
 
 export function isDevBypassEnabled(): boolean {
@@ -259,6 +266,22 @@ export function getTelegramCacheUserKey(): string {
   ).Telegram?.WebApp?.initDataUnsafe?.user?.id;
   if (typeof unsafeId === "number" && Number.isFinite(unsafeId)) {
     return String(unsafeId);
+  }
+  if (typeof window !== "undefined") {
+    const hashInitData = parseTelegramHashInitData(window.location.hash).trim();
+    if (hashInitData) {
+      try {
+        const userRaw = new URLSearchParams(hashInitData).get("user");
+        if (userRaw) {
+          const parsed = JSON.parse(userRaw) as { id?: number };
+          if (typeof parsed.id === "number" && Number.isFinite(parsed.id)) {
+            return String(parsed.id);
+          }
+        }
+      } catch {
+        // ignore malformed hash user JSON
+      }
+    }
   }
   return isDevBypassEnabled() ? "dev" : "anon";
 }

@@ -36,11 +36,48 @@ import type {
 import type {
   BootstrapResponseDto,
   ConnectionStatusDto,
+  QueuedPromptDto,
   QuotaInfoDto,
   RuntimeEntryDto,
   SessionRuntimeViewDto,
   SessionSummaryDto,
+  ToolTraceItemDto,
+  TurnRecordDto,
 } from "../shared/contracts";
+import { toQueuedPromptDto } from "./turn-service";
+
+export const INITIAL_BOOTSTRAP_TURN_LIMIT = 8;
+export const BOOTSTRAP_TOOL_DETAIL_MAX_CHARS = 1200;
+
+export function compactTurnForBootstrap(
+  turn: TurnRecordDto,
+  maxToolDetailChars = BOOTSTRAP_TOOL_DETAIL_MAX_CHARS,
+): TurnRecordDto {
+  if (!turn.toolsJson || turn.toolsJson.length <= maxToolDetailChars) {
+    return turn;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(turn.toolsJson);
+  } catch {
+    return turn;
+  }
+  if (!Array.isArray(parsed)) return turn;
+
+  let changed = false;
+  const compacted = (parsed as ToolTraceItemDto[]).map((item) => {
+    if (item && typeof item.detail === "string" && item.detail.length > maxToolDetailChars) {
+      changed = true;
+      return {
+        ...item,
+        detail: `${item.detail.slice(0, maxToolDetailChars)}\n… (已折叠，完整内容请查看回合详情)`,
+      };
+    }
+    return item;
+  });
+
+  return changed ? { ...turn, toolsJson: JSON.stringify(compacted) } : turn;
+}
 
 function toSessionRuntimeViewDto(view: SessionRuntimeSnapshot): SessionRuntimeViewDto {
   return {
@@ -167,8 +204,19 @@ export class SessionService implements SessionUseCases {
 
     let initialSessionState: SessionRuntimeViewDto | null = null;
     let initialTurns: BootstrapResponseDto["initialTurns"];
+    let initialHasMoreTurns = false;
+    let initialQueuedPrompts: QueuedPromptDto[] | undefined;
     if (initialSessionId) {
-      initialTurns = this.deps.repo.listTurnsBySession(initialSessionId, 30, 0);
+      const fetchedTurns = this.deps.repo.listTurnsBySession(
+        initialSessionId,
+        INITIAL_BOOTSTRAP_TURN_LIMIT + 1,
+        0,
+      );
+      initialHasMoreTurns = fetchedTurns.length > INITIAL_BOOTSTRAP_TURN_LIMIT;
+      initialTurns = fetchedTurns
+        .slice(0, INITIAL_BOOTSTRAP_TURN_LIMIT)
+        .map((t) => compactTurnForBootstrap(t));
+      initialQueuedPrompts = this.deps.repo.listPendingPrompts(initialSessionId).map(toQueuedPromptDto);
       const view = this.deps.runtime.getRuntimeView(initialSessionId);
       initialSessionState = view ? toSessionRuntimeViewDto(view) : null;
     }
@@ -212,6 +260,8 @@ export class SessionService implements SessionUseCases {
       initialSessionId,
       initialSessionState,
       initialTurns,
+      initialHasMoreTurns,
+      ...(initialQueuedPrompts !== undefined ? { initialQueuedPrompts } : {}),
     };
   }
 

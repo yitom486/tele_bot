@@ -6,6 +6,11 @@ import { join } from "node:path";
 import { Bot } from "grammy";
 import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema } from "../src/config/schema";
+import {
+  BOOTSTRAP_TOOL_DETAIL_MAX_CHARS,
+  INITIAL_BOOTSTRAP_TURN_LIMIT,
+  compactTurnForBootstrap,
+} from "../src/application/session-service";
 import { readWorkspaceFile } from "../src/webapp/workspace-fs";
 
 function signInitData(botToken: string, userId: number): string {
@@ -505,6 +510,102 @@ describe("Hono AppHttpServer endpoints", () => {
       expect(browseDefaultRes.status).toBe(200);
     } finally {
       await homeContainer.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("compactTurnForBootstrap truncates oversized tool details while preserving structure", () => {
+    const hugeDetail = "x".repeat(BOOTSTRAP_TOOL_DETAIL_MAX_CHARS + 500);
+    const turn = compactTurnForBootstrap({
+      id: "turn-1",
+      sessionId: "sess-1",
+      userPrompt: "check files",
+      answerMarkdown: "done",
+      thoughtText: "thinking",
+      toolsJson: JSON.stringify([
+        { id: "t1", title: "small", status: "completed", detail: "short" },
+        { id: "t2", title: "huge", status: "completed", detail: hugeDetail },
+      ]),
+      planJson: "[]",
+      modelLabel: "m",
+      thinkingLabel: "t",
+      modeLabel: "code",
+      phase: "done",
+      elapsedSec: 1,
+      errorMessage: null,
+      createdAt: 1000,
+    });
+    expect(turn.answerMarkdown).toBe("done");
+    expect(turn.thoughtText).toBe("thinking");
+    const parsed = JSON.parse(turn.toolsJson) as Array<{ id: string; detail?: string }>;
+    expect(parsed[0]?.detail).toBe("short");
+    expect(parsed[1]?.detail?.startsWith("x".repeat(BOOTSTRAP_TOOL_DETAIL_MAX_CHARS))).toBe(true);
+    expect(parsed[1]?.detail?.length).toBeLessThan(hugeDetail.length);
+  });
+
+  test("/api/bootstrap limits initialTurns to 8, sets initialHasMoreTurns, and includes queue/permissions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tele-bot-boot-slim-"));
+    const ws = join(dir, "repo");
+    mkdirSync(ws, { recursive: true });
+    const botToken = "123456:TEST_TOKEN";
+    const ownerId = 42;
+    const authHeaders = { "x-telegram-init-data": signInitData(botToken, ownerId) };
+    const bot = new Bot(botToken);
+    const cfg = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [ownerId] },
+      workspaces: { defaultWorkspace: ws, allowedRoots: [ws], allowCustomPaths: true },
+      webapp: { enabled: true, host: "127.0.0.1", port: 8788, publicUrl: "" },
+    });
+    cfg.webapp.port = 0;
+    const container = createAppContainer({
+      config: cfg,
+      dbPath: ":memory:",
+      bot,
+      mermaidRenderer: null,
+    });
+    const session = container.repo.createSessionRecord({
+      chatId: ownerId,
+      ownerUserId: ownerId,
+      threadId: 101,
+      runtimeId: "opencode",
+      workspaceRoot: ws,
+      title: "Slim Test",
+    });
+    for (let i = 1; i <= INITIAL_BOOTSTRAP_TURN_LIMIT + 3; i += 1) {
+      container.repo.saveTurnRecord({
+        sessionId: session.id,
+        userPrompt: `prompt ${i}`,
+        answerMarkdown: `answer ${i}`,
+        thoughtText: "",
+        tools: [],
+        plan: [],
+        modelLabel: "m",
+        thinkingLabel: "t",
+        modeLabel: "code",
+        phase: "done",
+        elapsedSec: 1,
+      });
+    }
+    const port = container.startHttpOnly();
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/bootstrap?sessionId=${session.id}`, {
+        headers: authHeaders,
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        initialSessionId: string;
+        initialTurns: Array<{ id: string }>;
+        initialHasMoreTurns: boolean;
+        initialQueuedPrompts: unknown[];
+        initialPendingPermissions: unknown[];
+      };
+      expect(body.initialSessionId).toBe(session.id);
+      expect(body.initialTurns).toHaveLength(INITIAL_BOOTSTRAP_TURN_LIMIT);
+      expect(body.initialHasMoreTurns).toBe(true);
+      expect(Array.isArray(body.initialQueuedPrompts)).toBe(true);
+      expect(Array.isArray(body.initialPendingPermissions)).toBe(true);
+    } finally {
+      await container.dispose();
       rmSync(dir, { recursive: true, force: true });
     }
   });

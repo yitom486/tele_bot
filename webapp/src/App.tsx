@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   FoldHorizontal,
@@ -72,6 +72,8 @@ export function App() {
   const sessionsQuery = useSessions({ enabled: bootstrap.isFetchedAfterMount });
 
   const sessions = sessionsQuery.data ?? bootstrap.data?.sessions ?? [];
+  const hasExplicitInitialSessionRef = useRef(Boolean(selectedSessionId));
+  const cachedAutoSessionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (activeTab === "terminal" && selectedSessionId) {
@@ -80,16 +82,45 @@ export function App() {
   }, [activeTab, selectedSessionId]);
 
   useEffect(() => {
-    // Wait for the saved active session instead of selecting from an older bootstrap cache.
-    if (!selectedSessionId && bootstrap.isFetchedAfterMount && sessions.length > 0) {
+    if (
+      !selectedSessionId &&
+      !hasExplicitInitialSessionRef.current &&
+      !bootstrap.isFetchedAfterMount &&
+      sessions.length > 0
+    ) {
       const def =
         (bootstrap.data?.initialSessionId
           ? sessions.find((s) => s.id === bootstrap.data?.initialSessionId)
           : undefined) ??
         sessions.find((s) => s.isActiveDefault) ??
         sessions[0];
+      cachedAutoSessionIdRef.current = def.id;
       selectSession(def.id);
     }
+  }, [
+    selectedSessionId,
+    sessions,
+    bootstrap.data?.initialSessionId,
+    bootstrap.isFetchedAfterMount,
+    selectSession,
+  ]);
+
+  useEffect(() => {
+    if (!bootstrap.isFetchedAfterMount || sessions.length === 0) return;
+    if (!selectedSessionId || selectedSessionId === cachedAutoSessionIdRef.current) {
+      const def =
+        (bootstrap.data?.initialSessionId
+          ? sessions.find((s) => s.id === bootstrap.data?.initialSessionId)
+          : undefined) ??
+        sessions.find((s) => s.isActiveDefault) ??
+        sessions[0];
+      cachedAutoSessionIdRef.current = null;
+      if (def && def.id !== selectedSessionId) {
+        selectSession(def.id);
+      }
+      return;
+    }
+    cachedAutoSessionIdRef.current = null;
   }, [
     selectedSessionId,
     sessions,

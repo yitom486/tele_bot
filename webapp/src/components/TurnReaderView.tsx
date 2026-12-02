@@ -23,7 +23,7 @@ import { Card } from "@/components/ui/card";
 import { useSessionMutations, useSessionState, useSessionTurns } from "@/hooks/use-queries";
 import { probeRealtimeConnection } from "@/hooks/use-realtime";
 import { useTurnStalenessWatchdog } from "@/hooks/use-turn-staleness-watchdog";
-import { api } from "@/lib/api";
+import { api, type BootstrapResponse } from "@/lib/api";
 import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
 import { haptic } from "@/lib/platform";
 import {
@@ -131,6 +131,16 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   // Sync any pending permissions & queued prompts on session mount / switch (in case WS missed an event)
   useEffect(() => {
     if (!sessionId) return;
+    const boot = qc.getQueryData<BootstrapResponse>(["bootstrap"]);
+    const bootState = qc.getQueryState(["bootstrap"]);
+    if (
+      sessionId === boot?.initialSessionId &&
+      (!bootState?.dataUpdatedAt ||
+        boot.initialPendingPermissions !== undefined ||
+        boot.initialQueuedPrompts !== undefined)
+    ) {
+      return;
+    }
     let cancelled = false;
     void api
       .listPermissions(sessionId)
@@ -152,7 +162,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     return () => {
       cancelled = true;
     };
-  }, [sessionId, upsertPendingPermission, reconcileSessionQueuedPrompts]);
+  }, [sessionId, qc, upsertPendingPermission, reconcileSessionQueuedPrompts]);
 
   useTurnStalenessWatchdog(sessionId, liveStream, clearLiveStream);
 
@@ -418,7 +428,17 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     await stopTurn.mutateAsync();
   }, [sessionId, stopTurn]);
 
-  const hasEarlier = !exhaustedEarlier && latestTurns.length >= PAGE_SIZE;
+  const bootstrapData = qc.getQueryData<BootstrapResponse>(["bootstrap"]);
+  const isBootstrapTurnWindow =
+    bootstrapData?.initialSessionId === sessionId &&
+    typeof bootstrapData.initialHasMoreTurns === "boolean" &&
+    !turnsQuery.isFetchedAfterMount &&
+    latestTurns.length <= 8;
+  const hasEarlier =
+    !exhaustedEarlier &&
+    (isBootstrapTurnWindow
+      ? Boolean(bootstrapData.initialHasMoreTurns)
+      : latestTurns.length >= PAGE_SIZE);
 
   const onLoadEarlier = useCallback(async () => {
     if (!sessionId) return;
