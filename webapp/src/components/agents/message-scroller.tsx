@@ -19,6 +19,7 @@ import {
 import { Tooltip } from "@/components/motion/tooltip";
 import { EASE_OUT } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
+import { getNextFollowScrollTop } from "@/lib/scroll-follow";
 import { cn } from "@/lib/utils";
 
 // The jump button rises in from the bottom edge and drops back out, faster.
@@ -100,8 +101,10 @@ export interface MessageScrollerProps extends ComponentPropsWithRef<"div"> {
   followOutput?: boolean;
   /** Distance from the end that still counts as following the output. */
   followThreshold?: number;
-  /** Smoothly follow growing content. */
+  /** Use smooth scrolling for explicit navigation. */
   smooth?: boolean;
+  /** Ease toward the live edge as streamed content grows. Defaults to smooth. */
+  smoothFollow?: boolean;
   /** Reports when the reader leaves or returns to the live edge. */
   onFollowChange?: (following: boolean) => void;
   /** Accessible label for the scrollable transcript. */
@@ -148,6 +151,7 @@ export function MessageScroller({
   followOutput = true,
   followThreshold = 56,
   smooth = true,
+  smoothFollow = smooth,
   onFollowChange,
   label,
   busy,
@@ -184,7 +188,8 @@ export function MessageScroller({
   const scrollTimerRef = useRef<number | undefined>(undefined);
   const releaseRaf1Ref = useRef<number | undefined>(undefined);
   const releaseRaf2Ref = useRef<number | undefined>(undefined);
-  const followMutRafRef = useRef<number | undefined>(undefined);
+  const followRafRef = useRef<number | undefined>(undefined);
+  const followScrollTopRef = useRef<number | undefined>(undefined);
   const frameRef = useRef<number | undefined>(undefined);
   const railFrameRef = useRef<number | undefined>(undefined);
   const railIdRef = useRef(new WeakMap<HTMLElement, string>());
@@ -405,11 +410,20 @@ export function MessageScroller({
     [],
   );
 
+  const cancelFollowAnimation = useCallback(() => {
+    if (followRafRef.current !== undefined) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = undefined;
+    }
+    followScrollTopRef.current = undefined;
+  }, []);
+
   const scrollToEnd = useCallback(
     (behavior: ScrollBehavior) => {
       const viewport = viewportRef.current;
       if (!viewport) return;
 
+      cancelFollowAnimation();
       programmaticScrollRef.current = true;
       if (typeof viewport.scrollTo === "function") {
         viewport.scrollTo({ top: viewport.scrollHeight, behavior });
@@ -420,8 +434,44 @@ export function MessageScroller({
       lastScrollHeightRef.current = viewport.scrollHeight;
       releaseAfterScroll(viewport, behavior);
     },
-    [releaseAfterScroll],
+    [cancelFollowAnimation, releaseAfterScroll],
   );
+
+  const scheduleFollowBottom = useCallback(() => {
+    if (!followOutput || followRafRef.current !== undefined) return;
+    let previousFrameTime = performance.now();
+
+    const followFrame = (now: number) => {
+      followRafRef.current = undefined;
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+
+      const top = viewport.scrollTop;
+      const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+      const distance = bottom - top;
+      if (!followingRef.current) {
+        // A collapsed trace can bring the live edge back into view.
+        if (distance <= 1 && now > userGestureUntilRef.current && !programmaticScrollRef.current) {
+          setFollowing(true);
+        }
+        return;
+      }
+      if (distance <= 1) return;
+
+      const next = reduce || !smoothFollow
+        ? bottom
+        : getNextFollowScrollTop(top, bottom, now - previousFrameTime);
+      viewport.scrollTop = next;
+      followScrollTopRef.current = viewport.scrollTop;
+
+      if (bottom - followScrollTopRef.current > 1) {
+        previousFrameTime = now;
+        followRafRef.current = requestAnimationFrame(followFrame);
+      }
+    };
+
+    followRafRef.current = requestAnimationFrame(followFrame);
+  }, [followOutput, reduce, setFollowing, smoothFollow]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -433,36 +483,35 @@ export function MessageScroller({
     lastScrollTopRef.current = scrollTop;
     lastScrollHeightRef.current = scrollHeight;
 
-    if (programmaticScrollRef.current) return;
+    if (programmaticScrollRef.current || scrollTop === followScrollTopRef.current) return;
 
     const distance = scrollHeight - scrollTop - clientHeight;
-    if (distance <= followThreshold) {
+    const userGestureActive = performance.now() <= userGestureUntilRef.current;
+    if (distance <= followThreshold && (!userGestureActive || distance <= 1 || scrollTop > prevTop + 1)) {
       setFollowing(true);
       updateActiveRailItem();
       return;
     }
 
-    const userGestureActive = performance.now() <= userGestureUntilRef.current;
     const scrolledUpWithoutShrink =
       scrollTop < prevTop - 2 && scrollHeight >= prevHeight - 2;
 
     if (followingRef.current && !userGestureActive && !scrolledUpWithoutShrink) {
-      // Layout shift / live->persisted swap changed scrollHeight without any
-      // user scroll gesture: re-pin immediately instead of stranding the user
-      // at the previous message's bottom.
-      scrollToEnd("auto");
+      scheduleFollowBottom();
       updateActiveRailItem();
       return;
     }
 
     setFollowing(false);
     updateActiveRailItem();
-  }, [followThreshold, scrollToEnd, setFollowing, updateActiveRailItem]);
+  }, [followThreshold, scheduleFollowBottom, setFollowing, updateActiveRailItem]);
 
   const markUserScrollAway = useCallback((windowMs = 800) => {
+    cancelFollowAnimation();
     programmaticScrollRef.current = false;
     userGestureUntilRef.current = performance.now() + windowMs;
-  }, []);
+    setFollowing(false);
+  }, [cancelFollowAnimation, setFollowing]);
 
   useLayoutEffect(() => {
     followingRef.current = followOutput;
@@ -480,6 +529,7 @@ export function MessageScroller({
     setFollowing(true);
     let raf2: number | undefined;
     const raf1 = requestAnimationFrame(() => {
+      if (!followingRef.current) return;
       scrollToEnd("auto");
       raf2 = requestAnimationFrame(() => {
         if (followingRef.current) scrollToEnd("auto");
@@ -495,33 +545,12 @@ export function MessageScroller({
   useEffect(() => {
     const wasBusy = prevBusyRef.current;
     prevBusyRef.current = busy;
-    if (wasBusy && !busy && followOutput && followingRef.current) {
-      const id = requestAnimationFrame(() => {
-        if (followingRef.current) scrollToEnd("auto");
-      });
-      return () => cancelAnimationFrame(id);
-    }
-  }, [busy, followOutput, scrollToEnd]);
+    if (wasBusy && !busy && followingRef.current) scheduleFollowBottom();
+  }, [busy, scheduleFollowBottom]);
 
   useEffect(() => {
     const content = contentRef.current;
-    if (!content) return;
-
-    const scheduleFollowBottom = () => {
-      if (!followOutput || followMutRafRef.current !== undefined) return;
-      followMutRafRef.current = requestAnimationFrame(() => {
-        followMutRafRef.current = undefined;
-        const viewport = viewportRef.current;
-        if (!viewport) return;
-        const distance = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
-        if (!followingRef.current) {
-          // A collapsed trace can bring the live edge back into view.
-          if (distance <= followThreshold) setFollowing(true);
-        } else if (distance > 1) {
-          scrollToEnd(reduce || !smooth ? "auto" : "smooth");
-        }
-      });
-    };
+    if (!followOutput || !content) return;
 
     const resizeObserver =
       typeof ResizeObserver === "undefined"
@@ -530,11 +559,9 @@ export function MessageScroller({
     resizeObserver?.observe(content);
 
     const mutationObserver =
-      !followOutput || typeof MutationObserver === "undefined"
+      typeof MutationObserver === "undefined"
         ? null
-        : new MutationObserver(() => {
-            scheduleFollowBottom();
-          });
+        : new MutationObserver(scheduleFollowBottom);
     mutationObserver?.observe(content, {
       childList: true,
       characterData: true,
@@ -544,12 +571,9 @@ export function MessageScroller({
     return () => {
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
-      if (followMutRafRef.current !== undefined) {
-        cancelAnimationFrame(followMutRafRef.current);
-        followMutRafRef.current = undefined;
-      }
+      cancelFollowAnimation();
     };
-  }, [followOutput, followThreshold, reduce, scrollToEnd, setFollowing, smooth]);
+  }, [cancelFollowAnimation, followOutput, scheduleFollowBottom]);
 
   useEffect(() => {
     if (navigation !== "rail") {
@@ -605,7 +629,6 @@ export function MessageScroller({
       if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
       if (releaseRaf1Ref.current) cancelAnimationFrame(releaseRaf1Ref.current);
       if (releaseRaf2Ref.current) cancelAnimationFrame(releaseRaf2Ref.current);
-      if (followMutRafRef.current) cancelAnimationFrame(followMutRafRef.current);
       if (frameRef.current) cancelAnimationFrame(frameRef.current);
       if (railFrameRef.current !== undefined) {
         cancelAnimationFrame(railFrameRef.current);
@@ -629,6 +652,7 @@ export function MessageScroller({
         return;
       }
 
+      cancelFollowAnimation();
       setFollowing(false);
       programmaticScrollRef.current = true;
       const viewportRect = viewport.getBoundingClientRect();
@@ -651,7 +675,7 @@ export function MessageScroller({
       lastScrollHeightRef.current = viewport.scrollHeight;
       releaseAfterScroll(viewport, behavior);
     },
-    [railFilter, railItems, reduce, releaseAfterScroll, scrollToEnd, setFollowing, smooth],
+    [cancelFollowAnimation, railFilter, railItems, reduce, releaseAfterScroll, scrollToEnd, setFollowing, smooth],
   );
 
   const visibleRailItems = (() => {

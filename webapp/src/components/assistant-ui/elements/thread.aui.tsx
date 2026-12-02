@@ -390,6 +390,7 @@ const ThreadRoot: FC<{
         followThreshold={72}
         followSignal={scrollToBottomSignal}
         smooth={false}
+        smoothFollow
         busy={isRunning}
         jumpButton
         labels={SCROLLER_LABELS}
