@@ -8,21 +8,69 @@
     />
     <title>tele_bot · ACP Agent 工作台</title>
     <link rel="preconnect" href="https://telegram.org" crossorigin />
-    <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script id="tele-bot-tg-sdk" async src="https://telegram.org/js/telegram-web-app.js"></script>
     <script>
       (function () {
         try {
-          var sdk = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
-          var initData = typeof sdk === "string" ? sdk.trim() : "";
-          if (!initData && location.hash) {
+          var sdkObj = window.Telegram && window.Telegram.WebApp;
+          var initData = sdkObj && typeof sdkObj.initData === "string" ? sdkObj.initData.trim() : "";
+          var themeParams = null;
+          if (location.hash) {
             var parts = location.hash.slice(1).split("&");
             for (var i = 0; i < parts.length; i++) {
-              if (parts[i].indexOf("tgWebAppData=") === 0) {
-                initData = decodeURIComponent(parts[i].slice(13)).trim();
-                break;
+              var eq = parts[i].indexOf("=");
+              if (eq <= 0) continue;
+              var k = parts[i].slice(0, eq);
+              var rawVal = parts[i].slice(eq + 1);
+              if (k === "tgWebAppData" && !initData) {
+                try {
+                  initData = decodeURIComponent(rawVal).trim();
+                } catch (_e1) {}
+              } else if (k === "tgWebAppThemeParams" && !themeParams) {
+                try {
+                  themeParams = JSON.parse(decodeURIComponent(rawVal));
+                } catch (_e2) {}
               }
             }
           }
+          if (!themeParams && sdkObj && sdkObj.themeParams) {
+            themeParams = sdkObj.themeParams;
+          }
+
+          var root = document.documentElement;
+          var setVar = function (name, val) {
+            if (typeof val === "string" && val) {
+              root.style.setProperty(name, val);
+            }
+          };
+          if (themeParams && typeof themeParams === "object") {
+            setVar("--tg-theme-bg-color", themeParams.bg_color);
+            setVar("--tg-theme-text-color", themeParams.text_color);
+            setVar("--tg-theme-hint-color", themeParams.hint_color);
+            setVar("--tg-theme-secondary-bg-color", themeParams.secondary_bg_color);
+          }
+
+          var isDark = true;
+          var bgHex = themeParams && typeof themeParams.bg_color === "string" ? themeParams.bg_color : "";
+          var hexMatch = /^#?([0-9a-fA-F]{6})$/.exec(bgHex.replace(/\s+/g, ""));
+          if (hexMatch) {
+            var rgbInt = parseInt(hexMatch[1], 16);
+            var r = (rgbInt >> 16) & 255;
+            var g = (rgbInt >> 8) & 255;
+            var b = rgbInt & 255;
+            var luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+            isDark = luma < 0.5;
+          } else if (sdkObj && (sdkObj.colorScheme === "light" || sdkObj.colorScheme === "dark")) {
+            isDark = sdkObj.colorScheme === "dark";
+          } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+            isDark = false;
+          }
+          if (isDark) {
+            root.classList.add("dark");
+          } else {
+            root.classList.remove("dark");
+          }
+
           var sp = new URLSearchParams(location.search);
           if (!initData) initData = (sp.get("initData") || "").trim();
           var devBypass = sp.get("devBypass") === "1";
@@ -47,9 +95,74 @@
         } catch (_e) {}
       })();
     </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: var(--tg-theme-bg-color, #ffffff);
+        color: var(--tg-theme-text-color, #111827);
+      }
+      html.dark,
+      html.dark body {
+        background: var(--tg-theme-bg-color, #17212b);
+        color: var(--tg-theme-text-color, #f1f5f9);
+      }
+      .tb-boot {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 16px;
+        box-sizing: border-box;
+        max-width: 720px;
+        margin: 0 auto;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", "PingFang SC", sans-serif;
+      }
+      .tb-boot-bar {
+        height: 14px;
+        border-radius: 8px;
+        background: rgba(148, 163, 184, 0.22);
+        animation: tb-pulse 1.4s ease-in-out infinite;
+      }
+      .tb-boot-card {
+        border-radius: 14px;
+        padding: 14px;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        background: var(--tg-theme-secondary-bg-color, rgba(148, 163, 184, 0.08));
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .tb-boot-label {
+        font-size: 12px;
+        opacity: 0.72;
+        color: var(--tg-theme-hint-color, currentColor);
+        margin-top: 2px;
+      }
+      @keyframes tb-pulse {
+        0%,
+        100% {
+          opacity: 0.45;
+        }
+        50% {
+          opacity: 0.9;
+        }
+      }
+    </style>
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-primary/30">
-    <div id="root"></div>
+    <div id="root">
+      <div class="tb-boot" role="status" aria-live="polite">
+        <div class="tb-boot-bar" style="width: 42%; height: 18px"></div>
+        <div class="tb-boot-card">
+          <div class="tb-boot-bar" style="width: 78%"></div>
+          <div class="tb-boot-bar" style="width: 92%"></div>
+          <div class="tb-boot-bar" style="width: 58%"></div>
+        </div>
+        <div class="tb-boot-label">正在加载工作台…</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

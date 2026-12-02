@@ -19,6 +19,11 @@ import { AppConfigSchema } from "../src/config/schema";
 import { resolveDefaultBrowsePath } from "../src/domain/rules";
 import { getWebappArtifactHash, promoteWebappRelease } from "../src/scripts/build-webapp";
 import {
+  findMatchingEdgeSites,
+  parseEdgeConfig,
+  runPostWebPromoteEdgeSync,
+} from "../src/scripts/web-edge-sync";
+import {
   createPeleMermaidPlugin,
   createStreamdownMermaidConfig,
 } from "../webapp/src/lib/mermaid-config";
@@ -402,5 +407,118 @@ describe("Zero-downtime hot update & Mermaid strict security", () => {
         }),
       }),
     ).toBeUndefined();
+  });
+
+  test("post-promote edge sync parser, site matching, overrides, skip flags, and error handling", () => {
+    const rawConf = [
+      "# Edge sync sample",
+      'EDGE_HOST="edge-vps"',
+      'SITE_MAIN_SRC="local:/srv/apps/bot-a/webapp/dist/"',
+      'SITE_NODE_1_SRC="host-a:/home/deploy/bot-b/webapp/dist"',
+      'SITE_NODE_2_SRC="host-b:/var/lib/tele_bot/instances/node-2/app/webapp/dist"',
+    ].join("\n");
+
+    const parsed = parseEdgeConfig(rawConf);
+    expect(parsed.sites).toEqual([
+      { site: "main", host: "local", distDir: "/srv/apps/bot-a/webapp/dist" },
+      { site: "node-1", host: "host-a", distDir: "/home/deploy/bot-b/webapp/dist" },
+      { site: "node-2", host: "host-b", distDir: "/var/lib/tele_bot/instances/node-2/app/webapp/dist" },
+    ]);
+
+    expect(findMatchingEdgeSites(parsed, { appDir: "/srv/apps/bot-a" })).toEqual(["main"]);
+    expect(findMatchingEdgeSites(parsed, { appDir: "/home/deploy/bot-b", host: "host-a" })).toEqual(["node-1"]);
+    expect(
+      findMatchingEdgeSites(parsed, {
+        appDir: "/var/lib/tele_bot/instances/node-2/app",
+        host: "host-b",
+      }),
+    ).toEqual(["node-2"]);
+    expect(findMatchingEdgeSites(parsed, { appDir: "/tmp/unrelated-test-app" })).toEqual([]);
+
+    const tempHome = mkdtempSync(join(tmpdir(), "tele-bot-edge-sync-"));
+    try {
+      const confDir = join(tempHome, ".config", "tele_bot");
+      mkdirSync(confDir, { recursive: true });
+      const confPath = join(confDir, "edge.conf");
+      writeFileSync(
+        confPath,
+        [
+          'EDGE_SYNC_CMD="custom-sync-bin"',
+          'SITE_AGENT_SRC="local:/srv/apps/bot-a/webapp/dist"',
+        ].join("\n"),
+      );
+
+      const calls: Array<{ cmd: string[]; env: NodeJS.ProcessEnv }> = [];
+      const okRunner = (cmd: string[], env: NodeJS.ProcessEnv) => {
+        calls.push({ cmd, env });
+        return 0;
+      };
+
+      // Matches local appDir -> invokes configured EDGE_SYNC_CMD with site name & augmented env
+      const res1 = runPostWebPromoteEdgeSync({
+        appDir: "/srv/apps/bot-a",
+        homeDir: tempHome,
+        env: { PATH: "/usr/bin" },
+        runner: okRunner,
+      });
+      expect(res1).toEqual({ ran: true, sites: ["agent"], command: "custom-sync-bin" });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.cmd).toEqual(["custom-sync-bin", "agent"]);
+      expect(calls[0]?.env.PATH).toBe(`${join(tempHome, ".local", "bin")}:/usr/bin`);
+      expect(calls[0]?.env.TELE_BOT_PROMOTED_HOST).toBe("local");
+      expect(calls[0]?.env.TELE_BOT_PROMOTED_DIST_DIR).toBe("/srv/apps/bot-a/webapp/dist");
+
+      // Unrelated /tmp directory does not trigger sync
+      const resUnmatched = runPostWebPromoteEdgeSync({
+        appDir: "/tmp/some-test-app",
+        homeDir: tempHome,
+        env: { PATH: "/usr/bin" },
+        runner: okRunner,
+      });
+      expect(resUnmatched).toEqual({ ran: false, sites: [] });
+      expect(calls).toHaveLength(1);
+
+      // Skip via CLI flag or env
+      expect(
+        runPostWebPromoteEdgeSync({
+          appDir: "/srv/apps/bot-a",
+          homeDir: tempHome,
+          skip: true,
+          env: { PATH: "/usr/bin" },
+          runner: okRunner,
+        }),
+      ).toEqual({ ran: false, sites: [] });
+      expect(
+        runPostWebPromoteEdgeSync({
+          appDir: "/srv/apps/bot-a",
+          homeDir: tempHome,
+          env: { PATH: "/usr/bin", TELE_BOT_SKIP_EDGE_SYNC: "1" },
+          runner: okRunner,
+        }),
+      ).toEqual({ ran: false, sites: [] });
+      expect(calls).toHaveLength(1);
+
+      // Custom command override via TELE_BOT_WEB_SYNC_CMD
+      const resCustom = runPostWebPromoteEdgeSync({
+        appDir: "/srv/apps/bot-a",
+        homeDir: tempHome,
+        env: { PATH: "/usr/bin", TELE_BOT_WEB_SYNC_CMD: "my-edge-hook --fast" },
+        runner: okRunner,
+      });
+      expect(resCustom).toEqual({ ran: true, sites: [], command: "my-edge-hook --fast" });
+      expect(calls[1]?.cmd).toEqual(["bash", "-lc", "my-edge-hook --fast"]);
+
+      // Non-zero exit throws loudly
+      expect(() =>
+        runPostWebPromoteEdgeSync({
+          appDir: "/srv/apps/bot-a",
+          homeDir: tempHome,
+          env: { PATH: "/usr/bin" },
+          runner: () => 2,
+        }),
+      ).toThrow(/failed \(exit 2\)/);
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
   });
 });

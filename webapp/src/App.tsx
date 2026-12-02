@@ -54,11 +54,15 @@ export function App() {
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(() => isPlatformFullscreen());
-  const canFullscreen = supportsPlatformFullscreen();
+  const [canFullscreen, setCanFullscreen] = useState(() => supportsPlatformFullscreen());
 
   useEffect(() => {
     setIsFullscreen(isPlatformFullscreen());
-    return subscribePlatformFullscreen(setIsFullscreen);
+    setCanFullscreen(supportsPlatformFullscreen());
+    return subscribePlatformFullscreen((fs) => {
+      setIsFullscreen(fs);
+      setCanFullscreen(supportsPlatformFullscreen());
+    });
   }, []);
 
   useEffect(() => {

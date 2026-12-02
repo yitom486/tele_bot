@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { getWebappArtifactHash, promoteWebappRelease } from "./build-webapp";
+import { runPostWebPromoteEdgeSync } from "./web-edge-sync";
 
 interface Destination {
   appDir: string;
@@ -90,11 +91,12 @@ function callDestination(destination: Destination, mode: string, args: string[])
   return run(cmd, mode === "--prepare");
 }
 
-function publish(artifactDir: string, destination: Destination): void {
+function publish(artifactDir: string, destination: Destination, skipEdgeSync = false): void {
   const hash = getWebappArtifactHash(artifactDir);
   const plan = JSON.parse(callDestination(destination, "--prepare", [hash])) as Preparation;
   if (plan.unchanged) {
     console.info("Webapp already up to date; no transfer or release rotation");
+    runPostWebPromoteEdgeSync({ appDir: destination.appDir, host: destination.host, skip: skipEdgeSync });
     return;
   }
   const { stagingDir, baseline } = plan;
@@ -115,10 +117,14 @@ function publish(artifactDir: string, destination: Destination): void {
     }
     throw error;
   }
+  runPostWebPromoteEdgeSync({ appDir: destination.appDir, host: destination.host, skip: skipEdgeSync });
 }
 
-const [first, second, third, fourth] = process.argv.slice(2);
-const tail = process.argv.slice(6);
+const rawArgs = process.argv.slice(2);
+const skipEdgeSync = rawArgs.includes("--no-edge-sync");
+const args = rawArgs.filter((a) => a !== "--no-edge-sync");
+const [first, second, third, fourth] = args;
+const tail = args.slice(4);
 try {
   if (first === "--prepare" && second && third && !fourth) {
     console.log(JSON.stringify(prepare(join(second, "webapp"), third)));
@@ -130,13 +136,13 @@ try {
       rmSync(third, { recursive: true, force: true });
     }
   } else if (first && !first.startsWith("-") && !second) {
-    publish(resolve(first), { appDir: repoDir });
+    publish(resolve(first), { appDir: repoDir }, skipEdgeSync);
   } else if (first && second === "--local" && third && !fourth) {
-    publish(resolve(first), { appDir: resolve(third) });
+    publish(resolve(first), { appDir: resolve(third) }, skipEdgeSync);
   } else if (first && second === "--ssh" && third?.match(/^[A-Za-z0-9_][A-Za-z0-9_.@-]*$/) && fourth && isAbsolute(fourth) && tail.length === 0) {
-    publish(resolve(first), { appDir: resolve(fourth), host: third });
+    publish(resolve(first), { appDir: resolve(fourth), host: third }, skipEdgeSync);
   } else {
-    throw new Error("Usage: bun run web:publish <fresh-build-dir> [--local <app-dir> | --ssh <host> <absolute-app-dir>]");
+    throw new Error("Usage: bun run web:publish <fresh-build-dir> [--local <app-dir> | --ssh <host> <absolute-app-dir>] [--no-edge-sync]");
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

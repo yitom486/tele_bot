@@ -1,9 +1,9 @@
 import {
+  ensureTelegramWebAppInit,
   getDeepLinkParams as getTelegramDeepLinkParams,
   getTelegramCacheUserKey,
   getTelegramInitData,
   haptic as telegramHaptic,
-  initTelegramWebApp,
   isDevBypassEnabled,
   isInsideTelegramWebApp,
   isTelegramFullscreen,
@@ -26,8 +26,18 @@ export function getHostPlatformName(): HostPlatformName {
   return "web";
 }
 
+let genericViewportHooked = false;
+
 function syncGenericViewport(): void {
   if (typeof window === "undefined" || typeof document === "undefined") return;
+  const tgViewport = (
+    window as unknown as {
+      Telegram?: { WebApp?: { viewportStableHeight?: number; viewportHeight?: number } };
+    }
+  ).Telegram?.WebApp;
+  if (typeof (tgViewport?.viewportStableHeight ?? tgViewport?.viewportHeight) === "number") {
+    return;
+  }
   const h = window.innerHeight;
   if (h > 0) {
     document.documentElement.style.setProperty("--tg-viewport-stable-height", `${Math.floor(h)}px`);
@@ -35,13 +45,15 @@ function syncGenericViewport(): void {
 }
 
 export function initHostPlatform(): void {
-  if (getHostPlatformName() === "telegram") {
-    initTelegramWebApp();
-    return;
-  }
   if (typeof window !== "undefined") {
     syncGenericViewport();
-    window.addEventListener("resize", syncGenericViewport);
+    if (!genericViewportHooked) {
+      genericViewportHooked = true;
+      window.addEventListener("resize", syncGenericViewport);
+    }
+  }
+  if (getHostPlatformName() === "telegram") {
+    ensureTelegramWebAppInit();
   }
 }
 

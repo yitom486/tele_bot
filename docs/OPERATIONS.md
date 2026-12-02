@@ -264,7 +264,7 @@ bun run web:publish "$artifact_dir" --ssh your-ssh-alias /absolute/path/to/tele_
 
 发布会复用目标机已有的相同文件，传输差异后逐文件校验 SHA-256，再切换 `webapp/dist`。同一份产物重复执行时会跳过发布，保留窗口也不会推进。
 
-仅发布 Mini App 静态文件时，切换 `webapp/dist` 后检查首页和 `/health` 即可；如果同时采用了**方案 2（Caddy 边缘静态托管）**，请顺手用 `rsync`（配合可选的 `zstd -19` / `gzip -9` 预压缩）将最新 `webapp/dist/` 同步至边缘服务器对应静态目录。后端代码或运行配置也有更新时，再执行 `bun run deploy:reload`。
+仅发布 Mini App 静态文件时，切换 `webapp/dist` 后检查首页和 `/health` 即可。若采用了**方案 2（Caddy 边缘静态托管）**，只需在 `~/.config/tele_bot/edge.conf`（可通过 `TELE_BOT_EDGE_CONF` 指定路径）配置对应站点的 `SITE_*_SRC` 源路径，或设置 `TELE_BOT_WEB_SYNC_CMD` 自定义钩子，之后每次执行 `bun run web:build`、`bun run web:publish` 或 `bun run deploy` 在切换 `webapp/dist` 后均会**自动触发边缘静态同步**（默认调用 `tele-bot-sync-edge <site>` 或配置文件中的 `EDGE_SYNC_CMD`）；如需临时跳过同步，附加 `--no-edge-sync` 参数或设置 `TELE_BOT_SKIP_EDGE_SYNC=1`。后端代码或运行配置也有更新时，再执行 `bun run deploy:reload`。
 
 > **提示**：首次启用热更新前需执行一次 `systemctl --user restart tele-bot.service` 让旧进程写入 `data/tele_bot.pid` 并加载 `SIGUSR2` 处理器；此后即使直接在 Telegram 对话里让 Agent 改代码并执行 `bun run deploy`，当前回合也能先把最终回复发回 Telegram 再平滑切换进程。
 

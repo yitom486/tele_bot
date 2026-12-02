@@ -384,8 +384,8 @@ const ThreadRoot: FC<{
         key={scrollerKey ?? "default"}
         navigation="rail"
         railFilter="user"
-        maxRailItems={16}
-        railItemSize={10}
+        maxRailItems={14}
+        railItemSize={7}
         followOutput
         followThreshold={72}
         followSignal={scrollToBottomSignal}

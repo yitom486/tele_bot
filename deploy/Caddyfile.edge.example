@@ -1,5 +1,12 @@
 # Portable Caddy v2 template for tele_bot Mini App static/dynamic split edge
 # Sync webapp/dist/ to /srv/tele-bot-webapp/agent/ (optionally with .zst/.gz sidecars)
+#
+# Optional global block when mobile 5G / VPN networks throttle or blackhole UDP 443 (HTTP/3):
+# {
+#     servers {
+#         protocols h1 h2
+#     }
+# }
 
 (tele_bot_site) {
     tls {

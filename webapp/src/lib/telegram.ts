@@ -76,6 +76,19 @@ export function mountTelegramBackButton(handler: () => void): () => void {
 
 const fullscreenListeners = new Set<(isFullscreen: boolean) => void>();
 const FULLSCREEN_PREF_KEY = "tele_bot:pref:fullscreen:v1";
+let telegramInitialized = false;
+let sdkLoadHooked = false;
+
+export function detectDarkFromBgHex(bgHex?: string): boolean | null {
+  if (!bgHex) return null;
+  const match = /^#?([0-9a-fA-F]{6})$/.exec(bgHex.replace(/\s+/g, ""));
+  if (!match) return null;
+  const rgbInt = parseInt(match[1], 16);
+  const r = (rgbInt >> 16) & 255;
+  const g = (rgbInt >> 8) & 255;
+  const b = rgbInt & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5;
+}
 
 function readFullscreenPreference(): boolean {
   if (typeof window === "undefined") return false;
@@ -174,8 +187,10 @@ export function syncTelegramViewport(): void {
 }
 
 export function initTelegramWebApp(): void {
+  if (telegramInitialized) return;
   const tg = getTg();
   if (!tg) return;
+  telegramInitialized = true;
   try {
     tg.ready?.();
     tg.expand?.();
@@ -211,6 +226,28 @@ export function initTelegramWebApp(): void {
   } catch {
     // ignore outside Telegram host
   }
+}
+
+export function ensureTelegramWebAppInit(): void {
+  if (getTg()) {
+    initTelegramWebApp();
+    notifyFullscreenListeners();
+    return;
+  }
+  if (typeof document === "undefined" || sdkLoadHooked) return;
+  const scriptEl = document.getElementById("tele-bot-tg-sdk");
+  if (!scriptEl) return;
+  sdkLoadHooked = true;
+  scriptEl.addEventListener(
+    "load",
+    () => {
+      if (getTg()) {
+        initTelegramWebApp();
+        notifyFullscreenListeners();
+      }
+    },
+    { once: true },
+  );
 }
 
 export function syncTelegramTheme(): void {
@@ -296,9 +333,20 @@ export function haptic(kind: "light" | "medium" | "success" | "error" = "light")
   }
 }
 
-export function isInsideTelegramWebApp(): boolean {
-  const tg = getTg();
-  return Boolean(tg && (tg.initData || (tg.platform && tg.platform !== "unknown")));
+export function isInsideTelegramWebApp(
+  win:
+    | {
+        Telegram?: { WebApp?: TelegramWebAppApi };
+        location?: { hash?: string };
+      }
+    | undefined = typeof window !== "undefined" ? window : undefined,
+): boolean {
+  const tg = win?.Telegram?.WebApp;
+  if (tg && (tg.initData || (tg.platform && tg.platform !== "unknown"))) {
+    return true;
+  }
+  const hash = win?.location?.hash ?? "";
+  return Boolean(parseTelegramHashInitData(hash).trim()) || /(?:^|[#&])tgWebAppPlatform=/.test(hash);
 }
 
 /**

@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { runPostWebPromoteEdgeSync } from "./web-edge-sync";
 
 export interface PromoteWebappReleaseOptions {
   webappDir: string;
@@ -231,6 +232,8 @@ function symlinkSyncRelative(target: string, linkPath: string): void {
 }
 
 if (import.meta.main) {
+  const skipEdgeSync = process.argv.slice(2).includes("--no-edge-sync");
+  const appDir = resolve(import.meta.dir, "../..");
   const webappDir = resolve(import.meta.dir, "../../webapp");
   const releasesDir = join(webappDir, ".releases");
   mkdirSync(releasesDir, { recursive: true });
@@ -264,4 +267,6 @@ if (import.meta.main) {
         `(retained ${res.retainedAssetCount} prior assets, pruned ${res.prunedReleases.length} old releases)`,
     );
   }
+
+  runPostWebPromoteEdgeSync({ appDir, skip: skipEdgeSync });
 }

@@ -227,7 +227,7 @@ export function PreviewRail({
       }}
       className={cn(
         "isolate relative flex w-full overflow-visible",
-        canScrub && "[@media(pointer:coarse)]:[--preview-rail-touch-slot:16px]",
+        canScrub && "[@media(pointer:coarse)]:[--preview-rail-touch-slot:9px]",
         isHorizontal
           ? "min-h-64 flex-col items-center justify-center"
           : "min-h-80",
