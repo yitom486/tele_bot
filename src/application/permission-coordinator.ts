@@ -20,7 +20,7 @@ import type {
 interface PendingPermissionEntry {
   token: string;
   sessionId: string;
-  options: Array<{ optionId: string; name: string }>;
+  options: Array<{ optionId: string; name: string; description?: string }>;
   resolve: (outcome: PermissionDecisionOutcome) => void;
   title: string;
   kind: string;
@@ -122,7 +122,7 @@ export class PermissionCoordinator implements PermissionBridgePort {
     if (!session) return { outcome: "cancelled" };
 
     const rawOptions = Array.isArray(req.params.options) ? req.params.options : [];
-    const parsedOptions: Array<{ optionId: string; name: string }> = [];
+    const parsedOptions: Array<{ optionId: string; name: string; description?: string }> = [];
     for (const item of rawOptions) {
       if (!item || typeof item !== "object") continue;
       const o = item as Record<string, unknown>;
@@ -134,7 +134,11 @@ export class PermissionCoordinator implements PermissionBridgePort {
             : null;
       if (!optionId) continue;
       const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : optionId;
-      parsedOptions.push({ optionId, name });
+      const description =
+        typeof o.description === "string" && o.description.trim()
+          ? o.description.trim().slice(0, 200)
+          : undefined;
+      parsedOptions.push({ optionId, name, ...(description ? { description } : {}) });
     }
 
     if (parsedOptions.length === 0) {

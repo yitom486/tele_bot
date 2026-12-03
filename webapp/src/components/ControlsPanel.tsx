@@ -1,7 +1,20 @@
-import { GitFork, Minimize2, RefreshCw, RotateCcw, Shield, Sparkles, Square, Zap } from "lucide-react";
+import { useState } from "react";
+import {
+  FileSearch,
+  GitFork,
+  Minimize2,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Sparkles,
+  Square,
+  Target,
+  Zap,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { ModelPicker } from "@/components/ModelPicker";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
@@ -25,6 +38,7 @@ function formatTokens(n: number): string {
 export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
   const stateQuery = useSessionState(sessionId, false);
   const view = stateQuery.data;
+  const [goalDraft, setGoalDraft] = useState("");
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const {
     updateConfig,
@@ -33,6 +47,8 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
     compactSession,
     rewindSession,
     forkSession,
+    setThreadGoal,
+    startCodeReview,
     stopTurn,
   } = useSessionMutations(sessionId);
 
@@ -365,6 +381,7 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
             {(view.capabilities.supportsCompact ||
               view.capabilities.supportsRewind ||
               view.capabilities.supportsFork ||
+              view.capabilities.supportsCodeReview ||
               view.capabilities.supportsNativeSteer) && (
               <div className="space-y-2 border-t border-border/60 pt-2.5">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -421,6 +438,20 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                       {forkSession.isPending ? "分叉中..." : "分叉会话"}
                     </Button>
                   )}
+                  {view.capabilities.supportsCodeReview && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={startCodeReview.isPending || view.isTurnRunning}
+                      onClick={() => {
+                        haptic("medium");
+                        startCodeReview.mutate({ type: "uncommittedChanges" });
+                      }}
+                    >
+                      <FileSearch className="h-3 w-3" />
+                      {startCodeReview.isPending ? "评审中..." : "代码评审"}
+                    </Button>
+                  )}
                 </div>
                 {compactSession.isError && (
                   <div className="text-[11px] text-destructive">
@@ -435,6 +466,77 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                 {forkSession.isError && (
                   <div className="text-[11px] text-destructive">
                     分叉失败：{(forkSession.error as Error).message}
+                  </div>
+                )}
+                {startCodeReview.isError && (
+                  <div className="text-[11px] text-destructive">
+                    代码评审启动失败：{(startCodeReview.error as Error).message}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {view.capabilities.supportsThreadGoal && (
+              <div className="space-y-2 border-t border-border/60 pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1 font-medium text-foreground">
+                    <Target className="h-3.5 w-3.5 text-primary" /> 线程目标 (Thread Goal)
+                  </span>
+                  {view.threadGoal?.status && (
+                    <Badge variant="outline" className="text-[10px]">
+                      {view.threadGoal.status}
+                    </Badge>
+                  )}
+                </div>
+                {view.threadGoal ? (
+                  <div className="rounded-md bg-secondary/60 p-2 text-xs text-foreground">
+                    {view.threadGoal.objective}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-muted-foreground">尚未设置线程目标</div>
+                )}
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={goalDraft}
+                    onChange={(e) => setGoalDraft(e.target.value)}
+                    placeholder="输入新的线程目标..."
+                    className="h-8 text-xs"
+                  />
+                  <Button
+                    size="sm"
+                    variant="default"
+                    className="h-8 shrink-0"
+                    disabled={setThreadGoal.isPending || !goalDraft.trim()}
+                    onClick={() => {
+                      const next = goalDraft.trim();
+                      if (!next) return;
+                      haptic("medium");
+                      setThreadGoal.mutate(
+                        { objective: next },
+                        { onSuccess: () => setGoalDraft("") },
+                      );
+                    }}
+                  >
+                    设置
+                  </Button>
+                  {view.threadGoal && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 shrink-0"
+                      disabled={setThreadGoal.isPending}
+                      onClick={() => {
+                        haptic("light");
+                        setThreadGoal.mutate({ clear: true });
+                      }}
+                    >
+                      清除
+                    </Button>
+                  )}
+                </div>
+                {setThreadGoal.isError && (
+                  <div className="text-[11px] text-destructive">
+                    目标操作失败：{(setThreadGoal.error as Error).message}
                   </div>
                 )}
               </div>

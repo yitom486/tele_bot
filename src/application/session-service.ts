@@ -38,9 +38,11 @@ import type {
   ConnectionStatusDto,
   QueuedPromptDto,
   QuotaInfoDto,
+  ReviewTargetDto,
   RuntimeEntryDto,
   SessionRuntimeViewDto,
   SessionSummaryDto,
+  ThreadGoalDto,
   ToolTraceItemDto,
   TurnRecordDto,
 } from "../shared/contracts";
@@ -125,12 +127,15 @@ function toSessionRuntimeViewDto(view: SessionRuntimeSnapshot): SessionRuntimeVi
         : {}),
       ...(view.capabilities.supportsRewind ? { supportsRewind: true } : {}),
       ...(view.capabilities.supportsFork ? { supportsFork: true } : {}),
+      ...(view.capabilities.supportsThreadGoal ? { supportsThreadGoal: true } : {}),
+      ...(view.capabilities.supportsCodeReview ? { supportsCodeReview: true } : {}),
     },
     configOptions: view.configOptions,
     meta: view.meta,
     availableCommands: view.availableCommands,
     quota: view.quota,
     contextUsage: view.contextUsage,
+    threadGoal: view.threadGoal ?? null,
     lastError: view.lastError,
   };
 }
@@ -763,6 +768,66 @@ export class SessionService implements SessionUseCases {
         ? undefined
         : { code: openRes.error.code, message: openRes.error.message },
     };
+  }
+
+  async getThreadGoal(
+    sessionId: string,
+  ): Promise<
+    { ok: true; goal: ThreadGoalDto | null; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }
+  > {
+    if (!this.deps.runtime.getThreadGoal) {
+      return { ok: false, error: "当前运行时不支持线程目标" };
+    }
+    const res = await this.deps.runtime.getThreadGoal(sessionId);
+    if (!res.ok) return { ok: false, error: res.error.message };
+    return { ok: true, goal: res.value, view: this.deps.runtime.getRuntimeView(sessionId) };
+  }
+
+  async setThreadGoal(
+    sessionId: string,
+    options: { objective: string; status?: string; tokenBudget?: number | null },
+  ): Promise<
+    { ok: true; goal: ThreadGoalDto | null; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }
+  > {
+    if (!this.deps.runtime.setThreadGoal) {
+      return { ok: false, error: "当前运行时不支持设置线程目标" };
+    }
+    const res = await this.deps.runtime.setThreadGoal(sessionId, options);
+    if (!res.ok) return { ok: false, error: res.error.message };
+    const view = this.deps.runtime.getRuntimeView(sessionId);
+    this.deps.eventBus.emit({ type: "session.updated", sessionId });
+    return { ok: true, goal: res.value, view };
+  }
+
+  async clearThreadGoal(
+    sessionId: string,
+  ): Promise<
+    { ok: true; cleared: boolean; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }
+  > {
+    if (!this.deps.runtime.clearThreadGoal) {
+      return { ok: false, error: "当前运行时不支持清除线程目标" };
+    }
+    const res = await this.deps.runtime.clearThreadGoal(sessionId);
+    if (!res.ok) return { ok: false, error: res.error.message };
+    const view = this.deps.runtime.getRuntimeView(sessionId);
+    this.deps.eventBus.emit({ type: "session.updated", sessionId });
+    return { ok: true, cleared: res.value.cleared, view };
+  }
+
+  async startCodeReview(
+    sessionId: string,
+    target: ReviewTargetDto,
+  ): Promise<
+    { ok: true; view: SessionRuntimeSnapshot | null; detail?: unknown } | { ok: false; error: string }
+  > {
+    if (!this.deps.runtime.startCodeReview) {
+      return { ok: false, error: "当前运行时不支持原生代码评审" };
+    }
+    const res = await this.deps.runtime.startCodeReview(sessionId, target);
+    if (!res.ok) return { ok: false, error: res.error.message };
+    const view = this.deps.runtime.getRuntimeView(sessionId);
+    this.deps.eventBus.emit({ type: "session.updated", sessionId });
+    return { ok: true, view, detail: res.value };
   }
 
   async archiveSession(sessionId: string): Promise<SessionRecord | null> {

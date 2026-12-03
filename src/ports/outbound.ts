@@ -36,7 +36,9 @@ import type {
   PendingPermissionDto,
   QueuedPromptDto,
   QuotaInfoDto,
+  ReviewTargetDto,
   RuntimeEntryDto,
+  ThreadGoalDto,
   WorkspaceBrowseResponseDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
@@ -152,6 +154,16 @@ export interface AgentRuntimePort {
       beforeTurnId?: string;
     },
   ): Promise<DomainResult<{ acpSessionId: string }>>;
+  getThreadGoal?(sessionId: string): Promise<DomainResult<ThreadGoalDto | null>>;
+  setThreadGoal?(
+    sessionId: string,
+    options: { objective: string; status?: string; tokenBudget?: number | null },
+  ): Promise<DomainResult<ThreadGoalDto | null>>;
+  clearThreadGoal?(sessionId: string): Promise<DomainResult<{ cleared: boolean }>>;
+  startCodeReview?(
+    sessionId: string,
+    target: ReviewTargetDto,
+  ): Promise<DomainResult<unknown>>;
   cancelTurn(sessionId: string): Promise<DomainResult<void>>;
   setConfigOption(
     sessionId: string,

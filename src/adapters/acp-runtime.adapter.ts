@@ -11,7 +11,7 @@ import type {
   TurnEventSink,
 } from "../domain/models";
 import type { AgentRuntimePort } from "../ports/outbound";
-import type { QuotaInfoDto, RuntimeEntryDto } from "../shared/contracts";
+import type { QuotaInfoDto, ReviewTargetDto, RuntimeEntryDto, ThreadGoalDto } from "../shared/contracts";
 
 /**
  * Driven adapter exposing multi-runtime ACP management via `AgentRuntimePort`.
@@ -96,6 +96,25 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
     },
   ): Promise<DomainResult<{ acpSessionId: string }>> {
     return this.sessionManager.forkSession(sessionId, options);
+  }
+
+  getThreadGoal(sessionId: string): Promise<DomainResult<ThreadGoalDto | null>> {
+    return this.sessionManager.getThreadGoal(sessionId);
+  }
+
+  setThreadGoal(
+    sessionId: string,
+    options: { objective: string; status?: string; tokenBudget?: number | null },
+  ): Promise<DomainResult<ThreadGoalDto | null>> {
+    return this.sessionManager.setThreadGoal(sessionId, options);
+  }
+
+  clearThreadGoal(sessionId: string): Promise<DomainResult<{ cleared: boolean }>> {
+    return this.sessionManager.clearThreadGoal(sessionId);
+  }
+
+  startCodeReview(sessionId: string, target: ReviewTargetDto): Promise<DomainResult<unknown>> {
+    return this.sessionManager.startCodeReview(sessionId, target);
   }
 
   cancelTurn(sessionId: string): Promise<DomainResult<void>> {

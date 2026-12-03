@@ -69,6 +69,8 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
       `- \`/compact [重点说明]\` — 主动压缩当前会话上下文（原生运行时支持）`,
       `- \`/rewind [轮数]\` — 回退历史轮次/检查点（原生运行时支持）`,
       `- \`/fork [新标题]\` — 从当前会话分叉出独立新会话/话题（支持分叉的运行时可用）`,
+      `- \`/goal [目标内容 | clear]\` — 查看、设置或清除 Codex 线程目标`,
+      `- \`/review [base <分支> | commit <sha> | 说明]\` — 启动 Codex 原生代码评审（默认审查未提交变更）`,
       `- \`/queue [clear]\` — 查看或清空当前会话的持久化排队队列`,
       `- \`/auth\` — 查看当前运行时认证状态与登录方法`,
       `- \`/archive\` — 关闭并归档当前话题会话`,
@@ -395,6 +397,102 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
         preferRich: config.telegram.preferRichMessages,
       });
     }
+  });
+
+  bot.command("goal", async (ctx) => {
+    const session = await requireCurrentSession(ctx);
+    if (!session) return;
+    const raw = ctx.match?.trim() ?? "";
+    if (!raw) {
+      const res = await sessionService.getThreadGoal(session.id);
+      if (!res.ok) {
+        await sendRichMessageSafe(bot.api, {
+          chatId: ctx.chat.id,
+          threadId: getThreadId(ctx),
+          richMessage: { markdown: `⚠️ 无法读取线程目标：${res.error}` },
+          fallbackPlain: `⚠️ 无法读取线程目标：${res.error}`,
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
+      }
+      const msg = res.goal
+        ? `🎯 **当前线程目标**（${res.goal.status ?? "active"}）：\n${res.goal.objective}`
+        : "🎯 当前线程尚未设置目标。发送 `/goal <目标内容>` 即可设置。";
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: msg },
+        fallbackPlain: msg.replace(/[*`]/g, ""),
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+
+    if (raw.toLowerCase() === "clear") {
+      const res = await sessionService.clearThreadGoal(session.id);
+      const msg = res.ok ? "🎯 已清除当前线程目标。" : `⚠️ 无法清除线程目标：${res.error}`;
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: msg },
+        fallbackPlain: msg,
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+
+    const res = await sessionService.setThreadGoal(session.id, { objective: raw });
+    const msg = res.ok
+      ? `🎯 已设置线程目标：\n${res.goal?.objective ?? raw}`
+      : `⚠️ 无法设置线程目标：${res.error}`;
+    await sendRichMessageSafe(bot.api, {
+      chatId: ctx.chat.id,
+      threadId: getThreadId(ctx),
+      richMessage: { markdown: msg },
+      fallbackPlain: msg,
+      preferRich: config.telegram.preferRichMessages,
+    });
+  });
+
+  bot.command("review", async (ctx) => {
+    const session = await requireCurrentSession(ctx);
+    if (!session) return;
+    const raw = ctx.match?.trim() ?? "";
+    let target:
+      | { type: "uncommittedChanges" }
+      | { type: "baseBranch"; branch: string }
+      | { type: "commit"; sha: string }
+      | { type: "custom"; instructions: string };
+
+    if (!raw || raw.toLowerCase() === "uncommitted") {
+      target = { type: "uncommittedChanges" };
+    } else if (/^base\s+\S+/i.test(raw)) {
+      target = { type: "baseBranch", branch: raw.replace(/^base\s+/i, "").trim() };
+    } else if (/^commit\s+\S+/i.test(raw)) {
+      target = { type: "commit", sha: raw.replace(/^commit\s+/i, "").trim() };
+    } else {
+      target = { type: "custom", instructions: raw };
+    }
+
+    const res = await sessionService.startCodeReview(session.id, target);
+    const label =
+      target.type === "uncommittedChanges"
+        ? "未提交变更"
+        : target.type === "baseBranch"
+          ? `对比分支 ${target.branch}`
+          : target.type === "commit"
+            ? `提交 ${target.sha}`
+            : `自定义：${target.instructions.slice(0, 60)}`;
+    const msg = res.ok
+      ? `🔎 已启动 Codex 原生代码评审（${label}）。`
+      : `⚠️ 无法启动代码评审：${res.error}`;
+    await sendRichMessageSafe(bot.api, {
+      chatId: ctx.chat.id,
+      threadId: getThreadId(ctx),
+      richMessage: { markdown: msg },
+      fallbackPlain: msg,
+      preferRich: config.telegram.preferRichMessages,
+    });
   });
 
   bot.command("queue", async (ctx) => {

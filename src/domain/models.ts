@@ -12,6 +12,8 @@ import type {
   PermissionSecurityWarningDto,
   PrincipalId,
   QuotaInfoDto,
+  ReviewTargetDto,
+  ThreadGoalDto,
   ToolTraceItemDto,
   TurnAttachmentDto,
   TurnOutputImageDto,
@@ -88,7 +90,7 @@ export interface PermissionPromptPayload {
   nonAutoApprovable?: boolean;
   securityWarning?: PermissionSecurityWarningDto;
   preview?: string;
-  options: Array<{ optionId: string; name: string }>;
+  options: Array<{ optionId: string; name: string; description?: string }>;
 }
 
 export type PermissionDecisionOutcome =
@@ -333,6 +335,7 @@ export type NormalizedAgentEvent =
       kind?: string;
       status?: string;
       detail?: string;
+      detailDelta?: string;
     }
   | {
       type: "plan_update";
@@ -356,6 +359,12 @@ export type NormalizedAgentEvent =
       childActivity?: string;
       started?: boolean;
       tokens?: number;
+    }
+  | {
+      type: "thread_goal_updated";
+      sessionId: string;
+      state: string;
+      goal: ThreadGoalDto | null;
     }
   | { type: "notice"; sessionId: string; text: string; level?: string; resetsAt?: number }
   | { type: "unknown"; sessionId: string; kind: string; raw: Record<string, unknown> };
@@ -453,6 +462,8 @@ export interface SessionRuntimeSnapshot {
     supportsCompactionInstructions?: boolean;
     supportsRewind?: boolean;
     supportsFork?: boolean;
+    supportsThreadGoal?: boolean;
+    supportsCodeReview?: boolean;
     authMethods?: DomainAuthMethod[];
   };
   configOptions: AcpConfigOptionDto[];
@@ -468,6 +479,7 @@ export interface SessionRuntimeSnapshot {
   availableCommands: AvailableCommandInfo[];
   quota: QuotaInfoDto | null;
   contextUsage: ContextUsageDto | null;
+  threadGoal?: ThreadGoalDto | null;
   lastActivityAt: number;
   lastError?: string;
 }

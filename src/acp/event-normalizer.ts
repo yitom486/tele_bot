@@ -1,9 +1,45 @@
 import type { AcpAvailableCommand, AcpSessionEvent } from "@yitom/acp-client";
 import { parseAcpConfigOptions } from "@yitom/acp-client";
 import type { NormalizedAgentEvent } from "../domain/models";
+import type { ThreadGoalDto } from "../shared/contracts";
 import { extractTextFromContent } from "./compatibility";
 
 export type { NormalizedAgentEvent };
+
+export function parseThreadGoalObject(rawGoal: unknown): ThreadGoalDto | null {
+  if (!rawGoal) return null;
+  if (typeof rawGoal === "string") {
+    const trimmed = rawGoal.trim();
+    return trimmed ? { objective: trimmed } : null;
+  }
+  if (typeof rawGoal !== "object" || Array.isArray(rawGoal)) return null;
+  const g = rawGoal as Record<string, unknown>;
+  const objective =
+    typeof g.objective === "string" && g.objective.trim()
+      ? g.objective.trim()
+      : extractTextFromContent(g.title ?? g.text ?? g.description ?? "").trim();
+  if (!objective) return null;
+  return {
+    objective,
+    ...(typeof g.status === "string" ? { status: g.status } : {}),
+    ...(typeof g.tokenBudget === "number" || g.tokenBudget === null
+      ? { tokenBudget: g.tokenBudget as number | null }
+      : {}),
+    ...(typeof g.tokensUsed === "number" ? { tokensUsed: g.tokensUsed } : {}),
+    ...(typeof g.timeUsedSeconds === "number" ? { timeUsedSeconds: g.timeUsedSeconds } : {}),
+  };
+}
+
+function extractRawOutputDelta(update: Record<string, unknown>): string | undefined {
+  const ro = update.rawOutput;
+  if (!ro || typeof ro !== "object" || Array.isArray(ro)) return undefined;
+  const rec = ro as Record<string, unknown>;
+  const keys = Object.keys(rec);
+  if (keys.length === 1 && keys[0] === "delta" && typeof rec.delta === "string" && rec.delta.length > 0) {
+    return rec.delta;
+  }
+  return undefined;
+}
 
 const MAX_TOOL_TITLE_CHARS = 92;
 
@@ -174,6 +210,7 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
     case "tool_call_update": {
       const toolCallId = typeof u.toolCallId === "string" ? u.toolCallId : String(u.id ?? "");
       const compacted = typeof u.title === "string" ? compactToolTitle(u.title) : null;
+      const detailDelta = extractRawOutputDelta(u);
       return {
         type: "tool_call_update",
         sessionId,
@@ -181,21 +218,36 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
         title: compacted?.title,
         kind: typeof u.kind === "string" ? u.kind : undefined,
         status: typeof u.status === "string" ? u.status : undefined,
-        detail: extractToolDetail(u) ?? compacted?.overflowDetail,
+        ...(detailDelta
+          ? { detailDelta }
+          : { detail: extractToolDetail(u) ?? compacted?.overflowDetail }),
       };
     }
 
     case "plan":
     case "plan_update": {
-      const entries = Array.isArray(u.entries)
+      // Codex `item/plan/delta` streams incremental text deltas instead of structured entries
+      if (typeof u.delta === "string" && !Array.isArray(u.entries) && !Array.isArray(u.plan)) {
+        return u.delta ? { type: "thought_delta", sessionId, text: u.delta } : null;
+      }
+      const rawSteps = Array.isArray(u.entries)
         ? u.entries
-            .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === "object"))
-            .map((e) => ({
-              content: typeof e.content === "string" ? e.content : String(e.title ?? ""),
-              status: typeof e.status === "string" ? e.status : "pending",
-              priority: typeof e.priority === "string" ? e.priority : undefined,
-            }))
-        : [];
+        : Array.isArray(u.plan)
+          ? u.plan
+          : [];
+      const entries = rawSteps
+        .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === "object"))
+        .map((e) => ({
+          content:
+            typeof e.content === "string"
+              ? e.content
+              : typeof e.step === "string"
+                ? e.step
+                : String(e.title ?? ""),
+          status: typeof e.status === "string" ? e.status : "pending",
+          priority: typeof e.priority === "string" ? e.priority : undefined,
+        }))
+        .filter((e) => e.content.length > 0);
       return { type: "plan_update", sessionId, entries };
     }
 
@@ -281,25 +333,14 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
     }
 
     case "thread_goal": {
-      const rawGoal = u.goal;
-      const goal =
-        typeof rawGoal === "string"
-          ? rawGoal.trim()
-          : rawGoal && typeof rawGoal === "object"
-            ? extractTextFromContent(
-                (rawGoal as Record<string, unknown>).title ??
-                  (rawGoal as Record<string, unknown>).text ??
-                  (rawGoal as Record<string, unknown>).description ??
-                  rawGoal,
-              ).trim()
-            : "";
-      const state = typeof u.state === "string" ? u.state.trim() : "";
-      if (!goal) return null;
+      const state = typeof u.state === "string" ? u.state.trim() : "set";
+      const goal = state === "cleared" ? null : parseThreadGoalObject(u.goal);
+      if (state !== "cleared" && !goal) return null;
       return {
-        type: "notice",
+        type: "thread_goal_updated",
         sessionId,
-        text: state ? `🎯 目标 (${state})：${goal}` : `🎯 目标：${goal}`,
-        level: "info",
+        state,
+        goal,
       };
     }
 
@@ -401,24 +442,14 @@ export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgen
     }
 
     case "thread_goal": {
-      const rawGoal: unknown = event.goal;
-      const goal =
-        typeof rawGoal === "string"
-          ? rawGoal.trim()
-          : rawGoal && typeof rawGoal === "object"
-            ? extractTextFromContent(
-                (rawGoal as Record<string, unknown>).title ??
-                  (rawGoal as Record<string, unknown>).text ??
-                  (rawGoal as Record<string, unknown>).description ??
-                  rawGoal,
-              ).trim()
-            : "";
-      if (!goal) return null;
+      const state = event.state || "set";
+      const goal = state === "cleared" ? null : parseThreadGoalObject(event.goal);
+      if (state !== "cleared" && !goal) return null;
       return {
-        type: "notice",
+        type: "thread_goal_updated",
         sessionId: event.sessionId,
-        text: event.state ? `🎯 目标 (${event.state})：${goal}` : `🎯 目标：${goal}`,
-        level: "info",
+        state,
+        goal,
       };
     }
 

@@ -276,6 +276,24 @@ export function useSessionMutations(sessionId: string | null) {
     },
   });
 
+  const setThreadGoal = useMutation({
+    mutationFn: (payload: Parameters<typeof api.setThreadGoal>[1]) =>
+      api.setThreadGoal(sessionId!, payload),
+    onSuccess: (res) => {
+      if (sessionId && res.view) qc.setQueryData(["session-state", sessionId], res.view);
+      invalidateSession();
+    },
+  });
+
+  const startCodeReview = useMutation({
+    mutationFn: (target?: Parameters<typeof api.startCodeReview>[1]) =>
+      api.startCodeReview(sessionId!, target),
+    onSuccess: (res) => {
+      if (sessionId && res.view) qc.setQueryData(["session-state", sessionId], res.view);
+      invalidateSession();
+    },
+  });
+
   const stopTurn = useMutation({
     mutationFn: () => api.stopTurn(sessionId!),
     onSuccess: () => invalidateSession(),
@@ -341,6 +359,8 @@ export function useSessionMutations(sessionId: string | null) {
     compactSession,
     rewindSession,
     forkSession,
+    setThreadGoal,
+    startCodeReview,
     stopTurn,
     sendPrompt,
     cancelQueuedPrompt,

@@ -54,6 +54,32 @@ const ForkSessionBodySchema = z.object({
   beforeTurnId: z.string().trim().min(1).optional(),
 });
 
+const ThreadGoalBodySchema = z
+  .object({
+    objective: z.string().trim().min(1).max(2000).optional(),
+    clear: z.boolean().optional(),
+    status: z.string().trim().min(1).max(40).optional(),
+    tokenBudget: z.number().int().positive().nullable().optional(),
+  })
+  .refine((v) => v.clear === true || Boolean(v.objective), {
+    message: "objective or clear=true is required",
+  });
+
+const ReviewTargetSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("uncommittedChanges") }),
+  z.object({ type: z.literal("baseBranch"), branch: z.string().trim().min(1).max(200) }),
+  z.object({
+    type: z.literal("commit"),
+    sha: z.string().trim().min(4).max(64),
+    title: z.string().trim().max(200).nullable().optional(),
+  }),
+  z.object({ type: z.literal("custom"), instructions: z.string().trim().min(1).max(2000) }),
+]);
+
+const StartReviewBodySchema = z.object({
+  target: ReviewTargetSchema.optional(),
+});
+
 const RespondPermissionBodySchema = z
   .object({
     optionId: z.string().trim().min(1).optional(),
@@ -205,6 +231,48 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
       topicCreated: res.topicCreated,
       ...(res.openError ? { openError: res.openError } : {}),
     });
+  });
+
+  route.get("/sessions/:id/goal", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const res = await sessionUseCases.getThreadGoal(session.id);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({ ok: true, goal: res.goal, view: res.view });
+  });
+
+  route.post("/sessions/:id/goal", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const body = await parseJsonBody(c, ThreadGoalBodySchema);
+    if (body.clear) {
+      const res = await sessionUseCases.clearThreadGoal(session.id);
+      if (!res.ok) return c.json({ ok: false, error: res.error }, 400);
+      return c.json({ ok: true, cleared: res.cleared, goal: null, view: res.view });
+    }
+    const res = await sessionUseCases.setThreadGoal(session.id, {
+      objective: body.objective!,
+      status: body.status,
+      tokenBudget: body.tokenBudget,
+    });
+    if (!res.ok) return c.json({ ok: false, error: res.error }, 400);
+    return c.json({ ok: true, goal: res.goal, view: res.view });
+  });
+
+  route.post("/sessions/:id/review", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const body = await parseOptionalJsonBody(c, StartReviewBodySchema);
+    const res = await sessionUseCases.startCodeReview(
+      session.id,
+      body.target ?? { type: "uncommittedChanges" },
+    );
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({ ok: true, view: res.view, detail: res.detail });
   });
 
   route.post("/sessions/:id/stop", async (c) => {

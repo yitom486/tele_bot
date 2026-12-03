@@ -81,6 +81,12 @@ export interface PermissionSecurityWarningDto {
   message?: string;
 }
 
+export interface PendingPermissionOptionDto {
+  optionId: string;
+  name: string;
+  description?: string;
+}
+
 export interface PendingPermissionDto {
   token: string;
   sessionId: string;
@@ -90,9 +96,23 @@ export interface PendingPermissionDto {
   nonAutoApprovable?: boolean;
   securityWarning?: PermissionSecurityWarningDto;
   preview?: string;
-  options: Array<{ optionId: string; name: string }>;
+  options: PendingPermissionOptionDto[];
   createdAt: number;
 }
+
+export interface ThreadGoalDto {
+  objective: string;
+  status?: string;
+  tokenBudget?: number | null;
+  tokensUsed?: number;
+  timeUsedSeconds?: number;
+}
+
+export type ReviewTargetDto =
+  | { type: "uncommittedChanges" }
+  | { type: "baseBranch"; branch: string }
+  | { type: "commit"; sha: string; title?: string | null }
+  | { type: "custom"; instructions: string };
 
 export type RuntimeSupportTierDto = "tier1-verified" | "tier2-contract" | "experimental";
 
@@ -234,6 +254,8 @@ export interface SessionRuntimeViewDto {
     supportsCompactionInstructions?: boolean;
     supportsRewind?: boolean;
     supportsFork?: boolean;
+    supportsThreadGoal?: boolean;
+    supportsCodeReview?: boolean;
   };
   configOptions: AcpConfigOptionDto[];
   meta: {
@@ -248,6 +270,7 @@ export interface SessionRuntimeViewDto {
   availableCommands?: AvailableCommandDto[];
   quota: QuotaInfoDto | null;
   contextUsage: ContextUsageDto | null;
+  threadGoal?: ThreadGoalDto | null;
   lastError?: string;
 }
 

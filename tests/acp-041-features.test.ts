@@ -159,10 +159,10 @@ describe("@yitom/acp-client@0.4.1 integration", () => {
         update: { sessionUpdate: "thread_goal", state: "active", goal: "Ship 0.4.1 integration" },
       }),
     ).toEqual({
-      type: "notice",
+      type: "thread_goal_updated",
       sessionId: "s1",
-      text: "🎯 目标 (active)：Ship 0.4.1 integration",
-      level: "info",
+      state: "active",
+      goal: { objective: "Ship 0.4.1 integration" },
     });
 
     const sub = normalizeSessionUpdate({
@@ -835,6 +835,223 @@ describe("@yitom/acp-client@0.4.1 integration", () => {
     expect(forked.record.id).not.toBe(source.id);
     expect(forked.record.acpSessionId).toBe("acp-forked-99");
     expect(forked.record.customTitle).toBe("Alt Plan");
+
+    await sessionManager.disposeAll();
+    db.close();
+  });
+
+  test("Codex native polish: streams rawOutput.delta incrementally, parses Codex plan & plan delta, preserves option description, and runs /goal + /review RPCs", async () => {
+    // 1. Codex incremental outputDelta + TurnStreamCoordinator append
+    const d1 = normalizeSessionUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "cmd-stream-1",
+        status: "in_progress",
+        rawOutput: { delta: "step 1 ok\n" },
+      },
+    });
+    const d2 = normalizeSessionUpdate({
+      sessionId: "s1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "cmd-stream-1",
+        status: "in_progress",
+        rawOutput: { delta: "step 2 ok\n" },
+      },
+    });
+    expect(d1).toMatchObject({ type: "tool_call_update", detailDelta: "step 1 ok\n" });
+
+    const deltas: any[] = [];
+    const coord = new TurnStreamCoordinator({
+      view: {
+        record: { id: "sess-codex", showThinking: true, showTools: true, approvalMode: "auto_all" },
+        runtimeName: "Codex (Native)",
+        meta: { modelLabel: "gpt-5", thinkingLabel: "high", modeLabel: "default" },
+        contextUsage: null,
+      } as any,
+      userPrompt: "run tests",
+      onLiveDelta: (d) => deltas.push(d),
+    });
+    if (d1) coord.onEvent(d1);
+    if (d2) coord.onEvent(d2);
+    expect(deltas[deltas.length - 1]?.tools?.[0]?.detail).toBe("step 1 ok\nstep 2 ok\n");
+
+    // 2. Codex TurnPlanUpdatedNotification (plan: [{ step, status }]) + PlanDeltaNotification
+    expect(
+      normalizeSessionUpdate({
+        sessionId: "s1",
+        update: {
+          sessionUpdate: "plan",
+          plan: [
+            { step: "Inspect schemas", status: "completed" },
+            { step: "Add RPC routes", status: "in_progress" },
+          ],
+        },
+      }),
+    ).toEqual({
+      type: "plan_update",
+      sessionId: "s1",
+      entries: [
+        { content: "Inspect schemas", status: "completed", priority: undefined },
+        { content: "Add RPC routes", status: "in_progress", priority: undefined },
+      ],
+    });
+    expect(
+      normalizeSessionUpdate({
+        sessionId: "s1",
+        update: { sessionUpdate: "plan", delta: "Refining plan..." },
+      }),
+    ).toEqual({
+      type: "thought_delta",
+      sessionId: "s1",
+      text: "Refining plan...",
+    });
+
+    // 3. Option description preserved through PermissionCoordinator
+    const { db, repo } = createSqliteRepository(":memory:");
+    const config = makeBaseConfig();
+    const eventBus = new AppEventBus();
+    const permCoordinator = new PermissionCoordinator({ repo, eventBus });
+
+    const rpcCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const sessionManager = new SessionManager(
+      config,
+      repo,
+      { onPermissionPrompt: (req) => permCoordinator.promptUser(req) },
+      (): AcpClientLike => ({
+        isConnected: true,
+        currentStatus: "connected",
+        initializeResponse: { protocolVersion: 1, agentCapabilities: {} } as any,
+        resourceReport: null,
+        connect: async () => ({
+          ok: true,
+          value: { status: "connected", init: { protocolVersion: 1, agentCapabilities: {} } as any },
+        }),
+        createSession: async () => ({
+          ok: true,
+          value: {
+            sessionId: "codex-thread-42",
+            restoreMethod: "new",
+            configOptions: [],
+            availableCommands: [],
+            prompt: async () => ({ ok: true, value: {} }),
+            cancel: async () => ({ ok: true, value: undefined }),
+            setConfigOption: async () => ({ ok: true, value: {} }),
+            getQuota: async () => null,
+          } as unknown as AcpSessionHandle,
+        }),
+        requestAgent: async (method: string, params?: Record<string, unknown>) => {
+          rpcCalls.push({ method, params });
+          if (method === "thread/goal/set") {
+            return {
+              ok: true,
+              value: { goal: { objective: String(params?.objective ?? ""), status: "active" } },
+            };
+          }
+          if (method === "thread/goal/get") {
+            return {
+              ok: true,
+              value: { goal: { objective: "Ship review", status: "active" } },
+            };
+          }
+          if (method === "thread/goal/clear") {
+            return { ok: true, value: { cleared: true } };
+          }
+          if (method === "review/start") {
+            return { ok: true, value: { started: true } };
+          }
+          return { ok: false, error: { code: "ACP_UNSUPPORTED", message: "unsupported" } };
+        },
+        getQuota: async () => null,
+        getAvailableCommands: () => [],
+        disconnect: async () => undefined,
+      }),
+    );
+
+    const runtime = new AcpRuntimeAdapter(config, sessionManager);
+    const sessionService = new SessionService({
+      config,
+      repo,
+      runtime,
+      workspace: new LocalWorkspaceFsAdapter(config),
+      eventBus,
+    });
+
+    const record = repo.createSessionRecord({
+      chatId: 1,
+      threadId: 0,
+      ownerUserId: 1,
+      runtimeId: "codex-native",
+      workspaceRoot: process.cwd(),
+      title: "Codex Native RPCs",
+    });
+
+    // Verify option description on interactive question
+    const ac = new AbortController();
+    const p = permCoordinator.promptUser({
+      sessionId: record.id,
+      toolCall: { id: "interaction_9", title: "Pick DB", kind: "other" },
+      params: {
+        options: [
+          { optionId: "sqlite", name: "SQLite", description: "Embedded zero-config file DB" },
+          { optionId: "pg", name: "Postgres", description: "Networked relational server" },
+        ],
+      },
+      signal: ac.signal,
+      requestKind: "question",
+      nonAutoApprovable: true,
+    });
+    const pending = permCoordinator.listPendingForSession(record.id);
+    expect(pending[0]?.options[0]?.description).toBe("Embedded zero-config file DB");
+    permCoordinator.resolvePermission(pending[0]!.token, { optionId: "sqlite" });
+    expect(await p).toEqual({ outcome: "selected", optionId: "sqlite" });
+
+    // Verify /goal set, get, clear & /review RPC payloads match Codex 0.173.0 schema
+    const setRes = await sessionService.setThreadGoal(record.id, { objective: "Ship review" });
+    expect(setRes.ok).toBe(true);
+    if (setRes.ok) {
+      expect(setRes.goal?.objective).toBe("Ship review");
+      expect(setRes.view?.threadGoal?.objective).toBe("Ship review");
+    }
+
+    const getRes = await sessionService.getThreadGoal(record.id);
+    expect(getRes.ok).toBe(true);
+
+    const clearRes = await sessionService.clearThreadGoal(record.id);
+    expect(clearRes.ok).toBe(true);
+    if (clearRes.ok) {
+      expect(clearRes.view?.threadGoal).toBeNull();
+    }
+
+    const revRes = await sessionService.startCodeReview(record.id, {
+      type: "baseBranch",
+      branch: "main",
+    });
+    expect(revRes.ok).toBe(true);
+
+    expect(rpcCalls).toEqual([
+      {
+        method: "thread/goal/set",
+        params: { threadId: "codex-thread-42", origin: "user", objective: "Ship review" },
+      },
+      {
+        method: "thread/goal/get",
+        params: { threadId: "codex-thread-42" },
+      },
+      {
+        method: "thread/goal/clear",
+        params: { threadId: "codex-thread-42", origin: "user" },
+      },
+      {
+        method: "review/start",
+        params: {
+          threadId: "codex-thread-42",
+          target: { type: "baseBranch", branch: "main" },
+          delivery: "inline",
+        },
+      },
+    ]);
 
     await sessionManager.disposeAll();
     db.close();

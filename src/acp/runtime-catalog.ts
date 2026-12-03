@@ -33,9 +33,14 @@ export interface RuntimeAvailability {
 }
 
 const CODEX_FAMILY_RUNTIME_IDS = new Set(["codex-acp", "codex-native", "codex-app-server"]);
+const CODEX_NATIVE_RUNTIME_IDS = new Set(["codex-native", "codex-app-server"]);
 
 export function isCodexFamilyRuntime(runtimeId: string): boolean {
   return CODEX_FAMILY_RUNTIME_IDS.has(runtimeId);
+}
+
+export function isCodexNativeRuntime(runtimeId: string): boolean {
+  return CODEX_NATIVE_RUNTIME_IDS.has(runtimeId);
 }
 
 /**

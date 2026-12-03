@@ -11,9 +11,11 @@ import type {
   QuotaExtraWindowDto,
   QuotaInfoDto,
   QuotaWindowDto,
+  ReviewTargetDto,
   RuntimeEntryDto,
   SessionRuntimeViewDto,
   SessionSummaryDto,
+  ThreadGoalDto,
   TurnAttachmentDto,
   TurnOutputImageDto,
   TurnRecordDto,
@@ -181,6 +183,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload ?? {}),
     }),
+  getThreadGoal: (id: string) =>
+    apiFetch<{ ok: boolean; goal: ThreadGoalDto | null; view: SessionRuntimeView | null }>(
+      `/api/sessions/${encodeURIComponent(id)}/goal`,
+    ),
+  setThreadGoal: (
+    id: string,
+    payload: { objective?: string; clear?: boolean; status?: string; tokenBudget?: number | null },
+  ) =>
+    apiFetch<{ ok: boolean; goal: ThreadGoalDto | null; cleared?: boolean; view: SessionRuntimeView | null }>(
+      `/api/sessions/${encodeURIComponent(id)}/goal`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  startCodeReview: (id: string, target?: ReviewTargetDto) =>
+    apiFetch<{ ok: boolean; view: SessionRuntimeView | null; detail?: unknown }>(
+      `/api/sessions/${encodeURIComponent(id)}/review`,
+      {
+        method: "POST",
+        body: JSON.stringify(target ? { target } : {}),
+      },
+    ),
   stopTurn: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" }),
   sendPrompt: (

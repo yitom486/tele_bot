@@ -278,18 +278,24 @@ export class TurnStreamCoordinator {
         const idx = this.toolIndex.get(event.toolCallId);
         if (idx === undefined) {
           this.toolIndex.set(event.toolCallId, this.tools.length);
+          const initialDetail = event.detail ?? event.detailDelta?.slice(-1200);
           this.tools.push({
             id: event.toolCallId,
             title: event.title ?? "Tool",
             kind: event.kind,
             status: event.status ?? "in_progress",
-            detail: event.detail,
+            ...(initialDetail ? { detail: initialDetail } : {}),
           });
         } else {
           if (event.title) this.tools[idx].title = event.title;
           if (event.kind) this.tools[idx].kind = event.kind;
           if (event.status) this.tools[idx].status = event.status;
-          if (event.detail) this.tools[idx].detail = event.detail;
+          if (event.detailDelta) {
+            const combined = (this.tools[idx].detail ?? "") + event.detailDelta;
+            this.tools[idx].detail = combined.length > 1200 ? combined.slice(-1200) : combined;
+          } else if (event.detail) {
+            this.tools[idx].detail = event.detail;
+          }
         }
         this.ensureToolSegment(event.toolCallId);
         if (event.status === "in_progress" || event.status === "pending") {
@@ -351,6 +357,20 @@ export class TurnStreamCoordinator {
         }
         this.scheduleDeferredPersist();
         this.emitLiveDelta();
+        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+      }
+
+      case "thread_goal_updated": {
+        const text =
+          event.state === "cleared" || !event.goal
+            ? "🎯 线程目标已清除"
+            : `🎯 目标 (${event.goal.status ?? event.state})：${event.goal.objective}`;
+        const line = `\n[Goal] ${text}\n`;
+        this.thoughtText += line;
+        const segmentDelta = this.appendTextSegment("thought", line);
+        this.scheduleDeferredPersist();
+        this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }

@@ -37,7 +37,7 @@ import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema"
 import type { SessionMcpAttachment, SessionRecord } from "../domain/models";
 import { mergeMcpServerLists } from "../domain/rules";
 import type { McpProviderPort, SessionRepositoryPort } from "../ports/outbound";
-import type { ContextUsageDto } from "../shared/contracts";
+import type { ContextUsageDto, ReviewTargetDto, ThreadGoalDto } from "../shared/contracts";
 import {
   acpClientEnvWithGatewaySecretsRemoved,
   isGatewaySecretEnvKey,
@@ -63,9 +63,15 @@ import {
 import {
   normalizeAcpSessionEvent,
   normalizeSessionUpdate,
+  parseThreadGoalObject,
   type NormalizedAgentEvent,
 } from "./event-normalizer";
-import { isCodexFamilyRuntime, resolveRuntimeInfo, runtimeSupportsQuota } from "./runtime-catalog";
+import {
+  isCodexFamilyRuntime,
+  isCodexNativeRuntime,
+  resolveRuntimeInfo,
+  runtimeSupportsQuota,
+} from "./runtime-catalog";
 
 export interface AcpClientLike {
   readonly isConnected: boolean;
@@ -85,6 +91,10 @@ export interface AcpClientLike {
   closeSession?(sessionId: string): Promise<Result<void, AppError>>;
   authenticate?(methodId: string): Promise<Result<void, AppError>>;
   logout?(): Promise<Result<void, AppError>>;
+  requestAgent?(
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<Result<unknown, AppError>>;
   getQuota(sessionId?: string): Promise<AcpAgentQuota | null>;
   getAvailableCommands(sessionId: string): AcpAvailableCommand[] | undefined;
   disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void>;
@@ -131,6 +141,7 @@ export interface SessionRuntimeView {
   availableCommands: AcpAvailableCommand[];
   quota: AcpAgentQuota | null;
   contextUsage: ContextUsageInfo | null;
+  threadGoal?: ThreadGoalDto | null;
   resourceReport: AppResourceReport | null;
   lastRestoreMethod?: AcpSessionRestoreMethod;
   lastOpenReport?: AcpSessionOpenReport;
@@ -148,6 +159,7 @@ interface ManagedSession {
   availableCommands: AcpAvailableCommand[];
   quota: AcpAgentQuota | null;
   contextUsage: ContextUsageInfo | null;
+  threadGoal?: ThreadGoalDto | null;
   resourceReport: AppResourceReport | null;
   lastRestoreMethod?: AcpSessionRestoreMethod;
   lastOpenReport?: AcpSessionOpenReport;
@@ -260,6 +272,7 @@ export class SessionManager {
         availableCommands: cachedCommands,
         quota: null,
         contextUsage: null,
+        threadGoal: null,
         resourceReport: null,
         lastActivityAt: record.updatedAt,
         activeTurnSink: null,
@@ -317,6 +330,7 @@ export class SessionManager {
       availableCommands: entry.availableCommands,
       quota: entry.quota,
       contextUsage: entry.contextUsage,
+      threadGoal: entry.threadGoal,
       resourceReport: entry.resourceReport,
       lastRestoreMethod: entry.lastRestoreMethod,
       lastOpenReport: entry.lastOpenReport,
@@ -1019,6 +1033,9 @@ export class SessionManager {
           ...(typeof u.costUsd === "number" ? { costUsd: u.costUsd } : {}),
         };
       }
+    } else if (event.type === "thread_goal_updated") {
+      entry.threadGoal = event.state === "cleared" ? null : event.goal;
+      void this.listener.onConfigOrMetaChanged?.(entry.record.id);
     } else if (event.type === "notice" && event.level === "quota") {
       void this.listener.onAsyncAlert?.({
         sessionId: entry.record.id,
@@ -1267,6 +1284,155 @@ export class SessionManager {
       summary: `Forked ACP session ${entry.handle.sessionId} -> ${forkedAcpSessionId}`,
     });
     return { ok: true, value: { acpSessionId: forkedAcpSessionId } };
+  }
+
+  async getThreadGoal(sessionId: string): Promise<Result<ThreadGoalDto | null, AppError>> {
+    const openRes = await this.openOrRestoreSession(sessionId);
+    if (!openRes.ok) return openRes;
+
+    const entry = this.managed.get(sessionId);
+    if (!entry?.handle || !entry.client) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+    if (!isCodexNativeRuntime(entry.record.runtimeId) || typeof entry.client.requestAgent !== "function") {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持线程目标 (thread/goal)" },
+      };
+    }
+    entry.lastActivityAt = Date.now();
+    const res = await entry.client.requestAgent("thread/goal/get", {
+      threadId: entry.handle.sessionId,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: { ...res.error, message: formatAcpErrorWithGuidance(res.error) },
+      };
+    }
+    const payload = res.value as { goal?: unknown } | null | undefined;
+    const goal = parseThreadGoalObject(payload?.goal);
+    entry.threadGoal = goal;
+    return { ok: true, value: goal };
+  }
+
+  async setThreadGoal(
+    sessionId: string,
+    options: { objective: string; status?: string; tokenBudget?: number | null },
+  ): Promise<Result<ThreadGoalDto | null, AppError>> {
+    const openRes = await this.openOrRestoreSession(sessionId);
+    if (!openRes.ok) return openRes;
+
+    const entry = this.managed.get(sessionId);
+    if (!entry?.handle || !entry.client) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+    if (!isCodexNativeRuntime(entry.record.runtimeId) || typeof entry.client.requestAgent !== "function") {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持设置线程目标 (thread/goal/set)" },
+      };
+    }
+    entry.lastActivityAt = Date.now();
+    const res = await entry.client.requestAgent("thread/goal/set", {
+      threadId: entry.handle.sessionId,
+      origin: "user",
+      objective: options.objective,
+      ...(options.status ? { status: options.status } : {}),
+      ...(options.tokenBudget !== undefined ? { tokenBudget: options.tokenBudget } : {}),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: { ...res.error, message: formatAcpErrorWithGuidance(res.error) },
+      };
+    }
+    const payload = res.value as { goal?: unknown } | null | undefined;
+    const goal = parseThreadGoalObject(payload?.goal) ?? { objective: options.objective };
+    entry.threadGoal = goal;
+    this.repo.appendEventLog({
+      sessionId,
+      kind: "thread_goal_set",
+      summary: `Set thread goal: ${goal.objective.slice(0, 160)}`,
+    });
+    return { ok: true, value: goal };
+  }
+
+  async clearThreadGoal(sessionId: string): Promise<Result<{ cleared: boolean }, AppError>> {
+    const openRes = await this.openOrRestoreSession(sessionId);
+    if (!openRes.ok) return openRes;
+
+    const entry = this.managed.get(sessionId);
+    if (!entry?.handle || !entry.client) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+    if (!isCodexNativeRuntime(entry.record.runtimeId) || typeof entry.client.requestAgent !== "function") {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持清除线程目标 (thread/goal/clear)" },
+      };
+    }
+    entry.lastActivityAt = Date.now();
+    const res = await entry.client.requestAgent("thread/goal/clear", {
+      threadId: entry.handle.sessionId,
+      origin: "user",
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: { ...res.error, message: formatAcpErrorWithGuidance(res.error) },
+      };
+    }
+    const payload = res.value as { cleared?: boolean } | null | undefined;
+    entry.threadGoal = null;
+    this.repo.appendEventLog({
+      sessionId,
+      kind: "thread_goal_cleared",
+      summary: "Cleared thread goal",
+    });
+    return { ok: true, value: { cleared: Boolean(payload?.cleared ?? true) } };
+  }
+
+  async startCodeReview(
+    sessionId: string,
+    target: ReviewTargetDto,
+  ): Promise<Result<unknown, AppError>> {
+    const openRes = await this.openOrRestoreSession(sessionId);
+    if (!openRes.ok) return openRes;
+
+    const entry = this.managed.get(sessionId);
+    if (!entry?.handle || !entry.client) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+    if (!isCodexNativeRuntime(entry.record.runtimeId) || typeof entry.client.requestAgent !== "function") {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持原生代码评审 (review/start)" },
+      };
+    }
+    entry.lastActivityAt = Date.now();
+    const rpcTarget =
+      target.type === "commit"
+        ? { type: "commit", sha: target.sha, title: target.title ?? null }
+        : target;
+    const res = await entry.client.requestAgent("review/start", {
+      threadId: entry.handle.sessionId,
+      target: rpcTarget,
+      delivery: "inline",
+    });
+    if (!res.ok) {
+      entry.lastError = formatAcpErrorWithGuidance(res.error);
+      return {
+        ok: false,
+        error: { ...res.error, message: formatAcpErrorWithGuidance(res.error) },
+      };
+    }
+    this.repo.appendEventLog({
+      sessionId,
+      kind: "code_review_started",
+      summary: `Started Codex review (${target.type})`,
+    });
+    return res;
   }
 
   async setConfigOption(

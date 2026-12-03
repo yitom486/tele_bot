@@ -50,11 +50,18 @@ export class PermissionUiManager implements PermissionBridgePort {
       ? [prompt.securityWarning.title, prompt.securityWarning.message].filter(Boolean).join("：")
       : "";
 
+    const optionDescs = prompt.options.filter((o) => Boolean(o.description));
     const mdLines = [
       `### ${headingEmoji} ${headingTitle}`,
       `- **${isQuestion ? "问题" : "工具"}**: \`${prompt.title.replace(/`/g, "'")}\``,
       `- **类型**: \`${prompt.kind}\``,
       ...(warningText ? [`> ⚠️ **安全提醒**: ${warningText}`] : []),
+      ...(optionDescs.length > 0
+        ? [
+            "",
+            ...optionDescs.map((o) => `- **${o.name}**：${o.description}`),
+          ]
+        : []),
     ];
     if (prompt.preview) {
       mdLines.push("```json\n" + prompt.preview + "\n```");
@@ -65,6 +72,9 @@ export class PermissionUiManager implements PermissionBridgePort {
       `• ${isQuestion ? "问题" : "工具"}: <code>${escapeBasicHtml(prompt.title)}</code>`,
       `• 类型: <code>${escapeBasicHtml(prompt.kind)}</code>`,
       ...(warningText ? [`⚠️ <b>安全提醒</b>: ${escapeBasicHtml(warningText)}`] : []),
+      ...optionDescs.map(
+        (o) => `• <b>${escapeBasicHtml(o.name)}</b>：${escapeBasicHtml(o.description ?? "")}`,
+      ),
       prompt.preview ? `<pre>${escapeBasicHtml(prompt.preview)}</pre>` : "",
     ].filter(Boolean);
 

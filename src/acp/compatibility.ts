@@ -23,7 +23,7 @@ import {
   type AppError,
   type Result,
 } from "@yitom/acp-client";
-import { runtimeSupportsQuota } from "./runtime-catalog";
+import { isCodexNativeRuntime, runtimeSupportsQuota } from "./runtime-catalog";
 
 export interface RuntimeCapabilities {
   runtimeId: string;
@@ -51,6 +51,8 @@ export interface RuntimeCapabilities {
   supportsCompactionInstructions?: boolean;
   supportsRewind?: boolean;
   supportsFork?: boolean;
+  supportsThreadGoal?: boolean;
+  supportsCodeReview?: boolean;
   authMethods: AcpAuthMethod[];
 }
 
@@ -285,6 +287,8 @@ export function probeRuntimeCapabilities(params: {
     supportsCompactionInstructions,
     supportsRewind,
     supportsFork,
+    supportsThreadGoal: isCodexNativeRuntime(runtimeId),
+    supportsCodeReview: isCodexNativeRuntime(runtimeId),
     authMethods,
   };
 }

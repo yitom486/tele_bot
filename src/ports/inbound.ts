@@ -19,8 +19,10 @@ import type {
   PromptBusyModeDto,
   QueuedPromptDto,
   QuotaInfoDto,
+  ReviewTargetDto,
   RuntimeEntryDto,
   SessionSummaryDto,
+  ThreadGoalDto,
   TurnAttachmentDto,
   WorkspaceBrowseResponseDto,
   WorkspaceDirEntryDto,
@@ -185,6 +187,28 @@ export interface SessionUseCases {
         openError?: { code: string; message: string };
       }
     | { ok: false; error: string }
+  >;
+  getThreadGoal(
+    sessionId: string,
+  ): Promise<
+    { ok: true; goal: ThreadGoalDto | null; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }
+  >;
+  setThreadGoal(
+    sessionId: string,
+    options: { objective: string; status?: string; tokenBudget?: number | null },
+  ): Promise<
+    { ok: true; goal: ThreadGoalDto | null; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }
+  >;
+  clearThreadGoal(
+    sessionId: string,
+  ): Promise<
+    { ok: true; cleared: boolean; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }
+  >;
+  startCodeReview(
+    sessionId: string,
+    target: ReviewTargetDto,
+  ): Promise<
+    { ok: true; view: SessionRuntimeSnapshot | null; detail?: unknown } | { ok: false; error: string }
   >;
   archiveSession(sessionId: string): Promise<SessionRecord | null>;
 }

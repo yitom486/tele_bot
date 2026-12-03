@@ -58,6 +58,18 @@ export const PermissionApprovalBanner: FC<PermissionApprovalBannerProps> = ({
               </pre>
             )}
 
+            {perm.options.some((o) => Boolean(o.description)) && (
+              <div className="space-y-1 rounded bg-background/60 p-2 text-[11px] text-muted-foreground">
+                {perm.options
+                  .filter((o) => Boolean(o.description))
+                  .map((o) => (
+                    <div key={o.optionId}>
+                      <span className="font-medium text-foreground">{o.name}</span>：{o.description}
+                    </div>
+                  ))}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-1.5">
               {perm.options.map((opt) => (
                 <Button
