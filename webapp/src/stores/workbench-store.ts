@@ -5,8 +5,14 @@ import type {
   LiveStreamDeltaDto,
   PendingPermissionDto,
   QueuedPromptDto,
+  TurnAttachmentDto,
   TurnSegmentDto,
 } from "@shared/contracts";
+import {
+  pruneComposerAttachmentsMap,
+  removeComposerAttachmentFromList,
+  upsertComposerAttachmentList,
+} from "@/lib/composer-drafts";
 import { getDeepLinkParams } from "@/lib/platform";
 import {
   pruneQueuedPromptsMap,
@@ -148,6 +154,8 @@ interface WorkbenchStore {
   queuedPrompts: Record<string, QueuedPromptDto[]>;
   queueRevisions: Record<string, number>;
   composerDrafts: Record<string, string>;
+  composerAttachments: Record<string, TurnAttachmentDto[]>;
+  terminalDrafts: Record<string, string>;
   cachedCommandsByRuntime: Record<string, AvailableCommandDto[]>;
   pendingComposerDraft: string | null;
 
@@ -179,6 +187,11 @@ interface WorkbenchStore {
   ) => void;
   setComposerDraft: (sessionId: string, text: string) => void;
   clearComposerDraft: (sessionId: string) => void;
+  addComposerAttachment: (sessionId: string, attachment: TurnAttachmentDto) => void;
+  removeComposerAttachment: (sessionId: string, attachmentId: string) => void;
+  clearComposerAttachments: (sessionId: string) => void;
+  setTerminalDraft: (sessionId: string, text: string) => void;
+  clearTerminalDraft: (sessionId: string) => void;
   setRuntimeCommandsCache: (runtimeId: string, commands: AvailableCommandDto[]) => void;
   setPendingComposerDraft: (text: string | null) => void;
 }
@@ -201,6 +214,8 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       queuedPrompts: {},
       queueRevisions: {},
       composerDrafts: {},
+      composerAttachments: {},
+      terminalDrafts: {},
       cachedCommandsByRuntime: {},
       pendingComposerDraft: null,
 
@@ -367,6 +382,57 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           delete next[sessionId];
           return { composerDrafts: next };
         }),
+      addComposerAttachment: (sessionId, attachment) =>
+        set((s) => {
+          const next = { ...s.composerAttachments };
+          const updated = upsertComposerAttachmentList(next[sessionId], attachment);
+          delete next[sessionId];
+          next[sessionId] = updated;
+          return { composerAttachments: pruneComposerAttachmentsMap(next) };
+        }),
+      removeComposerAttachment: (sessionId, attachmentId) =>
+        set((s) => {
+          const prev = s.composerAttachments[sessionId];
+          if (!prev || prev.length === 0) return s;
+          const filtered = removeComposerAttachmentFromList(prev, attachmentId);
+          if (filtered.length === prev.length) return s;
+          const next = { ...s.composerAttachments };
+          if (filtered.length === 0) {
+            delete next[sessionId];
+          } else {
+            next[sessionId] = filtered;
+          }
+          return { composerAttachments: next };
+        }),
+      clearComposerAttachments: (sessionId) =>
+        set((s) => {
+          if (!(sessionId in s.composerAttachments)) return s;
+          const next = { ...s.composerAttachments };
+          delete next[sessionId];
+          return { composerAttachments: next };
+        }),
+      setTerminalDraft: (sessionId, text) =>
+        set((s) => {
+          const bounded =
+            text.length > MAX_SINGLE_DRAFT_CHARS ? text.slice(0, MAX_SINGLE_DRAFT_CHARS) : text;
+          const prevVal = s.terminalDrafts[sessionId] ?? "";
+          if (prevVal === bounded) return s;
+          const next = { ...s.terminalDrafts };
+          if (!bounded) {
+            delete next[sessionId];
+          } else {
+            delete next[sessionId];
+            next[sessionId] = bounded;
+          }
+          return { terminalDrafts: pruneDraftsMap(next) };
+        }),
+      clearTerminalDraft: (sessionId) =>
+        set((s) => {
+          if (!(sessionId in s.terminalDrafts)) return s;
+          const next = { ...s.terminalDrafts };
+          delete next[sessionId];
+          return { terminalDrafts: next };
+        }),
       setRuntimeCommandsCache: (runtimeId, commands) =>
         set((s) => {
           if (!runtimeId || commands.length === 0) return s;
@@ -398,6 +464,8 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       partialize: (state) => ({
         layoutWidth: state.layoutWidth,
         composerDrafts: state.composerDrafts,
+        composerAttachments: state.composerAttachments,
+        terminalDrafts: state.terminalDrafts,
         cachedCommandsByRuntime: state.cachedCommandsByRuntime,
         queuedPrompts: state.queuedPrompts,
       }),

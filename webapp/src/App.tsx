@@ -272,11 +272,15 @@ export function App() {
                 <SessionsPanel onSessionChosen={() => setActiveTab("reader")} />
               </div>
             )}
-            {activeTab === "reader" && (
-              <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
-                <TurnReaderView sessionId={selectedSessionId} />
-              </div>
-            )}
+            <div
+              className={
+                activeTab === "reader"
+                  ? "h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+                  : "hidden"
+              }
+            >
+              <TurnReaderView sessionId={selectedSessionId} />
+            </div>
             {terminalMounted && selectedSessionId && (
               <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
                 <Suspense fallback={<TabLoadingFallback />}>

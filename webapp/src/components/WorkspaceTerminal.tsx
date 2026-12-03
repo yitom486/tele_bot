@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { appendAuthQueryParams, haptic } from "@/lib/platform";
+import { useWorkbenchStore } from "@/stores/workbench-store";
 
 const TUI_SOFT_KEYS: Array<{ label: string; seq: string; title?: string }> = [
   { label: "Esc", seq: "\x1b", title: "取消 / 关闭弹窗" },
@@ -42,12 +43,26 @@ export function WorkspaceTerminal({
   const isComposingRef = useRef(false);
   const isComposerFocusedRef = useRef(false);
   const peakHeightRef = useRef(0);
+  const ptyExitedRef = useRef(false);
   const touchStateRef = useRef<{ lastY: number; accumY: number; moved: boolean } | null>(null);
 
   const [status, setStatus] = useState<"connecting" | "ready" | "exited" | "error">("connecting");
   const [cwd, setCwd] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
+  const [reconnectSeq, setReconnectSeq] = useState(0);
+  const draft = useWorkbenchStore((s) => s.terminalDrafts[sessionId] ?? "");
+  const setTerminalDraft = useWorkbenchStore((s) => s.setTerminalDraft);
+  const clearTerminalDraft = useWorkbenchStore((s) => s.clearTerminalDraft);
+  const setDraft = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      const value =
+        typeof next === "function"
+          ? next(useWorkbenchStore.getState().terminalDrafts[sessionId] ?? "")
+          : next;
+      setTerminalDraft(sessionId, value);
+    },
+    [sessionId, setTerminalDraft],
+  );
   const [dims, setDims] = useState<{ cols: number; rows: number }>({ cols: 80, rows: 24 });
 
   const fitAndSync = useCallback((options?: { forceSigwinch?: boolean; allowShrink?: boolean }) => {
@@ -106,6 +121,9 @@ export function WorkspaceTerminal({
     const host = hostRef.current;
     if (!host) return;
 
+    let disposed = false;
+    let reconnectTimer: number | null = null;
+    ptyExitedRef.current = false;
     setStatus("connecting");
     setErrorMsg(null);
     peakHeightRef.current = host.clientHeight;
@@ -167,12 +185,15 @@ export function WorkspaceTerminal({
       try {
         const msg = JSON.parse(String(ev.data)) as TerminalServerMessage;
         if (msg.type === "ready") {
+          ptyExitedRef.current = false;
+          setErrorMsg(null);
           setStatus("ready");
           setCwd(msg.cwd);
           window.requestAnimationFrame(() => fitAndSync({ allowShrink: true }));
         } else if (msg.type === "output") {
           term.write(msg.data);
         } else if (msg.type === "exit") {
+          ptyExitedRef.current = true;
           setStatus("exited");
           term.writeln(
             `\r\n\x1b[33m[进程已退出 code=${msg.code ?? "null"}，可点击「重启」重建终端]\x1b[0m`,
@@ -187,15 +208,46 @@ export function WorkspaceTerminal({
     };
 
     ws.onerror = () => {
+      if (disposed) return;
       setStatus("error");
-      setErrorMsg("终端 WebSocket 连接失败");
+      setErrorMsg("终端 WebSocket 连接异常，正在尝试重连...");
     };
 
     ws.onclose = (ev) => {
+      if (disposed) return;
       if (ev.code !== 1000 && ev.reason) {
         setErrorMsg(ev.reason);
       }
+      if (!ptyExitedRef.current && ev.code !== 1000) {
+        setStatus("connecting");
+        if (reconnectTimer === null) {
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            if (!disposed) {
+              setReconnectSeq((n) => n + 1);
+            }
+          }, 1500);
+        }
+        return;
+      }
       setStatus((prev) => (prev === "error" ? prev : "exited"));
+    };
+
+    const handleResumeReconnect = () => {
+      if (disposed || ptyExitedRef.current) return;
+      if (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        setReconnectSeq((n) => n + 1);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        handleResumeReconnect();
+      }
     };
 
     let resizeTimer: number | null = null;
@@ -210,11 +262,19 @@ export function WorkspaceTerminal({
     const ro = new ResizeObserver(scheduleFit);
     ro.observe(host);
     window.visualViewport?.addEventListener("resize", scheduleFit);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", handleResumeReconnect);
+    window.addEventListener("pageshow", handleResumeReconnect);
 
     return () => {
+      disposed = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       ro.disconnect();
       window.visualViewport?.removeEventListener("resize", scheduleFit);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", handleResumeReconnect);
+      window.removeEventListener("pageshow", handleResumeReconnect);
       dataDisp.dispose();
       resizeDisp.dispose();
       ws.close(1000);
@@ -223,7 +283,7 @@ export function WorkspaceTerminal({
       fitAddonRef.current = null;
       term.dispose();
     };
-  }, [sessionId, fitAndSync]);
+  }, [sessionId, reconnectSeq, fitAndSync]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -245,18 +305,21 @@ export function WorkspaceTerminal({
   };
 
   const handleRestart = () => {
+    haptic("medium");
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      haptic("medium");
       termRef.current?.clear();
       ws.send(JSON.stringify({ type: "restart" } satisfies TerminalClientMessage));
+    } else {
+      ptyExitedRef.current = false;
+      setReconnectSeq((n) => n + 1);
     }
   };
 
   const handleComposerEnter = () => {
     if (draft.length > 0) {
       sendRawKey(`${draft}\r`, false);
-      setDraft("");
+      clearTerminalDraft(sessionId);
     } else {
       sendRawKey("\r", false);
     }

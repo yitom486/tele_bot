@@ -130,8 +130,8 @@ const ChainOfThoughtGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = (
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
 
   const stats = useMemo(
-    () => summarizeChainOfThoughtGroup(parts, group.indices),
-    [parts, group.indices],
+    () => summarizeChainOfThoughtGroup(parts, group.indices, { isMessageRunning }),
+    [parts, group.indices, isMessageRunning],
   );
 
   // Single-block chains (e.g. only 1 reasoning block OR only 1 tool group) already manage
@@ -149,7 +149,7 @@ const ChainOfThoughtGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = (
         ? userOpen
         : isFrontierLive;
 
-  const summaryLabel = formatChainOfThoughtSummary(stats, isFrontierLive);
+  const summaryLabel = formatChainOfThoughtSummary(stats, isFrontierLive, isMessageRunning);
 
   return (
     <CollapsibleRoot
@@ -167,7 +167,7 @@ const ChainOfThoughtGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = (
         data-slot="cot-trigger"
         className="group/trigger flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground outline-none select-none"
       >
-        {isFrontierLive ? (
+        {isFrontierLive || isMessageRunning ? (
           <Loader2Icon className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
         ) : (
           <SparklesIcon className="size-3.5 shrink-0 text-muted-foreground/80" />
@@ -763,14 +763,15 @@ const AssistantMessage: FC = () => {
     TaskGroup: TaskGroupComponent,
   } = useContext(ThreadComponentsContext);
   const messageParts = useAuiState((s) => s.message.parts);
+  const isMessageRunning = useAuiState((s) => s.message.status?.type === "running");
   const interimTextParts = useMemo(() => {
-    const indices = classifyInterimNarrationIndices(messageParts);
+    const indices = classifyInterimNarrationIndices(messageParts, { isMessageRunning });
     const set = new Set<unknown>();
     for (const idx of indices) {
       if (messageParts[idx]) set.add(messageParts[idx]);
     }
     return set;
-  }, [messageParts]);
+  }, [messageParts, isMessageRunning]);
 
   const baseGroupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
   const groupBy = useMemo(

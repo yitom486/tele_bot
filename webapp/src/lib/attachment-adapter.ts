@@ -2,11 +2,23 @@ import type {
   Attachment,
   AttachmentAdapter,
   CompleteAttachment,
+  CreateAttachment,
   PendingAttachment,
 } from "@assistant-ui/react";
 import type { TurnAttachmentDto } from "@shared/contracts";
 import { api, buildAttachmentUrl } from "./api";
+import { buildComposerCreateAttachment } from "./composer-drafts";
 import { isTransientUploadError, planImageCompression } from "./image-compression";
+
+export function toCreateAttachment(
+  sessionId: string,
+  att: TurnAttachmentDto,
+): CreateAttachment {
+  return buildComposerCreateAttachment(att, {
+    viewUrl: buildAttachmentUrl(sessionId, att.id),
+    downloadUrl: buildAttachmentUrl(sessionId, att.id, { download: true }),
+  });
+}
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
@@ -109,11 +121,15 @@ async function maybeCompressImage(file: File): Promise<File> {
 export interface TeleBotAttachmentAdapterHandle {
   adapter: AttachmentAdapter;
   getUploadedByServerId: (serverId: string) => TurnAttachmentDto | undefined;
+  resolveServerAttachmentId: (attachmentId: string) => string;
+  registerHydrated: (attachment: TurnAttachmentDto) => void;
   clearCache: () => void;
 }
 
 export interface AttachmentUploadCallbacks {
   onStatus?: (status: { state: "uploading" | "done" | "error"; label?: string } | null) => void;
+  onUploaded?: (attachment: TurnAttachmentDto) => void;
+  onRemoved?: (serverAttachmentId: string) => void;
 }
 
 export function createTeleBotAttachmentAdapter(
@@ -209,6 +225,7 @@ export function createTeleBotAttachmentAdapter(
 
         byClientId.set(clientId, res.attachment);
         byServerId.set(res.attachment.id, res.attachment);
+        callbacks?.onUploaded?.(res.attachment);
         callbacks?.onStatus?.({ state: "done", label: `已上传 ${res.attachment.name}` });
 
         yield {
@@ -278,9 +295,11 @@ export function createTeleBotAttachmentAdapter(
 
     async remove(attachment: Attachment): Promise<void> {
       const uploaded = byClientId.get(attachment.id);
+      const serverId = uploaded?.id ?? attachment.id;
       if (uploaded) {
         byClientId.delete(attachment.id);
       }
+      callbacks?.onRemoved?.(serverId);
       callbacks?.onStatus?.(null);
     },
   };
@@ -288,6 +307,11 @@ export function createTeleBotAttachmentAdapter(
   return {
     adapter,
     getUploadedByServerId: (serverId: string) => byServerId.get(serverId),
+    resolveServerAttachmentId: (attachmentId: string) =>
+      byClientId.get(attachmentId)?.id ?? attachmentId,
+    registerHydrated: (attachment: TurnAttachmentDto) => {
+      byServerId.set(attachment.id, attachment);
+    },
     clearCache: () => {
       byClientId.clear();
       byServerId.clear();

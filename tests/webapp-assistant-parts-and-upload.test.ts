@@ -3,6 +3,7 @@ import {
   classifyInterimNarrationIndices,
   formatChainOfThoughtSummary,
   isBriefInterimNarrationText,
+  isLikelyMidTurnProgressNote,
   summarizeChainOfThoughtGroup,
 } from "../webapp/src/lib/assistant-parts";
 import {
@@ -75,6 +76,37 @@ describe("assistant-parts interim classification & chain-of-thought summary", ()
       [0, 1],
     );
     expect(singleToolStats.distinctSubBlocks).toBe(1);
+  });
+
+  test("treats trailing mid-turn progress notes as interim while running and avoids premature completed CoT label", () => {
+    const progressText =
+      "已完成 domain/ 与 ports/ 中的 RuntimeDialectCapability 和标准事件契约定义，接下来在应用层（PermissionCoordinator、ClientSessions、ClientSessionEvents）及 Sidecar 权限转发中接入方言 Hook。";
+    expect(isLikelyMidTurnProgressNote(progressText)).toBe(true);
+    expect(isLikelyMidTurnProgressNote("### 最终结论\n\n接下来你可以直接刷新页面。")).toBe(false);
+
+    const parts = [
+      { type: "reasoning", text: "step 1" },
+      { type: "tool-call" },
+      { type: "text", text: progressText },
+    ];
+
+    const whileRunning = classifyInterimNarrationIndices(parts, { isMessageRunning: true });
+    expect(whileRunning.has(2)).toBe(true);
+
+    const runningStats = summarizeChainOfThoughtGroup(parts, [0, 1], { isMessageRunning: true });
+    expect(runningStats.hasSubstantiveAfter).toBe(false);
+    expect(formatChainOfThoughtSummary(runningStats, false, true)).toBe(
+      "执行过程 · 1 段思考 · 1 项工具（本轮生成中…）",
+    );
+
+    // Once the turn actually completes, the trailing text is no longer hidden as interim
+    const afterFinish = classifyInterimNarrationIndices(parts, { isMessageRunning: false });
+    expect(afterFinish.has(2)).toBe(false);
+    const finishedStats = summarizeChainOfThoughtGroup(parts, [0, 1], { isMessageRunning: false });
+    expect(finishedStats.hasSubstantiveAfter).toBe(true);
+    expect(formatChainOfThoughtSummary(finishedStats, false, false)).toBe(
+      "已完成执行过程 · 1 段思考 · 1 项工具",
+    );
   });
 });
 

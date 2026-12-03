@@ -63,15 +63,15 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
     return parts.length === 0 || parts[parts.length - 1] === s.part;
   });
 
+  const isMessageRunning = useAuiState((s) => s.message.status?.type === "running");
+
   const isInterimNarration = useAuiState((s) => {
     if (s.part.type !== "text") return false;
     const parts = s.message.parts;
     const idx = parts.indexOf(s.part);
     if (idx < 0) return false;
-    return classifyInterimNarrationIndices(parts).has(idx);
+    return classifyInterimNarrationIndices(parts, { isMessageRunning }).has(idx);
   });
-
-  const isMessageRunning = useAuiState((s) => s.message.status?.type === "running");
 
   const isStreaming = isRunningStatus && isLastPart;
 

@@ -5,6 +5,9 @@ export interface PartLike {
 
 const MAX_BRIEF_NARRATION_CHARS = 220;
 
+const MID_TURN_PROGRESS_NOTE_RE =
+  /(?:接下来|下一步|下面我|下面来|现在开始|继续|先看|先检查|开始实现|开始修改|开始接入|开始测试|开始处理|正在|稍等|next,?\s+I\b|now\s+I(?:'ll|\s+will)\b|let\s+me\b|moving\s+on\s+to\b|proceeding\s+to\b|working\s+on\b|I'll\s+now\b)/i;
+
 /**
  * Returns true only for short, plain, single-paragraph progress narrations (e.g.
  * "我先看一下相关实现，再补充测试。"). Substantive answers containing headings,
@@ -25,10 +28,31 @@ export function isBriefInterimNarrationText(text: string): boolean {
 }
 
 /**
- * Computes which `text` part indices in an assistant message are brief interim narrations
- * (plain short progress notes followed by at least one subsequent tool-call or reasoning part).
+ * Returns true when a short trailing text emitted during an active turn clearly announces
+ * the next execution step (e.g. "已完成 X，接下来在 Y 中接入 Z。").
  */
-export function classifyInterimNarrationIndices(parts: readonly PartLike[]): Set<number> {
+export function isLikelyMidTurnProgressNote(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || !isBriefInterimNarrationText(trimmed)) return false;
+  return MID_TURN_PROGRESS_NOTE_RE.test(trimmed);
+}
+
+export interface InterimNarrationOptions {
+  /** True while the assistant message is still actively streaming/executing. */
+  isMessageRunning?: boolean;
+}
+
+/**
+ * Computes which `text` part indices in an assistant message are brief interim narrations:
+ * - Any short plain text followed by at least one subsequent `tool-call` or `reasoning` part.
+ * - While the turn is still running (`isMessageRunning: true`), also classifies a trailing
+ *   forward-looking progress note after prior tool/reasoning activity so it does not flash
+ *   as a premature final answer before the next tool/reasoning event arrives.
+ */
+export function classifyInterimNarrationIndices(
+  parts: readonly PartLike[],
+  options?: InterimNarrationOptions,
+): Set<number> {
   const indices = new Set<number>();
   let hasLaterOp = false;
   for (let i = parts.length - 1; i >= 0; i -= 1) {
@@ -40,6 +64,32 @@ export function classifyInterimNarrationIndices(parts: readonly PartLike[]): Set
       indices.add(i);
     }
   }
+
+  if (options?.isMessageRunning) {
+    let hasEarlierOp = false;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!part) continue;
+      if (part.type === "tool-call" || part.type === "reasoning") {
+        hasEarlierOp = true;
+        continue;
+      }
+      if (
+        hasEarlierOp &&
+        part.type === "text" &&
+        !indices.has(i) &&
+        isLikelyMidTurnProgressNote(part.text ?? "")
+      ) {
+        const hasLaterNonText = parts
+          .slice(i + 1)
+          .some((p) => p && p.type !== "text");
+        if (!hasLaterNonText) {
+          indices.add(i);
+        }
+      }
+    }
+  }
+
   return indices;
 }
 
@@ -56,6 +106,7 @@ export interface ChainOfThoughtSummaryStats {
 export function summarizeChainOfThoughtGroup(
   parts: readonly PartLike[],
   indices: readonly number[],
+  options?: InterimNarrationOptions,
 ): ChainOfThoughtSummaryStats {
   let toolCount = 0;
   let reasoningCount = 0;
@@ -91,7 +142,7 @@ export function summarizeChainOfThoughtGroup(
 
   let hasSubstantiveAfter = false;
   if (maxIndex >= 0) {
-    const interimSet = classifyInterimNarrationIndices(parts);
+    const interimSet = classifyInterimNarrationIndices(parts, options);
     for (let i = maxIndex + 1; i < parts.length; i += 1) {
       const p = parts[i];
       if (!p) continue;
@@ -118,6 +169,7 @@ export function summarizeChainOfThoughtGroup(
 export function formatChainOfThoughtSummary(
   stats: Pick<ChainOfThoughtSummaryStats, "toolCount" | "reasoningCount" | "narrationCount">,
   isLive: boolean,
+  isTurnRunning = false,
 ): string {
   const details: string[] = [];
   if (stats.reasoningCount > 0) {
@@ -130,5 +182,7 @@ export function formatChainOfThoughtSummary(
     details.push(`${stats.narrationCount} 条进展`);
   }
   const suffix = details.length > 0 ? ` · ${details.join(" · ")}` : "";
-  return isLive ? `正在执行过程${suffix}…` : `已完成执行过程${suffix}`;
+  if (isLive) return `正在执行过程${suffix}…`;
+  if (isTurnRunning) return `执行过程${suffix}（本轮生成中…）`;
+  return `已完成执行过程${suffix}`;
 }

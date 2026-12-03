@@ -90,6 +90,9 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const reconcileSessionQueuedPrompts = useWorkbenchStore((s) => s.reconcileSessionQueuedPrompts);
   const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
   const clearComposerDraft = useWorkbenchStore((s) => s.clearComposerDraft);
+  const addComposerAttachment = useWorkbenchStore((s) => s.addComposerAttachment);
+  const removeComposerAttachment = useWorkbenchStore((s) => s.removeComposerAttachment);
+  const clearComposerAttachments = useWorkbenchStore((s) => s.clearComposerAttachments);
   const busySubmitTriggerRef = useRef<((mode: "follow_up" | "steer") => void) | null>(null);
   const slashKeyHandlerRef = useRef<
     ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null
@@ -195,9 +198,15 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
                 setSendError(st.label);
               }
             },
+            onUploaded: (att) => {
+              addComposerAttachment(sessionId, att);
+            },
+            onRemoved: (serverId) => {
+              removeComposerAttachment(sessionId, serverId);
+            },
           })
         : null,
-    [sessionId],
+    [sessionId, addComposerAttachment, removeComposerAttachment],
   );
 
   const queuedItems = useMemo(
@@ -267,12 +276,19 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         .trim();
 
       const completeAttachments = message.attachments ?? [];
-      const attachmentIds = completeAttachments.map((a) => a.id).filter(Boolean);
+      const attachmentIds = completeAttachments
+        .map((a) => attachmentHandle?.resolveServerAttachmentId(a.id) ?? a.id)
+        .filter(Boolean);
+      const persistedAttachments =
+        useWorkbenchStore.getState().composerAttachments[sessionId] ?? [];
       const attachmentDtos: TurnAttachmentDto[] = completeAttachments.map((a) => {
-        const cached = attachmentHandle?.getUploadedByServerId(a.id);
+        const resolvedId = attachmentHandle?.resolveServerAttachmentId(a.id) ?? a.id;
+        const cached =
+          attachmentHandle?.getUploadedByServerId(resolvedId) ??
+          persistedAttachments.find((item) => item.id === resolvedId);
         if (cached) return cached;
         return {
-          id: a.id,
+          id: resolvedId,
           kind: a.type === "image" ? "image" : "file",
           name: a.name,
           mimeType: a.contentType || "application/octet-stream",
@@ -293,6 +309,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       setSendError(null);
       haptic("light");
       clearComposerDraft(sessionId);
+      clearComposerAttachments(sessionId);
       probeRealtimeConnection(3000);
 
       if (!wasRunning) {
@@ -344,6 +361,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       clearLiveStream,
       upsertQueuedPrompt,
       clearComposerDraft,
+      clearComposerAttachments,
       sendPrompt,
     ],
   );
@@ -351,20 +369,24 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const handleBusySubmit = useCallback(
     async (mode: PromptBusyModeDto, text: string, attachmentIds: string[]): Promise<boolean> => {
       if (!sessionId) return false;
+      const resolvedIds = attachmentIds
+        .map((id) => attachmentHandle?.resolveServerAttachmentId(id) ?? id)
+        .filter(Boolean);
       const requestId = createRequestId();
       setSendError(null);
       try {
         const res = await sendPrompt.mutateAsync({
           prompt: text,
-          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
+          attachmentIds: resolvedIds.length > 0 ? resolvedIds : undefined,
           requestId,
           whenBusy: mode,
         });
         clearComposerDraft(sessionId);
+        clearComposerAttachments(sessionId);
         if (res.queued && res.item) {
           upsertQueuedPrompt(sessionId, res.item);
         } else if (!res.queued) {
-          const displayPrompt = text.trim() || (attachmentIds.length > 0 ? "请查看附件" : "");
+          const displayPrompt = text.trim() || (resolvedIds.length > 0 ? "请查看附件" : "");
           setScrollToBottomSignal((n) => n + 1);
           upsertLiveStream({
             sessionId,
@@ -387,7 +409,15 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         return false;
       }
     },
-    [sessionId, sendPrompt, clearComposerDraft, upsertQueuedPrompt, upsertLiveStream],
+    [
+      sessionId,
+      attachmentHandle,
+      sendPrompt,
+      clearComposerDraft,
+      clearComposerAttachments,
+      upsertQueuedPrompt,
+      upsertLiveStream,
+    ],
   );
 
   const handleSteerQueued = useCallback(
@@ -495,6 +525,18 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
 
   const isTurnRunning = Boolean(liveStream);
 
+  const resolveServerAttachmentId = useCallback(
+    (attachmentId: string) => attachmentHandle?.resolveServerAttachmentId(attachmentId) ?? attachmentId,
+    [attachmentHandle],
+  );
+
+  const handleHydrateAttachment = useCallback(
+    (att: TurnAttachmentDto) => {
+      attachmentHandle?.registerHydrated(att);
+    },
+    [attachmentHandle],
+  );
+
   const quickComposerValue = useMemo<QuickComposerContextValue>(
     () => ({
       sessionId,
@@ -510,6 +552,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       onRequestConnectCommands: handleRequestConnectCommands,
       onUpdateConfig: handleQuickUpdateConfig,
       onBusySubmit: handleBusySubmit,
+      resolveServerAttachmentId,
       onSteerQueued: handleSteerQueued,
       onCancelQueued: handleCancelQueued,
     }),
@@ -527,6 +570,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       handleRequestConnectCommands,
       handleQuickUpdateConfig,
       handleBusySubmit,
+      resolveServerAttachmentId,
       handleSteerQueued,
       handleCancelQueued,
     ],
@@ -643,6 +687,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
             <ComposerDraftBridge
               sessionId={sessionId}
               busySubmitTriggerRef={busySubmitTriggerRef}
+              onHydrateAttachment={handleHydrateAttachment}
             />
             <Thread
               components={THREAD_COMPONENTS}

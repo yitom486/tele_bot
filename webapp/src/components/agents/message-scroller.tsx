@@ -217,7 +217,7 @@ export function MessageScroller({
   const captureScrollAnchor = useCallback(() => {
     const content = contentRef.current;
     const viewport = viewportRef.current;
-    if (!content || !viewport) return;
+    if (!content || !viewport || viewport.clientHeight <= 0 || viewport.clientWidth <= 0) return;
 
     const messages = content.querySelectorAll<HTMLElement>('[data-slot="message"]');
     if (messages.length === 0) {
@@ -328,7 +328,7 @@ export function MessageScroller({
     if (navigation !== "rail") return;
     const content = contentRef.current;
     const viewport = viewportRef.current;
-    if (!content || !viewport) return;
+    if (!content || !viewport || viewport.clientHeight <= 0 || viewport.clientWidth <= 0) return;
 
     const allMessages = Array.from(
       content.querySelectorAll<HTMLElement>('[data-slot="message"]'),
@@ -523,7 +523,7 @@ export function MessageScroller({
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
-    if (!viewport) return;
+    if (!viewport || viewport.clientHeight <= 0 || viewport.clientWidth <= 0) return;
 
     const { scrollTop, scrollHeight, clientHeight } = viewport;
     const prevTop = lastScrollTopRef.current;
@@ -560,7 +560,14 @@ export function MessageScroller({
   const compensatePrependOrShift = useCallback((): boolean => {
     const viewport = viewportRef.current;
     const content = contentRef.current;
-    if (!viewport || !content || programmaticScrollRef.current || touchActiveRef.current) {
+    if (
+      !viewport ||
+      !content ||
+      viewport.clientHeight <= 0 ||
+      viewport.clientWidth <= 0 ||
+      programmaticScrollRef.current ||
+      touchActiveRef.current
+    ) {
       return false;
     }
 

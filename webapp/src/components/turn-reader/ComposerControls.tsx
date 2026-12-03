@@ -14,9 +14,10 @@ import {
 import { QueueStrip } from "@/components/turn-reader/QueueStrip";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
 import { SlashCommandMenu } from "@/components/turn-reader/SlashCommandMenu";
+import { toCreateAttachment } from "@/lib/attachment-adapter";
 import { haptic } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
-import type { ApprovalModeDto } from "@shared/contracts";
+import type { ApprovalModeDto, TurnAttachmentDto } from "@shared/contracts";
 
 function nextApprovalMode(current: ApprovalModeDto): ApprovalModeDto {
   if (current === "auto_all") return "auto_readonly";
@@ -50,30 +51,95 @@ export const TeleBotWelcome: FC = () => (
 export const ComposerDraftBridge: FC<{
   sessionId: string;
   busySubmitTriggerRef: MutableRefObject<((mode: "follow_up" | "steer") => void) | null>;
-}> = ({ sessionId, busySubmitTriggerRef }) => {
+  onHydrateAttachment?: (attachment: TurnAttachmentDto) => void;
+}> = ({ sessionId, busySubmitTriggerRef, onHydrateAttachment }) => {
   const aui = useAui();
-  const { onBusySubmit } = useContext(QuickComposerContext);
+  const { onBusySubmit, resolveServerAttachmentId } = useContext(QuickComposerContext);
   const pendingDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
   const setPendingDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
   const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
+  const removeComposerAttachment = useWorkbenchStore((s) => s.removeComposerAttachment);
+  const composerAttachmentsState = useAuiState((s) => s.composer.attachments);
 
   const auiRef = useRef(aui);
   auiRef.current = aui;
+  const resolveServerIdRef = useRef(resolveServerAttachmentId);
+  resolveServerIdRef.current = resolveServerAttachmentId;
+  const onHydrateAttachmentRef = useRef(onHydrateAttachment);
+  onHydrateAttachmentRef.current = onHydrateAttachment;
+  const hydratedSessionRef = useRef<string | null>(null);
 
-  // Hydrate saved draft whenever the active session mounts or changes
+  // Hydrate saved text + uploaded attachment drafts whenever the active session mounts or changes
   useEffect(() => {
+    let cancelled = false;
+    hydratedSessionRef.current = null;
+
     const saved = useWorkbenchStore.getState().composerDrafts[sessionId] ?? "";
     if (auiRef.current.composer().getState().text !== saved) {
       auiRef.current.composer().setText(saved);
     }
+
+    void (async () => {
+      try {
+        await auiRef.current.composer().clearAttachments();
+      } catch {
+        // ignore clear errors if runtime is already unmounting
+      }
+      if (cancelled) return;
+
+      const savedAttachments =
+        useWorkbenchStore.getState().composerAttachments[sessionId] ?? [];
+      for (const att of savedAttachments) {
+        if (cancelled) return;
+        onHydrateAttachmentRef.current?.(att);
+        const alreadyPresent = auiRef.current
+          .composer()
+          .getState()
+          .attachments.some((a) => a.id === att.id);
+        if (!alreadyPresent) {
+          try {
+            await auiRef.current
+              .composer()
+              .addAttachment(toCreateAttachment(sessionId, att));
+          } catch {
+            // ignore rejected or unmounted hydration
+          }
+        }
+      }
+      if (!cancelled) {
+        hydratedSessionRef.current = sessionId;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      hydratedSessionRef.current = null;
+    };
   }, [sessionId]);
+
+  // Keep persisted attachment drafts in sync when the user removes a hydrated attachment tile
+  useEffect(() => {
+    if (hydratedSessionRef.current !== sessionId) return;
+    const stored = useWorkbenchStore.getState().composerAttachments[sessionId];
+    if (!stored || stored.length === 0) return;
+    const liveServerIds = new Set(
+      composerAttachmentsState.map((a) => resolveServerIdRef.current(a.id)),
+    );
+    for (const att of stored) {
+      if (!liveServerIds.has(att.id)) {
+        removeComposerAttachment(sessionId, att.id);
+      }
+    }
+  }, [composerAttachmentsState, removeComposerAttachment, sessionId]);
 
   // Register Enter-key busy submit handler so keyboard Enter queues / Ctrl+Enter steers
   useEffect(() => {
     busySubmitTriggerRef.current = (mode) => {
       const state = auiRef.current.composer().getState();
       const text = state.text.trim();
-      const attachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
+      const attachmentIds = state.attachments
+        .map((a) => resolveServerIdRef.current(a.id))
+        .filter(Boolean);
       if (!text && attachmentIds.length === 0) return;
       haptic(mode === "steer" ? "medium" : "light");
       void onBusySubmit(mode, text, attachmentIds).then((ok) => {
@@ -208,7 +274,8 @@ export const StableComposerExtra: FC = () => {
 
 export const StableComposerBusyActions: FC = () => {
   const aui = useAui();
-  const { isSubmittingBusy, onBusySubmit } = useContext(QuickComposerContext);
+  const { isSubmittingBusy, onBusySubmit, resolveServerAttachmentId } =
+    useContext(QuickComposerContext);
   const canQueue = useAuiState(
     (s) => s.composer.text.trim().length > 0 || s.composer.attachments.length > 0,
   );
@@ -216,7 +283,9 @@ export const StableComposerBusyActions: FC = () => {
   const submitWithMode = async (mode: "follow_up" | "steer") => {
     const state = aui.composer().getState();
     const text = state.text.trim();
-    const attachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
+    const attachmentIds = state.attachments
+      .map((a) => resolveServerAttachmentId(a.id))
+      .filter(Boolean);
     if (!text && attachmentIds.length === 0) return;
     haptic(mode === "steer" ? "medium" : "light");
     const ok = await onBusySubmit(mode, text, attachmentIds);
