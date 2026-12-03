@@ -251,10 +251,13 @@ journalctl --user -u tele-bot.service -f
 bun install
 bun run web:install
 bun run deploy
-# 或分步执行：
-# bun run typecheck && bun test && bun run web:typecheck
-# bun run web:build     # 先构建到 webapp/.releases/rel-*，硬链接保留前 3 版的哈希静态分块，再原子切换 webapp/dist 软链
-# bun run deploy:reload # 向运行中的 tele_bot 发送 SIGUSR2：等当前进行中的对话回合完整回复并落库后，自动退出并由 systemd 毫秒级拉起新版
+# 智能增量并行校验与多机并行发布：
+# bun run check:changed             # 按 git diff 仅运行受影响作用域的类型检查与定向测试（并行）
+# bun run check:gate                # 发布门禁（并行；仅改前端时自动跳过后端，仅改后端时跳过前端）
+# bun run deploy:smart --dry-run    # 预览智能增量发布计划（单次构建 + 并行分发，支持 ~/.config/tele_bot/deploy.conf 或 --ssh host:/path[:service]）
+# bun run bench:codex-native        # 本地 codex-native 五项端到端验收与性能基准（可加 --compare-acp 对比 codex-acp）
+# bun run web:build                 # 先构建到 webapp/.releases/rel-*，硬链接保留前 3 版的哈希静态分块，再原子切换 webapp/dist 软链
+# bun run deploy:reload             # 向运行中的 tele_bot 发送 SIGUSR2：等当前进行中的对话回合完整回复并落库后，自动退出并由 systemd 毫秒级拉起新版
 ```
 
 每个新版本会记录本次构建生成的资产清单。发布时只保留最近三个旧版本各自生成的静态分块，供仍打开旧页面的客户端按需加载。已有发布目录缺少清单时会暂时完整保留其分块，等这些版本退出保留窗口后自然回收。多台机器部署同一版本时，可以构建一次，逐台校验并原子切换同一份产物。

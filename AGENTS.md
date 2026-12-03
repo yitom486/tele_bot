@@ -26,12 +26,16 @@ Run after any code changes:
 ```bash
 bun run typecheck       # tsc --noEmit (must pass with 0 errors)
 bun test                # bun test across tests/**/*.test.ts (includes boundary & black-box tests)
-bun run smoke:runtimes  # non-destructive runtime & Widget zlib-9 size check
+bun run check:changed   # parallel change-aware fast check (targeted tests + touched side typecheck)
+bun run check:gate      # parallel CI/release gate (skips untouched webapp/backend side; pass --all for full)
+bun run smoke:runtimes  # non-destructive runtime & Widget zlib-9 size check (pass --skip-quota for <0.3s fast mode)
+bun run bench:codex-native # 5-point live acceptance & latency benchmark for codex-native (pass --compare-acp for head-to-head)
 bun run web:typecheck   # Mini App frontend tsc --noEmit
 bun run web:build       # Atomic Mini App release into webapp/.releases/ + symlink webapp/dist (retaining prior hashed assets)
 bun run web:publish <build-dir> # Incrementally publish existing fresh artifacts locally or to a configured SSH target
 bun run deploy:reload   # Send SIGUSR2 graceful-drain reload to supervised tele-bot.service
-bun run deploy          # Full checks + atomic web:build + graceful SIGUSR2 reload
+bun run deploy:smart    # Change-aware parallel gate + single-build parallel publish + optional remote/local SIGUSR2 reload
+bun run deploy          # Full parallel gate + atomic web:build + graceful SIGUSR2 reload
 ```
 
 Dev / start commands:

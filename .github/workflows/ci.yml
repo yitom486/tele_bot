@@ -4,9 +4,82 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  verify:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      webapp: ${{ steps.filter.outputs.webapp }}
+      shared: ${{ steps.filter.outputs.shared }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed scopes
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "webapp=true" >> "$GITHUB_OUTPUT"
+            echo "shared=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE_REF=""
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            BASE_REF="${GITHUB_BASE_SHA:-origin/${GITHUB_BASE_REF}}"
+          elif [ -n "${GITHUB_EVENT_BEFORE:-}" ] && [ "${GITHUB_EVENT_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            BASE_REF="${GITHUB_EVENT_BEFORE}"
+          fi
+
+          if [ -z "$BASE_REF" ] || ! git rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "webapp=true" >> "$GITHUB_OUTPUT"
+            echo "shared=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          FILES=$(git diff --name-only "$BASE_REF" HEAD)
+          echo "Changed files:"
+          echo "$FILES"
+
+          BACKEND=false
+          WEBAPP=false
+          SHARED=false
+
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              src/shared/*|package.json|bun.lock|.github/workflows/ci.yml)
+                SHARED=true
+                BACKEND=true
+                WEBAPP=true
+                ;;
+              webapp/*|tests/webapp-*.test.ts)
+                WEBAPP=true
+                ;;
+              src/*|tests/*|tsconfig.json)
+                BACKEND=true
+                ;;
+            esac
+          done <<< "$FILES"
+
+          echo "backend=$BACKEND" >> "$GITHUB_OUTPUT"
+          echo "webapp=$WEBAPP" >> "$GITHUB_OUTPUT"
+          echo "shared=$SHARED" >> "$GITHUB_OUTPUT"
+
+  backend-verify:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.shared == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,20 +88,76 @@ jobs:
         with:
           bun-version: latest
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-backend-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-backend-${{ runner.os }}-
+
       - name: Install backend dependencies
         run: bun install --frozen-lockfile
 
-      - name: Backend typecheck
-        run: bun run typecheck
+      - name: Parallel backend typecheck, tests, and fast smoke
+        run: |
+          bun run typecheck &
+          PID_TC=$!
+          bun test &
+          PID_TEST=$!
+          bun run smoke:runtimes -- --skip-quota &
+          PID_SMOKE=$!
+          wait $PID_TC
+          wait $PID_TEST
+          wait $PID_SMOKE
 
-      - name: Backend & integration tests
-        run: bun test
+  webapp-verify:
+    needs: changes
+    if: needs.changes.outputs.webapp == 'true' || needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Runtime & widget smoke check
-        run: bun run smoke:runtimes
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
-      - name: Install Mini App dependencies
-        run: cd webapp && bun install --frozen-lockfile
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-webapp-${{ runner.os }}-${{ hashFiles('bun.lock', 'webapp/bun.lock') }}
+          restore-keys: |
+            bun-webapp-${{ runner.os }}-
 
-      - name: Mini App typecheck & atomic production build
-        run: bun run web:typecheck && bun run web:build
+      - name: Install backend + Mini App dependencies in parallel
+        run: |
+          bun install --frozen-lockfile &
+          PID_ROOT=$!
+          (cd webapp && bun install --frozen-lockfile) &
+          PID_WEB=$!
+          wait $PID_ROOT
+          wait $PID_WEB
+
+      - name: Parallel Mini App typecheck, webapp unit tests, and atomic production build
+        run: |
+          bun run web:typecheck &
+          PID_WTC=$!
+          bun test tests/webapp-*.test.ts &
+          PID_WTEST=$!
+          bun run web:build &
+          PID_WBUILD=$!
+          wait $PID_WTC
+          wait $PID_WTEST
+          wait $PID_WBUILD
+
+  verify:
+    needs: [changes, backend-verify, webapp-verify]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate parallel CI results
+        run: |
+          B="${{ needs.backend-verify.result }}"
+          W="${{ needs.webapp-verify.result }}"
+          echo "backend-verify=$B, webapp-verify=$W"
+          if [ "$B" != "success" ] && [ "$B" != "skipped" ]; then exit 1; fi
+          if [ "$W" != "success" ] && [ "$W" != "skipped" ]; then exit 1; fi

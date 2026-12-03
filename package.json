@@ -10,14 +10,18 @@
     "start": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
+    "check:changed": "bun src/scripts/check-changed.ts",
+    "check:gate": "bun src/scripts/check-changed.ts --gate",
     "smoke:runtimes": "bun src/scripts/smoke-runtimes.ts",
+    "bench:codex-native": "bun src/scripts/bench-codex-native.ts",
     "web:install": "cd webapp && bun install",
     "web:dev": "cd webapp && bun run dev",
     "web:build": "bun src/scripts/build-webapp.ts",
     "web:publish": "bun src/scripts/publish-webapp.ts",
     "web:typecheck": "cd webapp && bun run typecheck",
     "deploy:reload": "bun src/scripts/reload-service.ts",
-    "deploy": "bun run typecheck && bun test && bun run web:typecheck && bun run web:build && bun run deploy:reload"
+    "deploy:smart": "bun src/scripts/deploy-smart.ts",
+    "deploy": "bun run check:gate --all && bun run web:build && bun run deploy:reload"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.9.1",

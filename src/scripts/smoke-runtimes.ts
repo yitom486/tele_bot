@@ -4,6 +4,7 @@ import { AppConfigSchema } from "../config/schema";
 import { measureControlPanelWidget } from "../telegram/widget-panel";
 
 async function main(): Promise<void> {
+  const skipQuota = process.argv.includes("--skip-quota");
   console.log(`=== @yitom/acp-client npm version: ${ACP_CLIENT_VERSION} ===`);
 
   const dummyConfig = AppConfigSchema.parse({
@@ -13,7 +14,14 @@ async function main(): Promise<void> {
     },
   });
 
-  const targets = ["antigravity-cli", "opencode", "codex-acp", "claude", "cursor-cli"];
+  const targets = [
+    "antigravity-cli",
+    "opencode",
+    "codex-acp",
+    "codex-native",
+    "claude",
+    "cursor-cli",
+  ];
   for (const id of targets) {
     const avail = checkRuntimeAvailability(id, dummyConfig);
     console.log(`\n[Runtime: ${id}]`);
@@ -24,16 +32,20 @@ async function main(): Promise<void> {
     console.log(`  authHint    : ${avail?.authHint ?? "none"}`);
   }
 
-  console.log("\n=== Quota Probe Check (read-only) ===");
-  const quotaResults = await Promise.allSettled(
-    targets.map((id) => DEFAULT_RUNTIME_REGISTRY.resolve(id).quota?.probeQuota() ?? Promise.resolve(null)),
-  );
-  targets.forEach((id, idx) => {
-    const q = quotaResults[idx];
-    console.log(
-      `  ${id.padEnd(16)}: ${q.status === "fulfilled" ? (q.value ? "ok" : "null") : `err: ${q.reason}`}`,
+  if (skipQuota) {
+    console.log("\n=== Quota Probe Check: skipped (--skip-quota) ===");
+  } else {
+    console.log("\n=== Quota Probe Check (read-only) ===");
+    const quotaResults = await Promise.allSettled(
+      targets.map((id) => DEFAULT_RUNTIME_REGISTRY.resolve(id).quota?.probeQuota() ?? Promise.resolve(null)),
     );
-  });
+    targets.forEach((id, idx) => {
+      const q = quotaResults[idx];
+      console.log(
+        `  ${id.padEnd(16)}: ${q.status === "fulfilled" ? (q.value ? "ok" : "null") : `err: ${q.reason}`}`,
+      );
+    });
+  }
 
   const widgetMetrics = measureControlPanelWidget();
   console.log("\n=== Bot API 10.4 Widget Payload Metrics ===");
