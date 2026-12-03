@@ -7,6 +7,7 @@ import { editRichMessageSafe, sendRichMessageSafe } from "../bot-api-10";
 import {
   buildConfigMenuPanel,
   buildOptionValuesKeyboard,
+  buildQueuePanel,
   buildRuntimePickerKeyboard,
   buildSessionsListKeyboard,
   buildUnifiedModelAndConfigPanel,
@@ -239,6 +240,72 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
                 reply_markup: buildSessionsListKeyboard(list, target.id, getBotUsername(), tokens),
               })
               .catch(() => undefined);
+          }
+          break;
+        }
+        case "queue_cancel": {
+          const deleted = turnService.cancelQueuedPrompt(payload.sessionId, payload.queueId);
+          await ctx
+            .answerCallbackQuery({ text: deleted ? "✅ 已取消该条排队" : "该排队指令已执行或不存在" })
+            .catch(() => undefined);
+          if (msgId) {
+            const panel = buildQueuePanel(
+              payload.sessionId,
+              turnService.listQueuedPrompts(payload.sessionId),
+              tokens,
+            );
+            await editRichMessageSafe(bot.api, {
+              chatId,
+              messageId: msgId,
+              richMessage: { markdown: panel.markdown },
+              fallbackPlain: panel.plainFallback,
+              preferRich: config.telegram.preferRichMessages,
+              replyMarkup: panel.keyboard,
+            });
+          }
+          break;
+        }
+        case "queue_steer": {
+          const res = await turnService.promoteQueuedPrompt(payload.sessionId, payload.queueId);
+          await ctx
+            .answerCallbackQuery({
+              text: res.ok ? "⚡ 已触发插队执行" : "该排队指令已执行或不存在",
+            })
+            .catch(() => undefined);
+          if (msgId) {
+            const panel = buildQueuePanel(
+              payload.sessionId,
+              turnService.listQueuedPrompts(payload.sessionId),
+              tokens,
+            );
+            await editRichMessageSafe(bot.api, {
+              chatId,
+              messageId: msgId,
+              richMessage: { markdown: panel.markdown },
+              fallbackPlain: panel.plainFallback,
+              preferRich: config.telegram.preferRichMessages,
+              replyMarkup: panel.keyboard,
+            });
+          }
+          break;
+        }
+        case "queue_clear": {
+          const removed = turnService.clearQueuedPrompts(payload.sessionId);
+          await ctx
+            .answerCallbackQuery({
+              text: removed > 0 ? `🧹 已清空 ${removed} 条排队` : "当前队列为空",
+            })
+            .catch(() => undefined);
+          if (msgId) {
+            const panel = buildQueuePanel(payload.sessionId, [], tokens);
+            await editRichMessageSafe(bot.api, {
+              chatId,
+              messageId: msgId,
+              richMessage: { markdown: panel.markdown },
+              fallbackPlain: panel.plainFallback,
+              preferRich: config.telegram.preferRichMessages,
+              replyMarkup: panel.keyboard,
+            });
           }
           break;
         }

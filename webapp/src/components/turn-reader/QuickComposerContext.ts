@@ -33,6 +33,7 @@ export interface QuickComposerContextValue {
   resolveServerAttachmentId: (attachmentId: string) => string;
   onSteerQueued: (queueId: string) => void;
   onCancelQueued: (queueId: string) => void;
+  onClearQueue: () => void;
 }
 
 export const QuickComposerContext = createContext<QuickComposerContextValue>({
@@ -52,4 +53,5 @@ export const QuickComposerContext = createContext<QuickComposerContextValue>({
   resolveServerAttachmentId: (id) => id,
   onSteerQueued: () => undefined,
   onCancelQueued: () => undefined,
+  onClearQueue: () => undefined,
 });

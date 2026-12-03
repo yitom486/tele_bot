@@ -132,21 +132,27 @@ export const ComposerDraftBridge: FC<{
     }
   }, [composerAttachmentsState, removeComposerAttachment, sessionId]);
 
+  const submittingBusyRef = useRef(false);
+
   // Register Enter-key busy submit handler so keyboard Enter queues / Ctrl+Enter steers
   useEffect(() => {
     busySubmitTriggerRef.current = (mode) => {
+      if (submittingBusyRef.current) return;
       const state = auiRef.current.composer().getState();
       const text = state.text.trim();
-      const attachmentIds = state.attachments
-        .map((a) => resolveServerIdRef.current(a.id))
-        .filter(Boolean);
-      if (!text && attachmentIds.length === 0) return;
+      const rawAttachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
+      if (!text && rawAttachmentIds.length === 0) return;
+      submittingBusyRef.current = true;
       haptic(mode === "steer" ? "medium" : "light");
-      void onBusySubmit(mode, text, attachmentIds).then((ok) => {
-        if (ok) {
-          auiRef.current.composer().reset();
-        }
-      });
+      void onBusySubmit(mode, text, rawAttachmentIds)
+        .then((ok) => {
+          if (ok) {
+            auiRef.current.composer().reset();
+          }
+        })
+        .finally(() => {
+          submittingBusyRef.current = false;
+        });
     };
     return () => {
       busySubmitTriggerRef.current = null;
@@ -274,21 +280,23 @@ export const StableComposerExtra: FC = () => {
 
 export const StableComposerBusyActions: FC = () => {
   const aui = useAui();
-  const { isSubmittingBusy, onBusySubmit, resolveServerAttachmentId } =
-    useContext(QuickComposerContext);
+  const { view, isSubmittingBusy, onBusySubmit } = useContext(QuickComposerContext);
   const canQueue = useAuiState(
     (s) => s.composer.text.trim().length > 0 || s.composer.attachments.length > 0,
   );
+  const hasUploadingAttachment = useAuiState((s) =>
+    s.composer.attachments.some((a) => a.status?.type === "running"),
+  );
+  const supportsNativeSteer = Boolean(view?.capabilities.supportsNativeSteer);
+  const disabled = !canQueue || isSubmittingBusy || hasUploadingAttachment;
 
   const submitWithMode = async (mode: "follow_up" | "steer") => {
     const state = aui.composer().getState();
     const text = state.text.trim();
-    const attachmentIds = state.attachments
-      .map((a) => resolveServerAttachmentId(a.id))
-      .filter(Boolean);
-    if (!text && attachmentIds.length === 0) return;
+    const rawAttachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
+    if (!text && rawAttachmentIds.length === 0) return;
     haptic(mode === "steer" ? "medium" : "light");
-    const ok = await onBusySubmit(mode, text, attachmentIds);
+    const ok = await onBusySubmit(mode, text, rawAttachmentIds);
     if (ok) {
       aui.composer().reset();
     }
@@ -300,25 +308,41 @@ export const StableComposerBusyActions: FC = () => {
         type="button"
         size="sm"
         variant={canQueue ? "secondary" : "ghost"}
-        disabled={!canQueue || isSubmittingBusy}
-        title="加入排队：本轮回复完成后自动执行（输入后直接回车也可排队）"
+        disabled={disabled}
+        title={
+          hasUploadingAttachment
+            ? "附件正在上传，请等待上传完成后排队"
+            : "加入排队：本轮回复完成后自动执行（输入后直接回车也可排队）"
+        }
         className="h-7 shrink-0 gap-1 rounded-full px-2 text-[11px]"
         onClick={() => void submitWithMode("follow_up")}
       >
-        <ListPlus className="size-3.5" />
-        <span>排队</span>
+        {hasUploadingAttachment ? (
+          <Loader2 className="size-3.5 animate-spin" />
+        ) : (
+          <ListPlus className="size-3.5" />
+        )}
+        <span>{hasUploadingAttachment ? "上传中" : "排队"}</span>
       </Button>
       <Button
         type="button"
         size="sm"
         variant="outline"
-        disabled={!canQueue || isSubmittingBusy}
-        title="立即中断当前任务并插队优先执行（ACP cancel + 队头优先）"
+        disabled={disabled}
+        title={
+          hasUploadingAttachment
+            ? "附件正在上传，请等待上传完成后插队"
+            : supportsNativeSteer
+              ? "原地插队：向当前运行中的任务直接注入纠偏指令（不中断本轮）"
+              : "中断插队：立即中断当前任务并优先执行本条指令（ACP cancel + 队头优先）"
+        }
         className="h-7 shrink-0 gap-1 rounded-full border-amber-500/40 bg-amber-500/15 px-2 text-[11px] text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-45"
         onClick={() => void submitWithMode("steer")}
       >
         <Zap className="size-3.5" />
-        <span>插队</span>
+        <span>
+          <span className="hidden sm:inline">{supportsNativeSteer ? "原地" : "中断"}</span>插队
+        </span>
       </Button>
     </>
   );

@@ -1,13 +1,19 @@
 import { useContext, type FC } from "react";
-import { Clock, Paperclip, X, Zap } from "lucide-react";
+import { Clock, Paperclip, Trash2, X, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { haptic } from "@/lib/platform";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
 
 export const QueueStrip: FC = () => {
-  const { queuedItems, isTurnRunning, isMutatingQueue, onSteerQueued, onCancelQueued } =
-    useContext(QuickComposerContext);
+  const {
+    queuedItems,
+    isTurnRunning,
+    isMutatingQueue,
+    onSteerQueued,
+    onCancelQueued,
+    onClearQueue,
+  } = useContext(QuickComposerContext);
 
   if (queuedItems.length === 0) return null;
 
@@ -26,11 +32,28 @@ export const QueueStrip: FC = () => {
             </Badge>
           )}
         </span>
-        <span className="hidden sm:inline text-[10px]">
-          {isTurnRunning
-            ? "本轮结束后自动按序执行，支持立即插队"
-            : "上一轮已手动停止，点击「立即执行」继续"}
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="hidden md:inline text-[10px]">
+            {isTurnRunning
+              ? "本轮结束后自动按序执行，支持插队或取消"
+              : "上一轮已手动停止，点击「立即执行」继续"}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={isMutatingQueue}
+            title="清空全部排队指令"
+            className="h-5 px-1.5 gap-1 text-[10px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            onClick={() => {
+              haptic("medium");
+              onClearQueue();
+            }}
+          >
+            <Trash2 className="size-3" />
+            <span>清空队列</span>
+          </Button>
+        </div>
       </div>
 
       <div className="space-y-1 max-h-32 overflow-y-auto">
@@ -81,17 +104,19 @@ export const QueueStrip: FC = () => {
             </Button>
             <Button
               type="button"
-              size="icon"
+              size="sm"
               variant="ghost"
               disabled={isMutatingQueue}
-              title="撤回本条排队指令"
-              className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+              aria-label="取消本条排队指令"
+              title="取消本条排队指令"
+              className="h-6 shrink-0 px-1.5 gap-0.5 text-[11px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
               onClick={() => {
                 haptic("light");
                 onCancelQueued(item.id);
               }}
             >
               <X className="size-3" />
+              <span className="hidden sm:inline">取消</span>
             </Button>
           </div>
         ))}

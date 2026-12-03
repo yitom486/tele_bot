@@ -24,6 +24,11 @@ const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const JPEG_QUALITY = 0.78;
 const RASTER_COMPRESSIBLE = new Set(["image/jpeg", "image/png", "image/webp"]);
+const SERVER_ATTACHMENT_ID_REGEX = /^att_[a-zA-Z0-9_-]+$/;
+
+export function isValidServerAttachmentId(id: string): boolean {
+  return SERVER_ATTACHMENT_ID_REGEX.test(id);
+}
 
 function isRasterImageFile(file: File): boolean {
   const mime = (file.type || "").toLowerCase();
@@ -122,6 +127,9 @@ export interface TeleBotAttachmentAdapterHandle {
   adapter: AttachmentAdapter;
   getUploadedByServerId: (serverId: string) => TurnAttachmentDto | undefined;
   resolveServerAttachmentId: (attachmentId: string) => string;
+  awaitAttachmentIds: (
+    attachmentIds: string[],
+  ) => Promise<{ serverIds: string[]; failedIds: string[] }>;
   registerHydrated: (attachment: TurnAttachmentDto) => void;
   clearCache: () => void;
 }
@@ -138,6 +146,10 @@ export function createTeleBotAttachmentAdapter(
 ): TeleBotAttachmentAdapterHandle {
   const byClientId = new Map<string, TurnAttachmentDto>();
   const byServerId = new Map<string, TurnAttachmentDto>();
+  const pendingUploads = new Map<
+    string,
+    { promise: Promise<TurnAttachmentDto | null>; settle: (value: TurnAttachmentDto | null) => void }
+  >();
   let counter = 0;
 
   const adapter: AttachmentAdapter = {
@@ -177,6 +189,12 @@ export function createTeleBotAttachmentAdapter(
         };
         return;
       }
+
+      let settleUpload!: (value: TurnAttachmentDto | null) => void;
+      const uploadPromise = new Promise<TurnAttachmentDto | null>((resolve) => {
+        settleUpload = resolve;
+      });
+      pendingUploads.set(clientId, { promise: uploadPromise, settle: settleUpload });
 
       callbacks?.onStatus?.({
         state: "uploading",
@@ -225,6 +243,7 @@ export function createTeleBotAttachmentAdapter(
 
         byClientId.set(clientId, res.attachment);
         byServerId.set(res.attachment.id, res.attachment);
+        settleUpload(res.attachment);
         callbacks?.onUploaded?.(res.attachment);
         callbacks?.onStatus?.({ state: "done", label: `已上传 ${res.attachment.name}` });
 
@@ -237,6 +256,7 @@ export function createTeleBotAttachmentAdapter(
           status: { type: "requires-action", reason: "composer-send" },
         };
       } catch (err) {
+        settleUpload(null);
         const message = err instanceof Error ? err.message : "上传失败";
         callbacks?.onStatus?.({ state: "error", label: message });
         yield {
@@ -247,11 +267,19 @@ export function createTeleBotAttachmentAdapter(
           file,
           status: { type: "incomplete", reason: "error", message },
         };
+      } finally {
+        pendingUploads.delete(clientId);
       }
     },
 
     async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
       let uploaded = byClientId.get(attachment.id);
+      if (!uploaded) {
+        const pending = pendingUploads.get(attachment.id);
+        if (pending) {
+          uploaded = (await pending.promise) ?? undefined;
+        }
+      }
       if (!uploaded) {
         const prepared = isRasterImageFile(attachment.file)
           ? await maybeCompressImage(attachment.file)
@@ -294,6 +322,11 @@ export function createTeleBotAttachmentAdapter(
     },
 
     async remove(attachment: Attachment): Promise<void> {
+      const pending = pendingUploads.get(attachment.id);
+      if (pending) {
+        pending.settle(null);
+        pendingUploads.delete(attachment.id);
+      }
       const uploaded = byClientId.get(attachment.id);
       const serverId = uploaded?.id ?? attachment.id;
       if (uploaded) {
@@ -309,10 +342,41 @@ export function createTeleBotAttachmentAdapter(
     getUploadedByServerId: (serverId: string) => byServerId.get(serverId),
     resolveServerAttachmentId: (attachmentId: string) =>
       byClientId.get(attachmentId)?.id ?? attachmentId,
+    awaitAttachmentIds: async (attachmentIds: string[]) => {
+      const serverIds: string[] = [];
+      const failedIds: string[] = [];
+      for (const rawId of attachmentIds) {
+        const mapped = byClientId.get(rawId)?.id;
+        if (mapped && isValidServerAttachmentId(mapped)) {
+          serverIds.push(mapped);
+          continue;
+        }
+        const pending = pendingUploads.get(rawId);
+        if (pending) {
+          const uploaded = await pending.promise;
+          if (uploaded && isValidServerAttachmentId(uploaded.id)) {
+            serverIds.push(uploaded.id);
+          } else {
+            failedIds.push(rawId);
+          }
+          continue;
+        }
+        if (isValidServerAttachmentId(rawId)) {
+          serverIds.push(rawId);
+          continue;
+        }
+        failedIds.push(rawId);
+      }
+      return { serverIds, failedIds };
+    },
     registerHydrated: (attachment: TurnAttachmentDto) => {
       byServerId.set(attachment.id, attachment);
     },
     clearCache: () => {
+      for (const entry of pendingUploads.values()) {
+        entry.settle(null);
+      }
+      pendingUploads.clear();
       byClientId.clear();
       byServerId.clear();
     },

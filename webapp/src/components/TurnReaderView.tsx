@@ -107,11 +107,13 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     updateConfig,
     respondPermission,
     cancelQueuedPrompt,
+    clearQueuedPrompts,
     steerQueuedPrompt,
   } = useSessionMutations(sessionId);
 
   const [copiedLatest, setCopiedLatest] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [isAwaitingBusySubmit, setIsAwaitingBusySubmit] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<{
     state: "uploading" | "done" | "error";
     label?: string;
@@ -369,12 +371,22 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const handleBusySubmit = useCallback(
     async (mode: PromptBusyModeDto, text: string, attachmentIds: string[]): Promise<boolean> => {
       if (!sessionId) return false;
-      const resolvedIds = attachmentIds
-        .map((id) => attachmentHandle?.resolveServerAttachmentId(id) ?? id)
-        .filter(Boolean);
-      const requestId = createRequestId();
       setSendError(null);
+      setIsAwaitingBusySubmit(true);
       try {
+        const { serverIds: resolvedIds, failedIds } = attachmentHandle
+          ? await attachmentHandle.awaitAttachmentIds(attachmentIds)
+          : { serverIds: attachmentIds, failedIds: [] };
+
+        if (failedIds.length > 0) {
+          setSendError("有附件尚未上传完成或上传失败，请移除失败附件后重试");
+          return false;
+        }
+        if (!text.trim() && resolvedIds.length === 0) {
+          return false;
+        }
+
+        const requestId = createRequestId();
         const res = await sendPrompt.mutateAsync({
           prompt: text,
           attachmentIds: resolvedIds.length > 0 ? resolvedIds : undefined,
@@ -388,11 +400,21 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         } else if (res.status === "steered" || res.steeredInPlace) {
           setScrollToBottomSignal((n) => n + 1);
         } else if (!res.queued) {
-          const displayPrompt = text.trim() || (resolvedIds.length > 0 ? "请查看附件" : "");
+          const resolvedDtos = resolvedIds
+            .map((id) => attachmentHandle?.getUploadedByServerId(id))
+            .filter((a): a is TurnAttachmentDto => Boolean(a));
+          const displayPrompt =
+            text.trim() ||
+            (resolvedDtos.some((a) => a.kind === "image")
+              ? "请查看附图"
+              : resolvedIds.length > 0
+                ? "请查看附件"
+                : "");
           setScrollToBottomSignal((n) => n + 1);
           upsertLiveStream({
             sessionId,
             userPrompt: displayPrompt,
+            attachments: resolvedDtos.length > 0 ? resolvedDtos : undefined,
             startedAt: Date.now(),
             phase: "thinking",
             elapsedSec: 0,
@@ -409,6 +431,8 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       } catch (err) {
         setSendError(err instanceof Error ? err.message : "加入队列失败，请重试");
         return false;
+      } finally {
+        setIsAwaitingBusySubmit(false);
       }
     },
     [
@@ -453,6 +477,19 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     },
     [sessionId, cancelQueuedPrompt, setSessionQueuedPrompts],
   );
+
+  const handleClearQueue = useCallback(() => {
+    if (!sessionId) return;
+    setSendError(null);
+    void clearQueuedPrompts
+      .mutateAsync()
+      .then((res) => {
+        setSessionQueuedPrompts(sessionId, res.items);
+      })
+      .catch((err) => {
+        setSendError(err instanceof Error ? err.message : "清空排队队列失败");
+      });
+  }, [sessionId, clearQueuedPrompts, setSessionQueuedPrompts]);
 
   const onCancel = useCallback(async () => {
     if (!sessionId) return;
@@ -545,8 +582,11 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       view,
       isUpdating: updateConfig.isPending,
       isTurnRunning,
-      isSubmittingBusy: sendPrompt.isPending,
-      isMutatingQueue: cancelQueuedPrompt.isPending || steerQueuedPrompt.isPending,
+      isSubmittingBusy: isAwaitingBusySubmit || sendPrompt.isPending,
+      isMutatingQueue:
+        cancelQueuedPrompt.isPending ||
+        clearQueuedPrompts.isPending ||
+        steerQueuedPrompt.isPending,
       isConnectingCommands,
       uploadStatus,
       queuedItems,
@@ -557,14 +597,17 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       resolveServerAttachmentId,
       onSteerQueued: handleSteerQueued,
       onCancelQueued: handleCancelQueued,
+      onClearQueue: handleClearQueue,
     }),
     [
       sessionId,
       view,
       updateConfig.isPending,
       isTurnRunning,
+      isAwaitingBusySubmit,
       sendPrompt.isPending,
       cancelQueuedPrompt.isPending,
+      clearQueuedPrompts.isPending,
       steerQueuedPrompt.isPending,
       isConnectingCommands,
       uploadStatus,
@@ -575,6 +618,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       resolveServerAttachmentId,
       handleSteerQueued,
       handleCancelQueued,
+      handleClearQueue,
     ],
   );
 

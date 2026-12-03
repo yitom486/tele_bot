@@ -4,7 +4,7 @@ import type { AcpAvailableCommand, AcpConfigOption } from "@yitom/acp-client";
 import { checkRuntimeAvailability, listAllRuntimeEntries } from "../../acp/runtime-catalog";
 import type { AppConfig } from "../../config/schema";
 import type { SessionRecord, SessionRuntimeSnapshot } from "../../domain/models";
-import type { WorkspaceQuickEntryDto } from "../../shared/contracts";
+import type { QueuedPromptDto, WorkspaceQuickEntryDto } from "../../shared/contracts";
 import { formatApprovalModeBadge } from "../rich-renderer";
 
 export type ShortActionPayload =
@@ -22,7 +22,10 @@ export type ShortActionPayload =
   | { kind: "auth_do"; sessionId: string; methodId: string }
   | { kind: "auth_logout"; sessionId: string }
   | { kind: "cmd_run"; sessionId: string; commandName: string }
-  | { kind: "sess_switch"; sessionId: string };
+  | { kind: "sess_switch"; sessionId: string }
+  | { kind: "queue_steer"; sessionId: string; queueId: string }
+  | { kind: "queue_cancel"; sessionId: string; queueId: string }
+  | { kind: "queue_clear"; sessionId: string };
 
 /**
  * Telegram `callback_data` is strictly limited to 64 bytes.
@@ -386,4 +389,45 @@ export function buildSessionsListKeyboard(
     kb.text("✏️ 改名", `sess:rename:${s.id}`).row();
   }
   return kb;
+}
+
+export function buildQueuePanel(
+  sessionId: string,
+  items: QueuedPromptDto[],
+  tokens: ShortTokenRegistry,
+): { markdown: string; plainFallback: string; keyboard?: InlineKeyboard } {
+  if (items.length === 0) {
+    const empty = "📭 当前会话暂无排队中的指令。";
+    return { markdown: empty, plainFallback: empty };
+  }
+
+  const lines = items.map((item, idx) => {
+    const tag = item.mode === "steer" ? "⚡ 插队" : "⏳ 排队";
+    const att = item.attachmentCount > 0 ? ` 📎${item.attachmentCount}` : "";
+    const preview = item.displayPrompt.replace(/\s+/g, " ").slice(0, 80);
+    return `${idx + 1}. ${tag}${att} — ${preview}${item.displayPrompt.length > 80 ? "…" : ""}`;
+  });
+  const markdown = [
+    `### 📋 当前会话排队队列（${items.length} 条）`,
+    ...lines,
+    "",
+    "点击下方按钮可单条插队 / 取消排队或一键清空（也可发送 `/queue clear`）。",
+  ].join("\n");
+
+  const kb = new InlineKeyboard();
+  for (const [idx, item] of items.slice(0, 8).entries()) {
+    const steerTok = tokens.put({ kind: "queue_steer", sessionId, queueId: item.id });
+    const cancelTok = tokens.put({ kind: "queue_cancel", sessionId, queueId: item.id });
+    kb.text(`⚡ 插队 #${idx + 1}`, `tok:${steerTok}`)
+      .text(`✕ 取消 #${idx + 1}`, `tok:${cancelTok}`)
+      .row();
+  }
+  const clearTok = tokens.put({ kind: "queue_clear", sessionId });
+  kb.text("🧹 清空全部排队", `tok:${clearTok}`);
+
+  return {
+    markdown,
+    plainFallback: markdown.replace(/[#`*]/g, ""),
+    keyboard: kb,
+  };
 }

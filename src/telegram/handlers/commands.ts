@@ -10,6 +10,7 @@ import { buildQuickWorkspaceEntries } from "../../domain/rules";
 import { directoryExistsSync } from "../../webapp/workspace-fs";
 import { buildQuickReplyKeyboard, sendRichMessageSafe } from "../bot-api-10";
 import {
+  buildQueuePanel,
   buildRuntimePickerKeyboard,
   buildSessionsListKeyboard,
   buildSlashCommandsKeyboard,
@@ -512,34 +513,14 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
     }
 
     const items = turnService.listQueuedPrompts(session.id);
-    if (items.length === 0) {
-      await sendRichMessageSafe(bot.api, {
-        chatId: ctx.chat.id,
-        threadId: getThreadId(ctx),
-        richMessage: { markdown: "📭 当前会话暂无排队中的指令。" },
-        fallbackPlain: "📭 当前会话暂无排队中的指令。",
-        preferRich: config.telegram.preferRichMessages,
-      });
-      return;
-    }
-
-    const lines = items.map((item, idx) => {
-      const tag = item.mode === "steer" ? "⚡ 插队" : "⏳ 排队";
-      const preview = item.displayPrompt.replace(/\s+/g, " ").slice(0, 80);
-      return `${idx + 1}. ${tag} — ${preview}${item.displayPrompt.length > 80 ? "…" : ""}`;
-    });
-    const md = [
-      `### 📋 当前会话排队队列（${items.length} 条）`,
-      ...lines,
-      "",
-      "发送 `/queue clear` 可清空队列，或在 Mini App 中直接插队 / 撤回单条。",
-    ].join("\n");
+    const panel = buildQueuePanel(session.id, items, tokens);
     await sendRichMessageSafe(bot.api, {
       chatId: ctx.chat.id,
       threadId: getThreadId(ctx),
-      richMessage: { markdown: md },
-      fallbackPlain: md.replace(/[#`*]/g, ""),
+      richMessage: { markdown: panel.markdown },
+      fallbackPlain: panel.plainFallback,
       preferRich: config.telegram.preferRichMessages,
+      replyMarkup: panel.keyboard,
     });
   });
 

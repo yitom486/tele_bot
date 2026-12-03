@@ -99,6 +99,18 @@ describe("UI lifecycle decoupling invariants", () => {
     resolve(rootDir, "webapp/src/components/WorkspaceTerminal.tsx"),
     "utf8",
   );
+  const queueStripSrc = readFileSync(
+    resolve(rootDir, "webapp/src/components/turn-reader/QueueStrip.tsx"),
+    "utf8",
+  );
+  const adapterSrc = readFileSync(
+    resolve(rootDir, "webapp/src/lib/attachment-adapter.ts"),
+    "utf8",
+  );
+  const turnReaderSrc = readFileSync(
+    resolve(rootDir, "webapp/src/components/TurnReaderView.tsx"),
+    "utf8",
+  );
 
   test("persists composerAttachments and terminalDrafts in Zustand and keeps TurnReaderView mounted", () => {
     expect(storeSrc).toContain("composerAttachments: state.composerAttachments");
@@ -107,9 +119,16 @@ describe("UI lifecycle decoupling invariants", () => {
     expect(appSrc).not.toContain('{activeTab === "reader" && (');
   });
 
-  test("hydrates persisted attachments, resolves server IDs on busy queue/steer, and auto-reconnects terminal", () => {
+  test("hydrates persisted attachments, guards busy uploads, supports queue clear, and auto-reconnects terminal", () => {
     expect(controlsSrc).toContain("toCreateAttachment");
     expect(controlsSrc).toContain("resolveServerAttachmentId");
+    expect(controlsSrc).toContain("hasUploadingAttachment");
+    expect(controlsSrc).toContain("supportsNativeSteer");
+    expect(adapterSrc).toContain("awaitAttachmentIds");
+    expect(adapterSrc).toContain("isValidServerAttachmentId");
+    expect(turnReaderSrc).toContain("awaitAttachmentIds");
+    expect(queueStripSrc).toContain("onClearQueue");
+    expect(queueStripSrc).toContain("清空队列");
     expect(terminalSrc).toContain("terminalDrafts[sessionId]");
     expect(terminalSrc).toContain("visibilitychange");
     expect(terminalSrc).toContain("setReconnectSeq");

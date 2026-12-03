@@ -372,4 +372,162 @@ describe("Durable turns (deferred progress commits) & persistent prompt queue", 
     expect(turn2DeltaIdx).toBeLessThan(queueClearedIdx);
     db.close();
   });
+
+  test("rejects unresolved/local attachmentIds fail-fast, hydrates queued attachments, and forwards images to native steer", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const eventBus = new AppEventBus();
+    const session = repo.createSessionRecord({
+      chatId: 1,
+      ownerUserId: 1,
+      threadId: 14,
+      runtimeId: "codex-native",
+      workspaceRoot: "/tmp/ws",
+      title: "queue-attachments",
+    });
+
+    const view = createFakeView(session.id);
+    view.capabilities.supportsImages = true;
+    view.capabilities.supportsNativeSteer = true;
+
+    const fakeImageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const fakeWorkspace = {
+      resolveSessionAttachment: async (_wsRoot: string, attId: string) => {
+        if (attId === "att_valid_img_1") {
+          return {
+            id: "att_valid_img_1",
+            kind: "image" as const,
+            absPath: "/tmp/ws/.tele_bot_uploads/att_valid_img_1__shot.jpg",
+            relPath: ".tele_bot_uploads/att_valid_img_1__shot.jpg",
+            fileName: "shot.jpg",
+            mimeType: "image/jpeg",
+            size: fakeImageBytes.byteLength,
+            data: fakeImageBytes,
+          };
+        }
+        return null;
+      },
+    };
+
+    const bootstrapDeltas: Array<{ userPrompt: string; attachmentIds: string[] }> = [];
+    eventBus.on((ev) => {
+      if (ev.type === "turn.delta") {
+        bootstrapDeltas.push({
+          userPrompt: ev.payload.userPrompt,
+          attachmentIds: (ev.payload.attachments ?? []).map((a) => a.id),
+        });
+      }
+    });
+
+    let releaseTurn1!: () => void;
+    let promptCall = 0;
+    const sentPromptImages: number[] = [];
+    const steeredCalls: Array<{ prompt: string; imageCount: number }> = [];
+
+    const fakeRuntime = {
+      openOrRestoreSession: async () => ({ ok: true, value: view }),
+      getRuntimeView: () => view,
+      ensureInitialAutoTitle: () => undefined,
+      steerPrompt: async (
+        _sid: string,
+        prompt: string,
+        opts?: { images?: Array<{ mimeType: string; data: string }> },
+      ) => {
+        steeredCalls.push({ prompt, imageCount: opts?.images?.length ?? 0 });
+        return { ok: true, value: undefined };
+      },
+      sendPrompt: async (
+        _sid: string,
+        prompt: string,
+        opts?: { images?: Array<{ mimeType: string; data: string }> },
+        sink?: { onEvent: (ev: any) => void },
+      ) => {
+        promptCall += 1;
+        sentPromptImages.push(opts?.images?.length ?? 0);
+        if (promptCall === 1) {
+          await new Promise<void>((resolve) => {
+            releaseTurn1 = resolve;
+          });
+        }
+        sink?.onEvent({ type: "message_delta", sessionId: session.id, text: `Reply:${prompt}` });
+        return { ok: true, value: {} };
+      },
+      cancelTurn: async () => ({ ok: true, value: undefined }),
+    } as unknown as AgentRuntimePort;
+
+    const turnService = new TurnService({
+      repo,
+      runtime: fakeRuntime,
+      eventBus,
+      workspace: fakeWorkspace as any,
+      persistWithinMs: 0,
+    });
+
+    // Start Turn 1 (held open)
+    const first = await turnService.submitPrompt({
+      sessionId: session.id,
+      promptText: "Turn 1",
+    });
+    expect(first.status).toBe("started");
+
+    // 1. Unresolved client local-... ID must be rejected immediately (never silently dropped in queue)
+    const bad = await turnService.submitPrompt({
+      sessionId: session.id,
+      promptText: "Broken image queue",
+      attachmentIds: ["local-179626-1"],
+      whenBusy: "follow_up",
+    });
+    expect(bad).toEqual({
+      status: "rejected",
+      reason: "invalid_attachment",
+      message: "部分附件尚未上传完成或已失效，请等待上传完成后重试",
+    });
+    expect(turnService.listQueuedPrompts(session.id)).toHaveLength(0);
+
+    // 2. Native steer WITH valid attachmentIds must forward resolved inline image directly to steerPrompt
+    const steered = await turnService.submitPrompt({
+      sessionId: session.id,
+      promptText: "Look at this screenshot now",
+      attachmentIds: ["att_valid_img_1"],
+      whenBusy: "steer",
+    });
+    expect(steered).toEqual({ status: "steered" });
+    expect(steeredCalls).toEqual([{ prompt: "Look at this screenshot now", imageCount: 1 }]);
+
+    // 3. Follow-up queue WITH valid attachmentIds must hydrate attachments on enqueue, emit on bootstrap delta, and avoid duplication
+    const queued = await turnService.submitPrompt({
+      sessionId: session.id,
+      promptText: "Check comment UI",
+      attachmentIds: ["att_valid_img_1"],
+      whenBusy: "follow_up",
+    });
+    expect(queued.status).toBe("queued");
+    if (queued.status === "queued") {
+      expect(queued.item.attachmentCount).toBe(1);
+    }
+
+    releaseTurn1();
+    for (let i = 0; i < 100; i++) {
+      if (!turnService.isSessionTurnRunning(session.id) && repo.listTurnsBySession(session.id, 10, 0).length === 2) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    // Bootstrap delta for dequeued Turn 2 immediately included the hydrated attachment
+    const turn2Bootstrap = bootstrapDeltas.find((d) => d.userPrompt === "Check comment UI");
+    expect(turn2Bootstrap?.attachmentIds).toEqual(["att_valid_img_1"]);
+
+    // ACP sendPrompt received the inline image for Turn 2
+    expect(sentPromptImages).toEqual([0, 1]);
+
+    // Saved turn record has exactly 1 attachment (no duplication!)
+    const turns = repo.listTurnsBySession(session.id, 10, 0);
+    const savedTurn2 = turns.find((t) => t.userPrompt === "Check comment UI");
+    expect(savedTurn2).toBeDefined();
+    const parsedAtts = JSON.parse(savedTurn2!.attachmentsJson ?? "[]") as Array<{ id: string }>;
+    expect(parsedAtts.map((a) => a.id)).toEqual(["att_valid_img_1"]);
+
+    db.close();
+  });
 });

@@ -97,7 +97,7 @@ export type SubmitPromptResult =
     }
   | {
       status: "rejected";
-      reason: "busy" | "draining" | "not_found";
+      reason: "busy" | "draining" | "not_found" | "invalid_attachment";
       message: string;
     };
 

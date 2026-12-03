@@ -785,6 +785,43 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       expect(ws.events.some((e) => e.type === "queue_updated" && e.sessionId === session.id)).toBe(
         true,
       );
+
+      // Invalid/unresolved attachmentIds must fail fast with HTTP 400
+      const invalidAttRes = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({
+          prompt: "Has stale local id",
+          attachmentIds: ["local-179626-1"],
+          whenBusy: "follow_up",
+        }),
+      });
+      expect(invalidAttRes.status).toBe(400);
+
+      // Verify DELETE /api/sessions/:id/queue clears all queued prompts at once
+      h.acp.resetGate();
+      h.acp.nextScript = { answerChunks: ["Done"], waitForGate: true };
+      await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Turn blocking for clear test" }),
+      });
+      await h.acp.waitUntilGateEntered();
+      await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Queued to clear 1", whenBusy: "follow_up" }),
+      });
+      await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ prompt: "Queued to clear 2", whenBusy: "follow_up" }),
+      });
+      const clearRes = await h.apiFetch(`/api/sessions/${session.id}/queue`, {
+        method: "DELETE",
+      });
+      expect(clearRes.status).toBe(200);
+      const clearJson = (await clearRes.json()) as { ok: boolean; cleared: number; items: unknown[] };
+      expect(clearJson).toEqual({ ok: true, cleared: 2, items: [] });
+      h.acp.releaseGate();
+      await h.waitForSessionIdle(session.id);
+
       ws.close();
     } finally {
       await h.dispose();

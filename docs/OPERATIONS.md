@@ -42,8 +42,9 @@
 | `POST` | `/api/sessions/:id/goal` | Telegram `initData` | 设置或清除 Codex 原生会话的线程目标（`{ objective }` 或 `{ clear: true }`） |
 | `POST` | `/api/sessions/:id/review` | Telegram `initData` | 启动 Codex 原生代码评审（`review/start`，默认审查 `uncommittedChanges`） |
 | `POST` | `/api/sessions/:id/stop` | Telegram `initData` | 中断当前正在生成的回合 |
-| `POST` | `/api/sessions/:id/prompt` | Telegram `initData` | 向指定会话发送新 Prompt（支持 `{ prompt?, attachmentIds?, requestId?, whenBusy?: "follow_up" \| "steer" \| "reject" }`；空闲时立即执行、忙碌时默认持久化排队 `follow_up` 或中断插队 `steer`，返回 `202 Accepted`；`whenBusy: "reject"` 时忙碌返回 `409`） |
+| `POST` | `/api/sessions/:id/prompt` | Telegram `initData` | 向指定会话发送新 Prompt（支持 `{ prompt?, attachmentIds?, requestId?, whenBusy?: "follow_up" \| "steer" \| "reject" }`；空闲时立即执行、忙碌时默认持久化排队 `follow_up` 或插队 `steer`（支持原生 `steer` 的运行时优先原地注入并携带解析后的图片/文件引用），返回 `202 Accepted`；`whenBusy: "reject"` 时忙碌返回 `409`；`attachmentIds` 尚未上传完成或无效时立即返回 `400`） |
 | `GET` | `/api/sessions/:id/queue` | Telegram `initData` | 查询当前会话的持久化排队队列（按优先级与入队时间排序） |
+| `DELETE` | `/api/sessions/:id/queue` | Telegram `initData` | 清空当前会话全部排队指令并广播 `queue_updated` |
 | `DELETE` | `/api/sessions/:id/queue/:queueId` | Telegram `initData` | 撤回单条排队中的指令并广播 `queue_updated` |
 | `POST` | `/api/sessions/:id/queue/:queueId/steer` | Telegram `initData` | 将指定排队指令提升为最高优先级并中断当前回合立即插队执行（会话空闲时直接启动） |
 | `POST` | `/api/sessions/:id/attachments` | Telegram `initData` | `multipart/form-data` 上传图片或任意文件至工作区 `.tele_bot_uploads/`（单图 ≤15MB / 文件 ≤25MB） |

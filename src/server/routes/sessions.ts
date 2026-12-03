@@ -307,7 +307,14 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     });
 
     if (res.status === "rejected") {
-      const statusCode = res.reason === "draining" ? 503 : res.reason === "busy" ? 409 : 404;
+      const statusCode =
+        res.reason === "draining"
+          ? 503
+          : res.reason === "busy"
+            ? 409
+            : res.reason === "invalid_attachment"
+              ? 400
+              : 404;
       return c.json({ ok: false, error: res.message }, statusCode);
     }
 
@@ -358,6 +365,17 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
     const items = turnUseCases?.listQueuedPrompts(session.id) ?? [];
     return c.json({ items });
+  });
+
+  route.delete("/sessions/:id/queue", (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    if (!turnUseCases) {
+      return c.json({ ok: false, error: "Turn service unavailable" }, 503);
+    }
+    const cleared = turnUseCases.clearQueuedPrompts(session.id);
+    const items = turnUseCases.listQueuedPrompts(session.id);
+    return c.json({ ok: true, cleared, items });
   });
 
   route.delete("/sessions/:id/queue/:queueId", (c) => {

@@ -317,6 +317,10 @@ export function useSessionMutations(sessionId: string | null) {
     mutationFn: (queueId: string) => api.cancelQueuedPrompt(sessionId!, queueId),
   });
 
+  const clearQueuedPrompts = useMutation({
+    mutationFn: () => api.clearQueue(sessionId!),
+  });
+
   const steerQueuedPrompt = useMutation({
     mutationFn: (queueId: string) => api.steerQueuedPrompt(sessionId!, queueId),
     onSuccess: () => invalidateSession(),
@@ -364,6 +368,7 @@ export function useSessionMutations(sessionId: string | null) {
     stopTurn,
     sendPrompt,
     cancelQueuedPrompt,
+    clearQueuedPrompts,
     steerQueuedPrompt,
     respondPermission,
     renameSession,

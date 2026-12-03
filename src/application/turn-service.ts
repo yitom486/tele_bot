@@ -241,6 +241,65 @@ export class TurnService implements TurnUseCases {
     return { interruptedTurns, pendingSessions };
   }
 
+  private async resolvePromptAttachmentIds(
+    workspaceRoot: string,
+    attachmentIds: string[],
+    supportsImages: boolean,
+  ): Promise<{
+    attachments: TurnAttachmentDto[];
+    images: PromptImageInput[];
+    appendedRefs: string[];
+    missingIds: string[];
+  }> {
+    const attachments: TurnAttachmentDto[] = [];
+    const images: PromptImageInput[] = [];
+    const appendedRefs: string[] = [];
+    const missingIds: string[] = [];
+
+    if (!this.deps.workspace || attachmentIds.length === 0) {
+      return { attachments, images, appendedRefs, missingIds };
+    }
+
+    const uniqueIds = [...new Set(attachmentIds)].slice(0, 10);
+    for (const attId of uniqueIds) {
+      const file = await this.deps.workspace
+        .resolveSessionAttachment(workspaceRoot, attId)
+        .catch(() => null);
+      if (!file) {
+        missingIds.push(attId);
+        continue;
+      }
+
+      attachments.push({
+        id: file.id,
+        kind: file.kind,
+        name: file.fileName,
+        mimeType: file.mimeType,
+        size: file.size,
+        relPath: file.relPath,
+      });
+
+      const canInlineImage =
+        file.kind === "image" &&
+        supportsImages &&
+        INLINE_IMAGE_MIMES.has(file.mimeType) &&
+        file.data.byteLength <= MAX_INLINE_IMAGE_BYTES;
+
+      if (canInlineImage) {
+        images.push({
+          mimeType: file.mimeType,
+          data: file.data.toString("base64"),
+        });
+      } else if (file.kind === "image") {
+        appendedRefs.push(`[用户上传图片已保存至: ${file.absPath}]`);
+      } else {
+        appendedRefs.push(`[用户上传文件已保存至: ${file.absPath}]`);
+      }
+    }
+
+    return { attachments, images, appendedRefs, missingIds };
+  }
+
   async submitPrompt(params: ExecuteTurnParams): Promise<SubmitPromptResult> {
     const { repo } = this.deps;
     const session = repo.getSessionById(params.sessionId);
@@ -274,6 +333,48 @@ export class TurnService implements TurnUseCases {
       }
     }
 
+    // Validate & hydrate attachmentIds upfront so unresolved client IDs (e.g. "local-...")
+    // fail fast with HTTP 400 instead of entering the queue and being silently dropped on dequeue.
+    const runtimeView = this.deps.runtime.getRuntimeView(params.sessionId);
+    const supportsImages = Boolean(runtimeView?.capabilities.supportsImages);
+    let mergedAttachments: TurnAttachmentDto[] | undefined = params.attachments?.length
+      ? [...params.attachments]
+      : undefined;
+    let resolvedForSteer:
+      | {
+          attachments: TurnAttachmentDto[];
+          images: PromptImageInput[];
+          appendedRefs: string[];
+          missingIds: string[];
+        }
+      | undefined;
+
+    if (params.attachmentIds?.length && this.deps.workspace) {
+      resolvedForSteer = await this.resolvePromptAttachmentIds(
+        session.workspaceRoot,
+        params.attachmentIds,
+        supportsImages,
+      );
+      if (resolvedForSteer.missingIds.length > 0) {
+        return {
+          status: "rejected",
+          reason: "invalid_attachment",
+          message: "部分附件尚未上传完成或已失效，请等待上传完成后重试",
+        };
+      }
+      const seen = new Set((mergedAttachments ?? []).map((a) => a.id));
+      const combined = [...(mergedAttachments ?? [])];
+      for (const att of resolvedForSteer.attachments) {
+        if (!seen.has(att.id)) {
+          seen.add(att.id);
+          combined.push(att);
+        }
+      }
+      if (combined.length > 0) {
+        mergedAttachments = combined;
+      }
+    }
+
     if (this.runningSessions.has(params.sessionId)) {
       const busyMode = params.whenBusy ?? "follow_up";
       if (busyMode === "reject") {
@@ -284,32 +385,36 @@ export class TurnService implements TurnUseCases {
         };
       }
 
-      // Prefer native mid-turn steering (acp-client@^0.4.0) when supported and no workspace attachmentIds need resolution
-      if (
-        busyMode === "steer" &&
-        !(params.attachmentIds && params.attachmentIds.length > 0) &&
-        this.deps.runtime.steerPrompt
-      ) {
-        const runtimeView = this.deps.runtime.getRuntimeView(params.sessionId);
-        if (runtimeView?.capabilities.supportsNativeSteer) {
-          const steerRes = await this.deps.runtime.steerPrompt(
-            params.sessionId,
-            params.promptText,
-            params.images?.length ? { images: params.images } : undefined,
-          );
-          if (steerRes.ok) {
-            return { status: "steered" };
-          }
-        }
-      }
-
       const displayPrompt =
         (params.displayPrompt ?? params.promptText).trim() ||
-        (params.images?.length || params.attachments?.some((a) => a.kind === "image")
+        (params.images?.length || mergedAttachments?.some((a) => a.kind === "image")
           ? "请查看附图"
-          : params.attachments?.length || params.attachmentIds?.length
+          : mergedAttachments?.length || params.attachmentIds?.length
             ? "请查看附件"
             : "");
+
+      // Prefer native mid-turn steering (acp-client@^0.4.0) when supported — including resolved images & file refs
+      if (
+        busyMode === "steer" &&
+        this.deps.runtime.steerPrompt &&
+        runtimeView?.capabilities.supportsNativeSteer
+      ) {
+        const steerImages: PromptImageInput[] = [
+          ...(params.images ?? []),
+          ...(resolvedForSteer?.images ?? []),
+        ];
+        const steerRefs = resolvedForSteer?.appendedRefs ?? [];
+        const steerPromptText =
+          [params.promptText.trim(), ...steerRefs].filter(Boolean).join("\n\n") || displayPrompt;
+        const steerRes = await this.deps.runtime.steerPrompt(
+          params.sessionId,
+          steerPromptText,
+          steerImages.length ? { images: steerImages } : undefined,
+        );
+        if (steerRes.ok) {
+          return { status: "steered" };
+        }
+      }
 
       const { record, deduplicated } = repo.enqueuePendingPrompt({
         sessionId: params.sessionId,
@@ -317,7 +422,7 @@ export class TurnService implements TurnUseCases {
         mode: busyMode === "steer" ? "steer" : "follow_up",
         promptText: params.promptText,
         displayPrompt,
-        attachments: params.attachments,
+        attachments: mergedAttachments,
         attachmentIds: params.attachmentIds,
         images: params.images,
         channel: params.channel ?? session.channel,
@@ -352,7 +457,10 @@ export class TurnService implements TurnUseCases {
       };
     }
 
-    void this.executeTurn(params).catch((err) => {
+    const executeParams: ExecuteTurnParams = mergedAttachments
+      ? { ...params, attachments: mergedAttachments }
+      : params;
+    void this.executeTurn(executeParams).catch((err) => {
       console.error("[tele_bot] Background turn execution error:", err);
     });
     return { status: "started" };
@@ -498,42 +606,23 @@ export class TurnService implements TurnUseCases {
 
       const resolvedImages: PromptImageInput[] = [...(params.images ?? [])];
       const resolvedAttachments: TurnAttachmentDto[] = [...(params.attachments ?? [])];
+      const seenAttachmentIds = new Set(resolvedAttachments.map((a) => a.id));
       const appendedRefs: string[] = [];
 
       if (params.attachmentIds?.length && this.deps.workspace) {
-        const uniqueIds = [...new Set(params.attachmentIds)].slice(0, 10);
-        for (const attId of uniqueIds) {
-          const file = await this.deps.workspace
-            .resolveSessionAttachment(view.record.workspaceRoot, attId)
-            .catch(() => null);
-          if (!file) continue;
-
-          resolvedAttachments.push({
-            id: file.id,
-            kind: file.kind,
-            name: file.fileName,
-            mimeType: file.mimeType,
-            size: file.size,
-            relPath: file.relPath,
-          });
-
-          const canInlineImage =
-            file.kind === "image" &&
-            view.capabilities.supportsImages &&
-            INLINE_IMAGE_MIMES.has(file.mimeType) &&
-            file.data.byteLength <= MAX_INLINE_IMAGE_BYTES;
-
-          if (canInlineImage) {
-            resolvedImages.push({
-              mimeType: file.mimeType,
-              data: file.data.toString("base64"),
-            });
-          } else if (file.kind === "image") {
-            appendedRefs.push(`[用户上传图片已保存至: ${file.absPath}]`);
-          } else {
-            appendedRefs.push(`[用户上传文件已保存至: ${file.absPath}]`);
+        const resolved = await this.resolvePromptAttachmentIds(
+          view.record.workspaceRoot,
+          params.attachmentIds,
+          view.capabilities.supportsImages,
+        );
+        for (const att of resolved.attachments) {
+          if (!seenAttachmentIds.has(att.id)) {
+            seenAttachmentIds.add(att.id);
+            resolvedAttachments.push(att);
           }
         }
+        resolvedImages.push(...resolved.images);
+        appendedRefs.push(...resolved.appendedRefs);
       }
 
       const cleanDisplayPrompt =

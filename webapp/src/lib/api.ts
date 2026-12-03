@@ -237,6 +237,11 @@ export const api = {
   },
   listQueue: (id: string) =>
     apiFetch<{ items: QueuedPromptDto[] }>(`/api/sessions/${encodeURIComponent(id)}/queue`),
+  clearQueue: (id: string) =>
+    apiFetch<{ ok: boolean; cleared: number; items: QueuedPromptDto[] }>(
+      `/api/sessions/${encodeURIComponent(id)}/queue`,
+      { method: "DELETE" },
+    ),
   cancelQueuedPrompt: (id: string, queueId: string) =>
     apiFetch<{ ok: boolean; deleted: boolean; items: QueuedPromptDto[] }>(
       `/api/sessions/${encodeURIComponent(id)}/queue/${encodeURIComponent(queueId)}`,
