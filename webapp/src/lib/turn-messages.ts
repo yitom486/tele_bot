@@ -236,7 +236,26 @@ export function turnToMessages(turn: TurnRecordDto, sessionId: string): ThreadMe
     assistantParts.push({
       type: "text",
       id: `${turn.id}-interrupted-note`,
-      text: `\n\n> ⚠️ ${turn.errorMessage || "服务意外中断，已保留中断前落盘的部分进度"}`,
+      text: `\n\n> ⚠️ ${turn.errorMessage || "服务意外中断，已保留中断前落盘的部分进度"}（发送「继续」即可自动接续执行）`,
+    } as MessageContentPart);
+  } else if (turn.phase === "stopped") {
+    const reason = turn.errorMessage ? `（${turn.errorMessage}）` : "";
+    assistantParts.push({
+      type: "text",
+      id: `${turn.id}-stopped-note`,
+      text: `\n\n> ⏹ 本轮已停止${reason}，已保留过程轨迹（可发送「继续」接续执行）`,
+    } as MessageContentPart);
+  } else if (
+    turn.phase === "error" &&
+    turn.errorMessage &&
+    !assistantParts.some(
+      (p) => p.type === "text" && typeof p.text === "string" && p.text.includes(turn.errorMessage!),
+    )
+  ) {
+    assistantParts.push({
+      type: "text",
+      id: `${turn.id}-error-note`,
+      text: `\n\n> ❌ 执行出错：${turn.errorMessage}`,
     } as MessageContentPart);
   }
   out.push({

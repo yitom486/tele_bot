@@ -133,6 +133,17 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     };
   }
 
+  const envRuntimeHostMode = env.TELE_BOT_RUNTIME_HOST_MODE?.trim();
+  const envWorkerSocket = env.TELE_BOT_WORKER_SOCKET?.trim();
+  if (envRuntimeHostMode || envWorkerSocket) {
+    const rhRaw = (mergedRaw.runtimeHost as Record<string, unknown> | undefined) ?? {};
+    mergedRaw.runtimeHost = {
+      ...rhRaw,
+      ...(envRuntimeHostMode ? { mode: envRuntimeHostMode } : {}),
+      ...(envWorkerSocket ? { socketPath: envWorkerSocket } : {}),
+    };
+  }
+
   const config = AppConfigSchema.parse(mergedRaw);
 
   // Normalize all filesystem paths to absolute paths
@@ -169,6 +180,12 @@ export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
     session: {
       ...config.session,
       dataDir: resolveConfiguredPath(config.session.dataDir, baseDir),
+    },
+    runtimeHost: {
+      ...config.runtimeHost,
+      socketPath: config.runtimeHost.socketPath?.trim()
+        ? resolveConfiguredPath(config.runtimeHost.socketPath.trim(), baseDir)
+        : undefined,
     },
     notifications: {
       ...config.notifications,

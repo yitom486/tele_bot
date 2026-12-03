@@ -188,19 +188,21 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
             richMessage: {
               markdown: authRes.ok
                 ? "✅ 认证完成！请发送 `/panel` 或点击重连。"
-                : `❌ 认证失败：${formatAcpErrorWithGuidance(authRes.error)}`,
+                : `❌ 认证失败：${formatAcpErrorWithGuidance(authRes.error as any)}`,
             },
             fallbackPlain: authRes.ok
               ? "✅ 认证完成！"
-              : `❌ 认证失败：${formatAcpErrorWithGuidance(authRes.error)}`,
+              : `❌ 认证失败：${formatAcpErrorWithGuidance(authRes.error as any)}`,
             preferRich: config.telegram.preferRichMessages,
           });
           break;
         }
         case "auth_logout": {
           await ctx.answerCallbackQuery({ text: "正在退出登录..." }).catch(() => undefined);
-          const logoutRes = await sessionManager.logout(payload.sessionId);
-          const errMsg = !logoutRes.ok ? formatAcpErrorWithGuidance(logoutRes.error) : "";
+          const logoutRes = sessionManager.logout
+            ? await sessionManager.logout(payload.sessionId)
+            : { ok: false as const, error: { code: "UNSUPPORTED", message: "当前运行时不支持退出登录" } };
+          const errMsg = !logoutRes.ok ? formatAcpErrorWithGuidance(logoutRes.error as any) : "";
           await sendRichMessageSafe(bot.api, {
             chatId,
             threadId,

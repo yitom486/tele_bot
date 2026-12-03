@@ -9,6 +9,7 @@ import { DevBypassWebAuthProvider } from "../adapters/dev-bypass-web-auth.adapte
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
 import { NoopChannelAdapter } from "../adapters/noop-channel.adapter";
 import { PeleMermaidAdapter } from "../adapters/pele-mermaid.adapter";
+import { RemoteAcpRuntimeAdapter } from "../adapters/remote-acp-runtime.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
 import { ChannelRegistry } from "../application/channel-registry";
 import { AppEventBus } from "../application/event-bus";
@@ -34,6 +35,7 @@ import type {
   WorkspaceUseCases,
 } from "../ports/inbound";
 import type {
+  AgentRuntimePort,
   ChannelHttpMount,
   ChannelPluginPort,
   ChannelRegistryPort,
@@ -70,7 +72,9 @@ export interface AppContainer {
   webAuth: WebAuthServicePort;
   bot?: Bot;
   eventBus: EventBusPort;
-  sessionManager: SessionManager;
+  runtime: AgentRuntimePort;
+  /** Available in `in_process` mode; undefined when delegating ACP to an external worker daemon. */
+  sessionManager?: SessionManager;
   panelManager?: PanelManager;
   permissionUi?: PermissionUiManager;
   turnRegistry?: ActiveTurnRegistry;
@@ -119,15 +123,17 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
         : null;
 
   let notificationServiceRef: NotificationService | null = null;
-  const mcpProviders: McpProviderPort[] = [
-    new CodemodeMcpProvider(config),
-    ...(options.mcpProviders ?? []),
-  ];
+  let turnServiceRef: TurnService | null = null;
+  const useExternalWorker = config.runtimeHost.mode === "worker_socket";
+  const mcpProviders: McpProviderPort[] = useExternalWorker
+    ? []
+    : [new CodemodeMcpProvider(config), ...(options.mcpProviders ?? [])];
 
-  const sessionManager = new SessionManager(
-    config,
-    repository,
-    {
+  let sessionManager: SessionManager | undefined;
+  let runtimeAdapter: AgentRuntimePort;
+
+  if (useExternalWorker) {
+    runtimeAdapter = new RemoteAcpRuntimeAdapter(config, repo, {
       onPermissionPrompt: (req) => permissionCoordinator.promptUser(req),
       onAsyncAlert: (alert) => notificationServiceRef?.emitSessionAlert(alert),
       onConfigOrMetaChanged: async (sessionId) => {
@@ -137,12 +143,30 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
         }
         eventBus.emit({ type: "session.updated", sessionId });
       },
-    },
-    options.acpClientFactory,
-    mcpProviders,
-  );
-
-  const runtimeAdapter = new AcpRuntimeAdapter(config, sessionManager);
+      onReconnected: async () => {
+        await turnServiceRef?.reattachActiveTurns().catch(() => undefined);
+      },
+    });
+  } else {
+    sessionManager = new SessionManager(
+      config,
+      repository,
+      {
+        onPermissionPrompt: (req) => permissionCoordinator.promptUser(req),
+        onAsyncAlert: (alert) => notificationServiceRef?.emitSessionAlert(alert),
+        onConfigOrMetaChanged: async (sessionId) => {
+          const session = repo.getSessionById(sessionId);
+          if (session) {
+            await channelRegistry.get(session.channel)?.refreshControlPanel?.(sessionId);
+          }
+          eventBus.emit({ type: "session.updated", sessionId });
+        },
+      },
+      options.acpClientFactory,
+      mcpProviders,
+    );
+    runtimeAdapter = new AcpRuntimeAdapter(config, sessionManager);
+  }
   const workspaceAdapter = new LocalWorkspaceFsAdapter(config);
   const terminalAdapter = new BunTerminalAdapter();
 
@@ -171,6 +195,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     workspace: workspaceAdapter,
     maxSavedTurnsPerSession: config.session.maxSavedTurnsPerSession,
   });
+  turnServiceRef = turnService;
 
   const workspaceService = new WorkspaceService({
     repo,
@@ -201,7 +226,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
       ? createTelegramChannelPlugin({
           config,
           repo: repository,
-          sessionManager,
+          sessionManager: runtimeAdapter,
           sessionService,
           turnService,
           permissionCoordinator,
@@ -262,12 +287,13 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   };
 
   const dispose = async (): Promise<void> => {
+    turnService.flushActiveTurns();
     notificationBus.stopWebhook();
     httpServer.stop();
     terminalAdapter.disposeAll();
     eventBus.clear();
     await mermaidRenderer?.dispose().catch(() => undefined);
-    await sessionManager.disposeAll();
+    await runtimeAdapter.disposeAll();
     await Promise.allSettled(mcpProviders.map((provider) => provider.disposeAll?.()));
     db.close();
   };
@@ -282,6 +308,16 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     flushGraceMs?: number;
   }): Promise<{ drained: boolean; remainingTurns: number }> => {
     turnService.beginDrain();
+
+    // In external worker mode, ACP child processes keep running inside the worker daemon.
+    // Flush local snapshots and hand off cleanly in <1s without cancelling active turns.
+    if (runtimeAdapter.isExternalWorker) {
+      const remainingTurns = turnService.getActiveTurnCount();
+      turnService.flushActiveTurns();
+      await stop();
+      return { drained: true, remainingTurns };
+    }
+
     const hadActive = turnService.getActiveTurnCount() > 0;
     const drained = hadActive
       ? await turnService.waitForDrain(stopOpts?.drainTimeoutMs ?? 120_000)
@@ -298,19 +334,33 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   };
 
   const start = async (): Promise<void> => {
-    sessionManager.startHealthLoop();
+    if (runtimeAdapter.connect) {
+      try {
+        await runtimeAdapter.connect();
+      } catch (err) {
+        console.warn(
+          "[tele_bot] Initial ACP worker connection failed (will retry in background):",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    }
+    runtimeAdapter.startHealthLoop();
     notificationBus.startWebhook();
     httpServer.start();
 
-    const recovered = turnService.recoverOnStartup();
-    if (recovered.interruptedTurns > 0 || recovered.pendingSessions.length > 0) {
+    const recovered = await turnService.reattachActiveTurns();
+    if (
+      recovered.reattachedTurns > 0 ||
+      recovered.interruptedTurns > 0 ||
+      recovered.pendingSessions.length > 0
+    ) {
       console.info(
-        `[tele_bot] Startup durable recovery: interruptedTurns=${recovered.interruptedTurns}, resumingQueuedSessions=${recovered.pendingSessions.length}`,
+        `[tele_bot] Startup durable recovery: reattachedTurns=${recovered.reattachedTurns}, interruptedTurns=${recovered.interruptedTurns}, resumingQueuedSessions=${recovered.pendingSessions.length}`,
       );
     }
 
     console.info(
-      `[tele_bot] Starting bot (channels=${plugins.map((p) => p.channelId).join(",") || "web-only"}, defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,
+      `[tele_bot] Starting bot (channels=${plugins.map((p) => p.channelId).join(",") || "web-only"}, runtimeHost=${config.runtimeHost.mode}, defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,
     );
 
     if (
@@ -351,6 +401,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     webAuth,
     bot: telegramPlugin?.bot,
     eventBus,
+    runtime: runtimeAdapter,
     sessionManager,
     panelManager: telegramPlugin?.panelManager,
     permissionUi: telegramPlugin?.permissionUi,

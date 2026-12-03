@@ -95,6 +95,8 @@
    - `TELE_BOT_DEFAULT_WORKSPACE` -> `workspaces.defaultWorkspace`
    - `TELE_BOT_WEBAPP_URL` -> `webapp.publicUrl`
    - `TELE_BOT_WEBHOOK_SECRET` -> `notifications.webhook.secret`
+   - `TELE_BOT_RUNTIME_HOST_MODE` -> `runtimeHost.mode`（`in_process` 默认单进程 / `worker_socket` 独立 ACP Worker 守护模式）
+   - `TELE_BOT_WORKER_SOCKET` -> `runtimeHost.socketPath`（默认 `${session.dataDir}/acp-worker.sock`）
 4. **路径归一化**：`workspaces.defaultWorkspace`、`workspaces.presets.*`、`workspaces.allowedRoots`、`session.dataDir` 与 `runtimes.overrides.*.resources.directory` 会自动展开 `~` 并解析为绝对路径。
 5. **`allowedRoots` 与自定义路径**：`allowCustomPaths: false` 时只能使用预设工作区。`allowedRoots` 非空时，自定义路径必须落在至少一个真实存在且经 `realpath` 解析的根之内（阻止白名单根下的外逃 symlink）；已配置但根全部无效时绑定失败。未配置 `allowedRoots` 时不施加根目录限制。预设路径仍可作为显式配置例外，但会保存为 `realpath` 后的绝对路径。
 6. **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话可通过 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`。
@@ -233,16 +235,22 @@ WantedBy=default.target
 
 ### 4.1 注册用户级守护服务
 
-参考模板 [`deploy/tele-bot.service.example`](../deploy/tele-bot.service.example)：
+参考模板 [`deploy/tele-bot.service.example`](../deploy/tele-bot.service.example)（以及可选的独立 ACP Worker 模板 [`deploy/tele-bot-worker.service.example`](../deploy/tele-bot-worker.service.example)）：
 
 ```bash
 mkdir -p ~/.config/systemd/user
 cp deploy/tele-bot.service.example ~/.config/systemd/user/tele-bot.service
+# （推荐：启用跨网关重启零中断的独立 ACP Worker 守护）
+cp deploy/tele-bot-worker.service.example ~/.config/systemd/user/tele-bot-worker.service
+# 在 tele-bot.service 中添加 Environment=TELE_BOT_RUNTIME_HOST_MODE=worker_socket
+# （或在 config.yaml 中设置 runtimeHost.mode: worker_socket）
 # 按实际仓库路径与 bun/CLI 安装路径检查 ExecStart 与 Environment=PATH
 systemctl --user daemon-reload
-systemctl --user enable --now tele-bot.service
+systemctl --user enable --now tele-bot-worker.service tele-bot.service
 journalctl --user -u tele-bot.service -f
 ```
+
+> **独立 ACP Worker 模式（`runtimeHost.mode: worker_socket`）**：`tele-bot-worker.service` 独立托管所有 ACP 子进程（`agy`/`codex`/`claude`/`opencode`）并通过本地 `0600` Unix Domain Socket 缓冲活跃回合的 `seq` 事件流与待决权限请求。升级重启网关 `tele-bot.service` 时无需等待长任务结束、也**不会中断正在执行的 ACP 任务**；网关重启 1~2 秒后自动重连并 re-attach 活跃回合，Mini App 前端自动续接实时流式输出。
 
 ### 4.2 代码更新与无痛热更新发布流程
 

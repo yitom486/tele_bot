@@ -660,7 +660,7 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       expect(turnsJson.turns[0].answerMarkdown).toBe("Completed while WS offline");
 
       // 3. Disconnected session where next connect() fails -> POST /prompt still emits turn_finished so UI optimistic state clears
-      await h.container.sessionManager.disconnectSession(session.id, "manual reconnect");
+      await h.container.sessionManager!.disconnectSession(session.id, "manual reconnect");
       h.acp.failNextConnect = "Simulated runtime spawn failure";
 
       const failedPromptRes = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {

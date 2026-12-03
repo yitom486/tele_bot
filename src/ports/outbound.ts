@@ -12,6 +12,7 @@ import type {
   EventLogRecord,
   ExternalChatId,
   ExternalThreadId,
+  NormalizedAgentEvent,
   PendingPromptRecord,
   PermissionPromptPayload,
   PrincipalId,
@@ -39,6 +40,7 @@ import type {
   ReviewTargetDto,
   RuntimeEntryDto,
   ThreadGoalDto,
+  TurnAttachmentDto,
   WorkspaceBrowseResponseDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
@@ -105,7 +107,7 @@ export interface SessionRepositoryPort {
   }): void;
   listEventLogs(sessionId?: string, limit?: number): EventLogRecord[];
   saveTurnRecord(input: SaveTurnInput, maxPerSession?: number): TurnRecord;
-  markInterruptedTurns(sessionId?: string): number;
+  markInterruptedTurns(sessionId?: string, excludeTurnIds?: string[]): number;
   getTurnById(id: string): TurnRecord | null;
   listTurnsBySession(sessionId: string, limit?: number, offset?: number): TurnRecord[];
   enqueuePendingPrompt(input: EnqueuePendingPromptInput): {
@@ -121,7 +123,59 @@ export interface SessionRepositoryPort {
   clearPendingPrompts(sessionId: string): number;
 }
 
+export interface RecoverableTurnChannelMeta {
+  channel: ChannelId;
+  externalChatId: ExternalChatId;
+  inboundExternalThreadId?: ExternalThreadId;
+  chatId?: number;
+  inboundThreadId?: number;
+  replyToMessageId?: string | number;
+  requestId?: string;
+}
+
+export interface RecoverableWorkerTurn {
+  turnId: string;
+  sessionId: string;
+  userPrompt: string;
+  attachments?: TurnAttachmentDto[];
+  startedAt: number;
+  status: "running" | "finished";
+  lastSeq: number;
+  channelMeta?: RecoverableTurnChannelMeta;
+}
+
+export interface StartDetachedTurnParams {
+  sessionId: string;
+  turnId: string;
+  prompt: string;
+  userPrompt: string;
+  attachments?: TurnAttachmentDto[];
+  images?: PromptImageInput[];
+  startedAt: number;
+  channelMeta?: RecoverableTurnChannelMeta;
+}
+
+export interface TurnSubscriptionHandlers {
+  onEvent: (seq: number, event: NormalizedAgentEvent) => void;
+  onAutoApproved?: (
+    seq: number,
+    info: { id?: string; title?: string; kind?: string; optionId: string },
+  ) => void;
+  onFinished: (seq: number, result: DomainResult<unknown>) => void;
+  onDisconnected?: () => void;
+}
+
 export interface AgentRuntimePort {
+  readonly isExternalWorker?: boolean;
+  connect?(): Promise<void>;
+  listRecoverableTurns?(): Promise<RecoverableWorkerTurn[]>;
+  startDetachedTurn?(params: StartDetachedTurnParams): Promise<DomainResult<void>>;
+  subscribeTurn?(
+    turnId: string,
+    afterSeq: number,
+    handlers: TurnSubscriptionHandlers,
+  ): Promise<() => void>;
+  ackTurn?(turnId: string): Promise<void>;
   listRuntimeCatalog(): RuntimeEntryDto[];
   resolveRuntime(runtimeId: string): RuntimeBasicInfo | null;
   getRuntimeView(sessionId: string): SessionRuntimeSnapshot | null;

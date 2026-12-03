@@ -17,6 +17,7 @@ import type {
   AgentRuntimePort,
   ChannelRegistryPort,
   EventBusPort,
+  RecoverableWorkerTurn,
   SessionRepositoryPort,
   WorkspaceFsPort,
 } from "../ports/outbound";
@@ -98,6 +99,8 @@ export class TurnService implements TurnUseCases {
   private readonly runningSessions = new Set<string>();
   private readonly runningRequestIds = new Map<string, string>();
   private readonly activeCoordinators = new Map<string, TurnStreamCoordinator>();
+  private readonly workerUnsubscribers = new Map<string, () => void>();
+  private readonly attachedTurnIds = new Set<string>();
   private readonly steerPendingSessions = new Set<string>();
   private readonly manualCancelSessions = new Set<string>();
   private draining = false;
@@ -212,8 +215,11 @@ export class TurnService implements TurnUseCases {
     return { ok: true, item: toQueuedPromptDto(promoted) };
   }
 
-  recoverOnStartup(): { interruptedTurns: number; pendingSessions: string[] } {
-    const interruptedTurns = this.deps.repo.markInterruptedTurns();
+  recoverOnStartup(excludeTurnIds?: string[]): {
+    interruptedTurns: number;
+    pendingSessions: string[];
+  } {
+    const interruptedTurns = this.deps.repo.markInterruptedTurns(undefined, excludeTurnIds);
     const allPending = this.deps.repo.listAllPendingPrompts();
     const pendingSessionSet = new Set<string>();
     for (const item of allPending) {
@@ -239,6 +245,268 @@ export class TurnService implements TurnUseCases {
     }
 
     return { interruptedTurns, pendingSessions };
+  }
+
+  flushActiveTurns(): void {
+    for (const unsub of this.workerUnsubscribers.values()) {
+      try {
+        unsub();
+      } catch {
+        // ignore unsubscribe errors on shutdown
+      }
+    }
+    this.workerUnsubscribers.clear();
+    for (const coordinator of this.activeCoordinators.values()) {
+      coordinator.disposeWithoutFinish();
+    }
+    this.activeCoordinators.clear();
+    this.attachedTurnIds.clear();
+    this.runningSessions.clear();
+    this.runningRequestIds.clear();
+  }
+
+  async reattachActiveTurns(): Promise<{
+    reattachedTurns: number;
+    interruptedTurns: number;
+    pendingSessions: string[];
+  }> {
+    const { runtime, repo } = this.deps;
+    const activeTurnIds: string[] = [];
+    let reattachedTurns = 0;
+
+    if (runtime.listRecoverableTurns && runtime.subscribeTurn) {
+      const recoverable = await runtime.listRecoverableTurns().catch(() => []);
+      for (const turn of recoverable) {
+        activeTurnIds.push(turn.turnId);
+        if (this.attachedTurnIds.has(turn.turnId)) continue;
+        const session = repo.getSessionById(turn.sessionId);
+        if (!session || session.archived) {
+          await runtime.ackTurn?.(turn.turnId).catch(() => undefined);
+          continue;
+        }
+        reattachedTurns += 1;
+        void this.reattachWorkerTurn(turn).catch((err) => {
+          console.error("[tele_bot] Failed to re-attach worker turn:", err);
+        });
+      }
+    }
+
+    const { interruptedTurns, pendingSessions } = this.recoverOnStartup(activeTurnIds);
+    return { reattachedTurns, interruptedTurns, pendingSessions };
+  }
+
+  private createSaveOutputImage(workspaceRoot: string) {
+    if (!this.deps.workspace) return undefined;
+    return async (img: {
+      mimeType: string;
+      data: string;
+      index: number;
+    }): Promise<TurnOutputImageDto | null> => {
+      try {
+        const ext = img.mimeType.split("/")[1]?.split("+")[0] || "png";
+        const saved = await this.deps.workspace!.saveSessionAttachment(workspaceRoot, {
+          fileName: `agent-image-${img.index}.${ext}`,
+          mimeType: img.mimeType,
+          data: Buffer.from(img.data, "base64"),
+          prefix: "out",
+        });
+        return {
+          id: saved.id,
+          name: saved.name,
+          mimeType: saved.mimeType,
+          size: saved.size,
+          relPath: saved.relPath,
+        };
+      } catch {
+        return null;
+      }
+    };
+  }
+
+  private async reattachWorkerTurn(turn: RecoverableWorkerTurn): Promise<void> {
+    const { runtime, repo, channels, eventBus } = this.deps;
+    if (!runtime.subscribeTurn) return;
+    if (this.attachedTurnIds.has(turn.turnId) || this.runningSessions.has(turn.sessionId)) return;
+
+    const session = repo.getSessionById(turn.sessionId);
+    if (!session || session.archived) {
+      await runtime.ackTurn?.(turn.turnId).catch(() => undefined);
+      return;
+    }
+
+    this.attachedTurnIds.add(turn.turnId);
+    this.runningSessions.add(turn.sessionId);
+    if (turn.channelMeta?.requestId) {
+      this.runningRequestIds.set(turn.sessionId, turn.channelMeta.requestId);
+    }
+
+    let emittedFinished = false;
+    let handedOff = false;
+
+    try {
+      const view = runtime.getRuntimeView(turn.sessionId);
+      if (!view) {
+        await runtime.ackTurn?.(turn.turnId).catch(() => undefined);
+        return;
+      }
+
+      const target = sessionToChannelTarget(view.record);
+      const channel = channels?.get(view.record.channel);
+      const delivery = channel?.createTurnDelivery({
+        view,
+        target,
+        replyToMessageId: turn.channelMeta?.replyToMessageId,
+        userPrompt: turn.userPrompt,
+        onCancelRequested: async () => {
+          await this.cancelTurn(turn.sessionId);
+        },
+      });
+
+      const coordinator = new TurnStreamCoordinator({
+        turnId: turn.turnId,
+        startedAt: turn.startedAt,
+        view,
+        userPrompt: turn.userPrompt,
+        attachments: turn.attachments,
+        repo,
+        maxSavedTurnsPerSession: this.deps.maxSavedTurnsPerSession ?? 100,
+        persistWithinMs: this.deps.persistWithinMs,
+        saveOutputImage: this.createSaveOutputImage(view.record.workspaceRoot),
+        onLiveDelta: (payload) => eventBus.emit({ type: "turn.delta", payload }),
+        onTurnFinished: (savedTurn) => {
+          emittedFinished = true;
+          eventBus.emit({
+            type: "turn.finished",
+            turnId: savedTurn?.id ?? turn.turnId,
+            sessionId: turn.sessionId,
+            turn: savedTurn,
+          });
+        },
+        delivery,
+      });
+
+      this.activeCoordinators.set(turn.sessionId, coordinator);
+
+      await this.awaitSubscribedWorkerTurn({
+        sessionId: turn.sessionId,
+        turnId: turn.turnId,
+        coordinator,
+        replayQuietly: true,
+        onHandedOff: () => {
+          handedOff = true;
+        },
+      });
+
+      if (!handedOff) {
+        this.activeCoordinators.delete(turn.sessionId);
+        await channel?.refreshControlPanel?.(turn.sessionId).catch(() => undefined);
+        eventBus.emit({ type: "session.updated", sessionId: turn.sessionId });
+      }
+    } finally {
+      this.attachedTurnIds.delete(turn.turnId);
+      if (!handedOff) {
+        if (!emittedFinished) {
+          emittedFinished = true;
+          eventBus.emit({ type: "turn.finished", turnId: turn.turnId, sessionId: turn.sessionId });
+          eventBus.emit({ type: "session.updated", sessionId: turn.sessionId });
+        }
+        this.finalizeSessionTurnSlot(turn.sessionId);
+      }
+    }
+  }
+
+  private async awaitSubscribedWorkerTurn(opts: {
+    sessionId: string;
+    turnId: string;
+    coordinator: TurnStreamCoordinator;
+    replayQuietly: boolean;
+    onHandedOff?: () => void;
+  }): Promise<void> {
+    const { runtime } = this.deps;
+    if (!runtime.subscribeTurn) return;
+
+    let finished = false;
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    if (opts.replayQuietly) {
+      opts.coordinator.setBroadcastSuppressed(true);
+    }
+
+    const unsubscribe = await runtime.subscribeTurn(opts.turnId, 0, {
+      onEvent: (_seq, ev) => {
+        opts.coordinator.onEvent(ev);
+      },
+      onAutoApproved: (_seq, info) => {
+        opts.coordinator.onAutoApproved(info);
+      },
+      onFinished: (_seq, promptRes) => {
+        if (finished) return;
+        finished = true;
+        opts.coordinator.setBroadcastSuppressed(false);
+        this.workerUnsubscribers.delete(opts.turnId);
+        void (async () => {
+          try {
+            if (promptRes.ok) {
+              await opts.coordinator.finish({ ok: true });
+            } else {
+              await opts.coordinator.finish({
+                ok: false,
+                error: promptRes.error.message,
+                isCancelled: promptRes.error.code === "CANCELLED",
+              });
+            }
+            await runtime.ackTurn?.(opts.turnId).catch(() => undefined);
+          } finally {
+            resolveDone();
+          }
+        })();
+      },
+    });
+
+    if (!finished) {
+      this.workerUnsubscribers.set(opts.turnId, () => {
+        if (finished) return;
+        finished = true;
+        unsubscribe();
+        opts.onHandedOff?.();
+        resolveDone();
+      });
+
+      if (opts.replayQuietly) {
+        opts.coordinator.setBroadcastSuppressed(false);
+        opts.coordinator.emitSnapshotNow();
+        opts.coordinator.start();
+      }
+    }
+
+    await donePromise;
+  }
+
+  private finalizeSessionTurnSlot(sessionId: string): void {
+    const { repo } = this.deps;
+    this.runningSessions.delete(sessionId);
+    this.runningRequestIds.delete(sessionId);
+
+    const shouldSteerNext = this.steerPendingSessions.delete(sessionId);
+    const wasManualCancel = this.manualCancelSessions.delete(sessionId);
+
+    if (!this.draining && (shouldSteerNext || !wasManualCancel)) {
+      const next = repo.popNextPendingPrompt(sessionId);
+      if (next) {
+        void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
+          console.error("[tele_bot] Queued follow-up turn error:", err);
+        });
+        this.emitQueueUpdated(sessionId);
+      }
+    }
+
+    if (this.runningSessions.size === 0 && this.drainWaiters.size > 0) {
+      for (const resolve of this.drainWaiters) resolve();
+      this.drainWaiters.clear();
+    }
   }
 
   private async resolvePromptAttachmentIds(
@@ -554,6 +822,7 @@ export class TurnService implements TurnUseCases {
     }
     this.manualCancelSessions.delete(params.sessionId);
     let emittedFinished = false;
+    let handedOffToWorker = false;
     const startedAt = Date.now();
 
     // Emit an immediate synchronous bootstrap delta before awaiting openOrRestoreSession /
@@ -640,35 +909,7 @@ export class TurnService implements TurnUseCases {
 
       await channel?.refreshControlPanel?.(params.sessionId).catch(() => undefined);
 
-      const saveOutputImage = this.deps.workspace
-        ? async (img: {
-            mimeType: string;
-            data: string;
-            index: number;
-          }): Promise<TurnOutputImageDto | null> => {
-            try {
-              const ext = img.mimeType.split("/")[1]?.split("+")[0] || "png";
-              const saved = await this.deps.workspace!.saveSessionAttachment(
-                view.record.workspaceRoot,
-                {
-                  fileName: `agent-image-${img.index}.${ext}`,
-                  mimeType: img.mimeType,
-                  data: Buffer.from(img.data, "base64"),
-                  prefix: "out",
-                },
-              );
-              return {
-                id: saved.id,
-                name: saved.name,
-                mimeType: saved.mimeType,
-                size: saved.size,
-                relPath: saved.relPath,
-              };
-            } catch {
-              return null;
-            }
-          }
-        : undefined;
+      const saveOutputImage = this.createSaveOutputImage(view.record.workspaceRoot);
 
       const sameThread =
         inboundTarget.threadId === (target.threadId ?? "") &&
@@ -712,29 +953,76 @@ export class TurnService implements TurnUseCases {
       eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
 
       try {
-        const promptRes = await runtime.sendPrompt(
-          params.sessionId,
-          finalAcpPrompt,
-          resolvedImages.length ? { images: resolvedImages } : undefined,
-          {
-            onEvent: (ev) => coordinator.onEvent(ev),
-            onAutoApproved: (info) => coordinator.onAutoApproved(info),
-          },
-        );
-
-        if (promptRes.ok) {
-          await coordinator.finish({ ok: true });
-        } else {
-          await coordinator.finish({
-            ok: false,
-            error: promptRes.error.message,
-            isCancelled: promptRes.error.code === "CANCELLED",
+        if (runtime.startDetachedTurn && runtime.subscribeTurn) {
+          this.attachedTurnIds.add(coordinator.turnId);
+          const started = await runtime.startDetachedTurn({
+            sessionId: params.sessionId,
+            turnId: coordinator.turnId,
+            prompt: finalAcpPrompt,
+            userPrompt: cleanDisplayPrompt,
+            attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
+            images: resolvedImages.length ? resolvedImages : undefined,
+            startedAt,
+            channelMeta: {
+              channel: inboundTarget.channel,
+              externalChatId: inboundTarget.chatId,
+              inboundExternalThreadId: inboundTarget.threadId,
+              chatId: params.chatId,
+              inboundThreadId: params.inboundThreadId,
+              replyToMessageId: sameThread ? params.replyToMessageId : undefined,
+              requestId: cleanReqId,
+            },
           });
+
+          if (!started.ok) {
+            this.attachedTurnIds.delete(coordinator.turnId);
+            await coordinator.finish({
+              ok: false,
+              error: started.error.message,
+              isCancelled: started.error.code === "CANCELLED",
+            });
+          } else {
+            await this.awaitSubscribedWorkerTurn({
+              sessionId: params.sessionId,
+              turnId: coordinator.turnId,
+              coordinator,
+              replayQuietly: false,
+              onHandedOff: () => {
+                handedOffToWorker = true;
+              },
+            });
+            this.attachedTurnIds.delete(coordinator.turnId);
+          }
+        } else {
+          const promptRes = await runtime.sendPrompt(
+            params.sessionId,
+            finalAcpPrompt,
+            resolvedImages.length ? { images: resolvedImages } : undefined,
+            {
+              onEvent: (ev) => coordinator.onEvent(ev),
+              onAutoApproved: (info) => coordinator.onAutoApproved(info),
+            },
+          );
+
+          if (promptRes.ok) {
+            await coordinator.finish({ ok: true });
+          } else {
+            await coordinator.finish({
+              ok: false,
+              error: promptRes.error.message,
+              isCancelled: promptRes.error.code === "CANCELLED",
+            });
+          }
         }
       } finally {
-        this.activeCoordinators.delete(params.sessionId);
-        await channel?.refreshControlPanel?.(params.sessionId).catch(() => undefined);
-        eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
+        if (!handedOffToWorker) {
+          this.activeCoordinators.delete(params.sessionId);
+          await channel?.refreshControlPanel?.(params.sessionId).catch(() => undefined);
+          eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
+        }
+      }
+      if (handedOffToWorker) {
+        emittedFinished = true;
       }
     } finally {
       if (!emittedFinished) {
@@ -742,25 +1030,8 @@ export class TurnService implements TurnUseCases {
         eventBus.emit({ type: "turn.finished", turnId: "", sessionId: params.sessionId });
         eventBus.emit({ type: "session.updated", sessionId: params.sessionId });
       }
-      this.runningSessions.delete(params.sessionId);
-      this.runningRequestIds.delete(params.sessionId);
-
-      const shouldSteerNext = this.steerPendingSessions.delete(params.sessionId);
-      const wasManualCancel = this.manualCancelSessions.delete(params.sessionId);
-
-      if (!this.draining && (shouldSteerNext || !wasManualCancel)) {
-        const next = repo.popNextPendingPrompt(params.sessionId);
-        if (next) {
-          void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
-            console.error("[tele_bot] Queued follow-up turn error:", err);
-          });
-          this.emitQueueUpdated(params.sessionId);
-        }
-      }
-
-      if (this.runningSessions.size === 0 && this.drainWaiters.size > 0) {
-        for (const resolve of this.drainWaiters) resolve();
-        this.drainWaiters.clear();
+      if (!handedOffToWorker) {
+        this.finalizeSessionTurnSlot(params.sessionId);
       }
     }
   }

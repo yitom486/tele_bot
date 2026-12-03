@@ -1,7 +1,7 @@
 import type { Bot, Context } from "grammy";
-import type { SessionManager, SessionRuntimeView } from "../../acp/session-manager";
+import type { SessionRuntimeSnapshot } from "../../domain/models";
 import type { ExecuteTurnParams, SessionUseCases, TurnUseCases } from "../../ports/inbound";
-import type { EventBusPort } from "../../ports/outbound";
+import type { AgentRuntimePort, EventBusPort } from "../../ports/outbound";
 import type { AppConfig } from "../../config/schema";
 import type { BotRepository, SessionRecord } from "../../storage/repository";
 import { sendRichMessageSafe } from "../bot-api-10";
@@ -29,7 +29,7 @@ export interface RouterDeps {
   bot: Bot;
   config: AppConfig;
   repo: BotRepository;
-  sessionManager: SessionManager;
+  sessionManager: AgentRuntimePort;
   sessionService: SessionUseCases;
   turnService: TurnUseCases;
   panelManager: PanelManager;
@@ -53,8 +53,8 @@ export interface TelegramHandlerContext {
     viaActiveFallback: boolean;
   }>;
   requireCurrentSession: (ctx: Context) => Promise<SessionRecord | null>;
-  sendModelPicker: (chatId: number, threadId: number, view: SessionRuntimeView) => Promise<void>;
-  sendConfigCenter: (chatId: number, threadId: number, view: SessionRuntimeView) => Promise<void>;
+  sendModelPicker: (chatId: number, threadId: number, view: SessionRuntimeSnapshot) => Promise<void>;
+  sendConfigCenter: (chatId: number, threadId: number, view: SessionRuntimeSnapshot) => Promise<void>;
   promptForRename: (chatId: number, threadId: number, session: SessionRecord) => Promise<void>;
   dispatchTurn: (params: ExecuteTurnParams) => void;
 }
@@ -174,7 +174,7 @@ export function createTelegramHandlerContext(deps: RouterDeps): TelegramHandlerC
   const sendModelPicker = async (
     chatId: number,
     threadId: number,
-    view: SessionRuntimeView,
+    view: SessionRuntimeSnapshot,
   ): Promise<void> => {
     if (!view.meta.modelOption?.options?.length) {
       await sendRichMessageSafe(bot.api, {
@@ -203,7 +203,7 @@ export function createTelegramHandlerContext(deps: RouterDeps): TelegramHandlerC
   const sendConfigCenter = async (
     chatId: number,
     threadId: number,
-    view: SessionRuntimeView,
+    view: SessionRuntimeSnapshot,
   ): Promise<void> => {
     const panel = buildConfigMenuPanel(view, tokens);
     await sendRichMessageSafe(bot.api, {

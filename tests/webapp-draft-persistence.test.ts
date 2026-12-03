@@ -111,6 +111,10 @@ describe("UI lifecycle decoupling invariants", () => {
     resolve(rootDir, "webapp/src/components/TurnReaderView.tsx"),
     "utf8",
   );
+  const turnMessagesSrc = readFileSync(
+    resolve(rootDir, "webapp/src/lib/turn-messages.ts"),
+    "utf8",
+  );
 
   test("persists composerAttachments and terminalDrafts in Zustand and keeps TurnReaderView mounted", () => {
     expect(storeSrc).toContain("composerAttachments: state.composerAttachments");
@@ -129,6 +133,8 @@ describe("UI lifecycle decoupling invariants", () => {
     expect(turnReaderSrc).toContain("awaitAttachmentIds");
     expect(queueStripSrc).toContain("onClearQueue");
     expect(queueStripSrc).toContain("清空队列");
+    expect(turnMessagesSrc).toContain('turn.phase === "stopped"');
+    expect(turnMessagesSrc).toContain("本轮已停止");
     expect(terminalSrc).toContain("terminalDrafts[sessionId]");
     expect(terminalSrc).toContain("visibilitychange");
     expect(terminalSrc).toContain("setReconnectSeq");

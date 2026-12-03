@@ -226,6 +226,12 @@ export interface TurnUseCases {
   ): Promise<{ ok: boolean; item?: QueuedPromptDto }>;
   clearQueuedPrompts(sessionId: string): number;
   recoverOnStartup(): { interruptedTurns: number; pendingSessions: string[] };
+  reattachActiveTurns?(): Promise<{
+    reattachedTurns: number;
+    interruptedTurns: number;
+    pendingSessions: string[];
+  }>;
+  flushActiveTurns?(): void;
   isSessionTurnRunning(sessionId: string): boolean;
   getActiveTurnCount(): number;
   isDraining(): boolean;

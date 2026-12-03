@@ -637,8 +637,9 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
     if (!session) return;
     const avail = checkRuntimeAvailability(session.runtimeId, config);
     const view = sessionManager.getRuntimeView(session.id)!;
+    const authMethods = view.capabilities.authMethods ?? [];
     const kb = new InlineKeyboard();
-    for (const m of view.capabilities.authMethods) {
+    for (const m of authMethods) {
       if (m.type !== "terminal") {
         const tok = tokens.put({ kind: "auth_do", sessionId: session.id, methodId: m.id });
         kb.text(`🔑 ${m.name ?? m.id}`, `tok:${tok}`).row();
@@ -655,8 +656,8 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
       `- **命令**: \`${avail?.command ?? session.runtimeId}\` (${avail?.commandFound ? "已找到" : "未找到"})`,
       `- **本地凭证就绪**: ${avail?.authReady ? "✅ 是" : "⚠️ 否"}`,
       avail?.authHint ? `- **指引**: ${avail.authHint}` : "",
-      view.capabilities.authMethods.length
-        ? `- **ACP 认证方式**: ${view.capabilities.authMethods.map((m) => `\`${m.id}\` (${m.type ?? "interactive"})`).join(", ")}`
+      authMethods.length
+        ? `- **ACP 认证方式**: ${authMethods.map((m) => `\`${m.id}\` (${m.type ?? "interactive"})`).join(", ")}`
         : "",
     ]
       .filter(Boolean)

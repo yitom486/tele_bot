@@ -61,6 +61,7 @@ export class TurnStreamCoordinator {
   private phase: TurnPhaseDto = "thinking";
   private cancelledByUser = false;
   private finished = false;
+  private broadcastSuppressed = false;
   private thinkingTickTimer: ReturnType<typeof setInterval> | null = null;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private dirtyForPersist = false;
@@ -74,6 +75,32 @@ export class TurnStreamCoordinator {
     this.emitLiveDelta();
     this.deps.delivery?.onStart?.(this.buildSnapshot(this.phase));
     this.startThinkingTickTimer();
+  }
+
+  setBroadcastSuppressed(suppressed: boolean): void {
+    this.broadcastSuppressed = suppressed;
+  }
+
+  emitSnapshotNow(): void {
+    if (this.finished) return;
+    this.emitLiveDelta();
+    if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+  }
+
+  flushPersistNow(): void {
+    if (this.finished || !this.deps.repo) return;
+    this.stopPersistTimer();
+    this.dirtyForPersist = false;
+    this.persistSnapshot(this.phase);
+  }
+
+  disposeWithoutFinish(): void {
+    if (this.finished) return;
+    this.flushPersistNow();
+    this.finished = true;
+    this.stopThinkingTickTimer();
+    this.stopPersistTimer();
+    this.deps.delivery?.onDispose?.();
   }
 
   markCancelledByUser(): void {
@@ -189,7 +216,7 @@ export class TurnStreamCoordinator {
     this.startThinkingTickTimer();
     this.scheduleDeferredPersist();
     this.emitLiveDelta();
-    this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+    if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
   }
 
   onEvent(event: NormalizedAgentEvent): void {
@@ -203,7 +230,7 @@ export class TurnStreamCoordinator {
         this.startThinkingTickTimer();
         this.scheduleDeferredPersist();
         this.emitLiveDelta({ thoughtDelta: event.text, segmentDelta });
-        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }
 
@@ -222,7 +249,7 @@ export class TurnStreamCoordinator {
         this.stopThinkingTickTimer();
         this.scheduleDeferredPersist();
         this.emitLiveDelta({ answerDelta, segmentDelta });
-        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }
 
@@ -270,7 +297,7 @@ export class TurnStreamCoordinator {
         this.startThinkingTickTimer();
         this.scheduleDeferredPersist();
         this.emitLiveDelta();
-        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }
 
@@ -304,7 +331,7 @@ export class TurnStreamCoordinator {
         }
         this.scheduleDeferredPersist();
         this.emitLiveDelta();
-        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }
 
@@ -312,7 +339,7 @@ export class TurnStreamCoordinator {
         this.plan = event.entries;
         this.scheduleDeferredPersist();
         this.emitLiveDelta();
-        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
 
       case "subagent_update": {
@@ -357,7 +384,7 @@ export class TurnStreamCoordinator {
         }
         this.scheduleDeferredPersist();
         this.emitLiveDelta();
-        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }
 
@@ -371,7 +398,7 @@ export class TurnStreamCoordinator {
         const segmentDelta = this.appendTextSegment("thought", line);
         this.scheduleDeferredPersist();
         this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
-        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }
 
@@ -381,7 +408,7 @@ export class TurnStreamCoordinator {
         const segmentDelta = this.appendTextSegment("thought", line);
         this.scheduleDeferredPersist();
         this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
-        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }
     }
@@ -392,7 +419,7 @@ export class TurnStreamCoordinator {
     answerDelta?: string;
     segmentDelta?: TurnSegmentDeltaDto;
   }): void {
-    if (this.finished || !this.deps.onLiveDelta) return;
+    if (this.finished || this.broadcastSuppressed || !this.deps.onLiveDelta) return;
     const elapsedSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 1000));
     this.deps.onLiveDelta({
       turnId: this.turnId,

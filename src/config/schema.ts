@@ -180,11 +180,20 @@ export const NotificationsConfigSchema = z.object({
   webhook: WebhookConfigSchema.default({}),
 });
 
+export const RuntimeHostConfigSchema = z.object({
+  mode: z.enum(["in_process", "worker_socket"]).default("in_process"),
+  socketPath: z.string().optional(),
+  requestTimeoutMs: z.number().int().min(5_000).default(120_000),
+  reconnectIntervalMs: z.number().int().min(200).max(30_000).default(1_000),
+});
+export type RuntimeHostConfig = z.infer<typeof RuntimeHostConfigSchema>;
+
 export const AppConfigSchema = z.object({
   telegram: TelegramConfigSchema.default({ enabled: false }),
   media: MediaConfigSchema.default({}),
   workspaces: WorkspacesConfigSchema.default({}),
   runtimes: RuntimesConfigSchema.default({}),
+  runtimeHost: RuntimeHostConfigSchema.default({}),
   mcp: McpPlatformConfigSchema.default({}),
   session: SessionConfigSchema.default({}),
   notifications: NotificationsConfigSchema.default({}),

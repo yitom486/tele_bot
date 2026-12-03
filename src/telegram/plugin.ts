@@ -1,12 +1,11 @@
 import { Bot } from "grammy";
-import type { SessionManager } from "../acp/session-manager";
 import { TelegramChannelAdapter } from "../adapters/telegram-channel.adapter";
 import { TelegramWebAuthProvider } from "../adapters/telegram-web-auth.adapter";
 import type { PermissionCoordinator } from "../application/permission-coordinator";
 import type { AppConfig } from "../config/schema";
 import type { MermaidRenderer } from "../media/mermaid-renderer";
 import type { SessionUseCases, TurnUseCases } from "../ports/inbound";
-import type { ChannelPluginPort, EventBusPort } from "../ports/outbound";
+import type { AgentRuntimePort, ChannelPluginPort, EventBusPort } from "../ports/outbound";
 import type { BotRepository } from "../storage/repository";
 import { applyBotSettings, applyChatMenuButtonSafe } from "./bot-api-10";
 import { registerBotHandlers } from "./commands/router";
@@ -24,7 +23,7 @@ export interface TelegramChannelPlugin extends ChannelPluginPort {
 export interface CreateTelegramChannelPluginOptions {
   config: AppConfig;
   repo: BotRepository;
-  sessionManager: SessionManager;
+  sessionManager: AgentRuntimePort;
   sessionService: SessionUseCases;
   turnService: TurnUseCases;
   permissionCoordinator: PermissionCoordinator;

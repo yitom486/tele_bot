@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { SessionRuntimeView } from "../acp/session-manager";
+import type { SessionRuntimeSnapshot } from "../domain/models";
 import type { ApprovalMode } from "../config/schema";
 import {
   measureWidgetHtml,
@@ -111,7 +111,7 @@ function trunc(s: string, max: number): string {
   return `${s.slice(0, Math.max(1, max - 1))}…`;
 }
 
-export function encodeWidgetState(view: SessionRuntimeView): string {
+export function encodeWidgetState(view: SessionRuntimeSnapshot): string {
   const st: CompactWidgetState["st"] = view.isTurnRunning
     ? "r"
     : view.connectionStatus === "connected"

@@ -619,25 +619,28 @@ export class BotRepository implements SessionRepositoryPort {
     return this.getTurnById(id)!;
   }
 
-  markInterruptedTurns(sessionId?: string): number {
+  markInterruptedTurns(sessionId?: string, excludeTurnIds?: string[]): number {
     const message = "服务意外中断，已保留中断前落盘的部分进度";
+    const excludes = (excludeTurnIds ?? []).filter(Boolean);
+    const excludeClause =
+      excludes.length > 0 ? ` AND id NOT IN (${excludes.map(() => "?").join(", ")})` : "";
     const result = sessionId
       ? this.db
           .query(
             `UPDATE turns
              SET phase = 'interrupted',
                  error_message = COALESCE(error_message, ?)
-             WHERE session_id = ? AND phase IN ('thinking', 'tooling', 'answering')`,
+             WHERE session_id = ? AND phase IN ('thinking', 'tooling', 'answering')${excludeClause}`,
           )
-          .run(message, sessionId)
+          .run(message, sessionId, ...excludes)
       : this.db
           .query(
             `UPDATE turns
              SET phase = 'interrupted',
                  error_message = COALESCE(error_message, ?)
-             WHERE phase IN ('thinking', 'tooling', 'answering')`,
+             WHERE phase IN ('thinking', 'tooling', 'answering')${excludeClause}`,
           )
-          .run(message);
+          .run(message, ...excludes);
     return Number(result.changes ?? 0);
   }
 

@@ -1,7 +1,8 @@
 import { basename } from "node:path";
 import { InlineKeyboard, type Api, type RawApi } from "grammy";
-import type { SessionManager, SessionRuntimeView } from "../acp/session-manager";
 import type { AppConfig, ApprovalMode } from "../config/schema";
+import type { SessionRuntimeSnapshot } from "../domain/models";
+import type { AgentRuntimePort } from "../ports/outbound";
 import type { BotRepository } from "../storage/repository";
 import {
   editRichMessageSafe,
@@ -14,7 +15,7 @@ import {
 import { buildStatusRichMessage } from "./rich-renderer";
 import { encodeWidgetState, getControlPanelWidgetHtml } from "./widget-panel";
 
-export function formatTopicTitle(view: SessionRuntimeView): string {
+export function formatTopicTitle(view: SessionRuntimeSnapshot): string {
   const ws = basename(view.record.workspaceRoot) || view.record.workspaceRoot;
   const displayName = view.record.customTitle || view.record.agentTitle;
   if (displayName) {
@@ -24,7 +25,7 @@ export function formatTopicTitle(view: SessionRuntimeView): string {
   return `[${view.runtimeName}${modelPart} · ${ws}]`.slice(0, 128);
 }
 
-export function buildStatusInlineKeyboard(view: SessionRuntimeView): InlineKeyboard {
+export function buildStatusInlineKeyboard(view: SessionRuntimeSnapshot): InlineKeyboard {
   const kb = new InlineKeyboard();
   kb.text(
     view.record.approvalMode === "auto_all"
@@ -67,7 +68,7 @@ export class PanelManager {
     private readonly api: Api<RawApi>,
     private readonly config: AppConfig,
     private readonly repo: BotRepository,
-    private readonly sessionManager: SessionManager,
+    private readonly sessionManager: AgentRuntimePort,
   ) {}
 
   async syncTopicTitle(sessionId: string): Promise<void> {

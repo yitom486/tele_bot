@@ -1,0 +1,17 @@
+[Unit]
+Description=tele_bot Durable ACP Worker Daemon (Out-of-Process Agent Host)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/javascript/tele_bot
+ExecStart=%h/.bun/bin/bun src/worker/acp-worker.ts
+Restart=always
+RestartSec=1
+TimeoutStopSec=30
+KillSignal=SIGTERM
+Environment=PATH=%h/.bun/bin:%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target
