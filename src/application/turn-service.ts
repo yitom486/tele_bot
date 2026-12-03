@@ -284,6 +284,25 @@ export class TurnService implements TurnUseCases {
         };
       }
 
+      // Prefer native mid-turn steering (acp-client@^0.4.0) when supported and no workspace attachmentIds need resolution
+      if (
+        busyMode === "steer" &&
+        !(params.attachmentIds && params.attachmentIds.length > 0) &&
+        this.deps.runtime.steerPrompt
+      ) {
+        const runtimeView = this.deps.runtime.getRuntimeView(params.sessionId);
+        if (runtimeView?.capabilities.supportsNativeSteer) {
+          const steerRes = await this.deps.runtime.steerPrompt(
+            params.sessionId,
+            params.promptText,
+            params.images?.length ? { images: params.images } : undefined,
+          );
+          if (steerRes.ok) {
+            return { status: "steered" };
+          }
+        }
+      }
+
       const displayPrompt =
         (params.displayPrompt ?? params.promptText).trim() ||
         (params.images?.length || params.attachments?.some((a) => a.kind === "image")
@@ -394,7 +413,15 @@ export class TurnService implements TurnUseCases {
       }
 
       const queued = await this.submitPrompt({ ...params, whenBusy: busyMode });
-      if (queued.status === "queued" && !queued.deduplicated) {
+      if (queued.status === "steered") {
+        await inboundChannel
+          ?.sendNotice({
+            target: inboundTarget,
+            markdown: "⚡ **已原地注入纠偏指令**：当前任务将继续执行并立即采纳你的新指导。",
+            fallbackPlain: "⚡ 已原地注入纠偏指令：当前任务将继续执行并立即采纳你的新指导。",
+          })
+          .catch(() => undefined);
+      } else if (queued.status === "queued" && !queued.deduplicated) {
         const noticeMd = queued.interruptedCurrent
           ? "⚡ **已插队**：正在中断当前任务并优先执行你的新指令…"
           : `📥 **当前会话正在执行上一轮任务**，已将本条指令加入排队（第 ${queued.position} 位），本轮完成后自动执行。\n发送 \`/steer <内容>\` 可立即插队，发送 \`/queue\` 查看队列，或 \`/stop\` 停止当前任务。`;

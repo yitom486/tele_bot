@@ -10,15 +10,20 @@ import {
   parseResumeSessionSupported,
   pickAllowOptionId,
   supportsCodeMode,
+  type AcpAgentCapabilities,
   type AcpAgentQuota,
   type AcpAuthMethod,
   type AcpAvailableCommand,
   type AcpConfigOption,
+  type AcpModelChoice,
+  type AcpModelVariantFamilies,
   type AcpPermissionOutcome,
+  type AcpSessionModes,
   type AgentInitializeResponse,
   type AppError,
   type Result,
 } from "@yitom/acp-client";
+import { runtimeSupportsQuota } from "./runtime-catalog";
 
 export interface RuntimeCapabilities {
   runtimeId: string;
@@ -40,6 +45,12 @@ export interface RuntimeCapabilities {
   supportsModeSwitch: boolean;
   supportsSlashCommands: boolean;
   supportsQuota: boolean;
+  steering?: "none" | "queue" | "inject";
+  supportsNativeSteer?: boolean;
+  supportsCompact?: boolean;
+  supportsCompactionInstructions?: boolean;
+  supportsRewind?: boolean;
+  supportsFork?: boolean;
   authMethods: AcpAuthMethod[];
 }
 
@@ -104,17 +115,128 @@ export function extractSessionMeta(rawConfigOptions: unknown): NormalizedSession
   };
 }
 
+export const MODEL_VARIANT_EFFORT_CONFIG_ID = "__variant_effort__";
+
+export function getRuntimeModelVariantFamilies(
+  runtimeId: string,
+): AcpModelVariantFamilies | undefined {
+  return DEFAULT_RUNTIME_REGISTRY.get(runtimeId)?.dialect?.modelVariantFamilies;
+}
+
+function toModelChoices(option: AcpConfigOption): AcpModelChoice[] {
+  return (option.options ?? []).map((o) => ({
+    id: o.value,
+    label: o.name,
+    ...(o.description ? { description: o.description } : {}),
+  }));
+}
+
+/**
+ * Apply runtime dialect `modelVariantFamilies` (e.g. Antigravity custom gateway
+ * `<family>:<level>` models) so flat per-effort model variants collapse into a clean
+ * model selector + synthesized `thought_level` picker.
+ */
+export function applyModelVariantFamilies(
+  rawOptions: AcpConfigOption[],
+  families?: AcpModelVariantFamilies,
+): AcpConfigOption[] {
+  if (!families) return rawOptions;
+  const modelOpt = findModelConfigOption(rawOptions);
+  if (!modelOpt?.options || modelOpt.options.length === 0) return rawOptions;
+
+  const rawChoices = toModelChoices(modelOpt);
+  const collapsed = families.collapseChoices(rawChoices);
+  if (collapsed.length === rawChoices.length) return rawOptions;
+
+  const currentRaw = typeof modelOpt.currentValue === "string" ? modelOpt.currentValue : "";
+  const split = currentRaw ? families.splitCurrent(currentRaw, rawChoices) : null;
+  const activeFamily = split?.model ?? currentRaw;
+
+  const nextOptions: AcpConfigOption[] = rawOptions.map((opt) =>
+    opt.configId === modelOpt.configId
+      ? {
+          ...opt,
+          currentValue: activeFamily || opt.currentValue,
+          options: collapsed.map((c) => ({
+            value: c.id,
+            name: c.label,
+            ...(c.description ? { description: c.description } : {}),
+          })),
+        }
+      : opt,
+  );
+
+  if (!findThinkingConfigOption(nextOptions) && activeFamily) {
+    const advertised = families.efforts(activeFamily, rawChoices);
+    if (advertised && advertised.efforts.length > 1) {
+      nextOptions.push({
+        configId: MODEL_VARIANT_EFFORT_CONFIG_ID,
+        name: "思考等级",
+        category: "thought_level",
+        type: "select",
+        currentValue: split?.effort ?? advertised.defaultEffort ?? advertised.efforts[0]?.value,
+        options: advertised.efforts.map((e) => ({
+          value: e.value,
+          name: e.label,
+        })),
+      });
+    }
+  }
+
+  return nextOptions;
+}
+
+/**
+ * Synthesize a standard `mode` configOption when a runtime exposes `session.modes`
+ * (available in `@yitom/acp-client@^0.3.2`) without including a mode entry in `configOptions`.
+ */
+export function mergeSessionModesIntoConfigOptions(
+  rawConfigOptions: unknown,
+  modes?: AcpSessionModes,
+): AcpConfigOption[] {
+  const options = parseAcpConfigOptions(rawConfigOptions);
+  if (!modes || !Array.isArray(modes.availableModes) || modes.availableModes.length === 0) {
+    return options;
+  }
+  const existingMode = findModeConfigOption(options);
+  if (existingMode) {
+    if (modes.currentModeId && existingMode.currentValue !== modes.currentModeId) {
+      return options.map((opt) =>
+        opt.configId === existingMode.configId ? { ...opt, currentValue: modes.currentModeId } : opt,
+      );
+    }
+    return options;
+  }
+  return [
+    ...options,
+    {
+      configId: "mode",
+      name: "模式",
+      category: "mode",
+      type: "select",
+      currentValue: modes.currentModeId ?? modes.availableModes[0]?.id,
+      options: modes.availableModes.map((m) => ({
+        value: m.id,
+        name: m.name || m.id,
+      })),
+    },
+  ];
+}
+
 export function probeRuntimeCapabilities(params: {
   runtimeId: string;
   initResponse: AgentInitializeResponse | null;
   configOptions: unknown;
   availableCommands?: AcpAvailableCommand[];
   quotaSupportedHint?: boolean;
+  agentCapabilities?: AcpAgentCapabilities | null;
+  modes?: AcpSessionModes;
 }): RuntimeCapabilities {
-  const { runtimeId, initResponse, configOptions, availableCommands } = params;
+  const { runtimeId, initResponse, configOptions, availableCommands, agentCapabilities, modes } =
+    params;
   const caps = (initResponse?.agentCapabilities ?? {}) as Record<string, unknown>;
   const promptCaps = parsePromptCapabilities(caps);
-  const parsedOptions = parseAcpConfigOptions(configOptions);
+  const parsedOptions = mergeSessionModesIntoConfigOptions(configOptions, modes);
   const meta = extractSessionMeta(parsedOptions);
 
   const agentInfo = (initResponse as { agentInfo?: { name?: string; version?: string } } | null)?.agentInfo;
@@ -122,33 +244,47 @@ export function probeRuntimeCapabilities(params: {
     ? (initResponse.authMethods as AcpAuthMethod[])
     : [];
 
+  const steering = agentCapabilities?.steering ?? "queue";
+  const supportsNativeSteer = steering === "inject";
+  const supportsCompact = Boolean(agentCapabilities?.compaction);
+  const supportsCompactionInstructions = Boolean(agentCapabilities?.compactionInstructions);
+  const supportsRewind = Boolean(agentCapabilities?.rewind);
+  const supportsFork = Boolean(agentCapabilities?.fork);
+
   return {
     runtimeId,
     agentName: agentInfo?.name,
     agentVersion: agentInfo?.version,
     protocolVersion: initResponse?.protocolVersion ?? 1,
-    supportsResume: hasSessionCapability(caps, "resume") || parseResumeSessionSupported(caps),
-    supportsLoad: parseLoadSessionSupported(caps),
-    supportsClose: hasSessionCapability(caps, "close"),
-    supportsDelete: hasSessionCapability(caps, "delete"),
-    supportsListSessions: hasSessionCapability(caps, "list"),
-    supportsImages: Boolean(promptCaps.image),
-    supportsAudio: Boolean(promptCaps.audio),
-    supportsEmbeddedContext: Boolean(promptCaps.embeddedContext),
+    supportsResume:
+      hasSessionCapability(caps, "resume") ||
+      parseResumeSessionSupported(caps) ||
+      Boolean(agentCapabilities?.resumeSession),
+    supportsLoad: parseLoadSessionSupported(caps) || Boolean(agentCapabilities?.loadSession),
+    supportsClose:
+      hasSessionCapability(caps, "close") || Boolean(agentCapabilities?.closeSession),
+    supportsDelete:
+      hasSessionCapability(caps, "delete") || Boolean(agentCapabilities?.deleteSession),
+    supportsListSessions:
+      hasSessionCapability(caps, "list") || Boolean(agentCapabilities?.listSessions),
+    supportsImages: Boolean(promptCaps.image || agentCapabilities?.imagePrompts),
+    supportsAudio: Boolean(promptCaps.audio || agentCapabilities?.audioPrompts),
+    supportsEmbeddedContext: Boolean(
+      promptCaps.embeddedContext || agentCapabilities?.embeddedContext,
+    ),
     supportsCodeMode: supportsCodeMode(caps),
     supportsConfigOptions: parsedOptions.length > 0,
     supportsModelSwitch: Boolean(meta.modelOption && (meta.modelOption.options?.length ?? 0) > 0),
     supportsThinkingSwitch: Boolean(meta.thinkingOption),
     supportsModeSwitch: Boolean(meta.modeOption),
     supportsSlashCommands: Boolean(availableCommands && availableCommands.length > 0),
-    supportsQuota:
-      params.quotaSupportedHint ??
-      (runtimeId === "antigravity-cli" ||
-        runtimeId === "codex-acp" ||
-        runtimeId === "opencode" ||
-        runtimeId === "claude" ||
-        runtimeId === "cursor-cli" ||
-        runtimeId === "deepseek"),
+    supportsQuota: params.quotaSupportedHint ?? runtimeSupportsQuota(runtimeId),
+    steering,
+    supportsNativeSteer,
+    supportsCompact,
+    supportsCompactionInstructions,
+    supportsRewind,
+    supportsFork,
     authMethods,
   };
 }
@@ -196,11 +332,12 @@ export async function probeQuotaCompat(
   runtimeId: string,
   sessionId?: string,
 ): Promise<AcpAgentQuota | null> {
-  try {
-    const q = await client.getQuota(sessionId);
-    if (q) return q;
-  } catch {
-    // ignore runtime probe failure
+  if (typeof client.getQuota === "function") {
+    try {
+      return await client.getQuota(sessionId);
+    } catch {
+      // fall through to plugin probe on unexpected client error
+    }
   }
 
   try {
@@ -230,18 +367,65 @@ export async function setConfigOptionCompat(
   currentRawOptions: unknown,
   configId: string,
   rawValue: string | boolean,
+  dialectOptions?: {
+    runtimeId?: string;
+    families?: AcpModelVariantFamilies;
+  },
 ): Promise<{
   ok: boolean;
   error?: string;
   updatedOptions: AcpConfigOption[];
 }> {
   const parsed = parseAcpConfigOptions(currentRawOptions);
-  const target = parsed.find((o) => o.configId === configId);
-  const coerced = coerceConfigValue(target, rawValue);
+  const families =
+    dialectOptions?.families ??
+    (dialectOptions?.runtimeId ? getRuntimeModelVariantFamilies(dialectOptions.runtimeId) : undefined);
 
-  const res = await handle.setConfigOption(configId, coerced);
+  let effectiveConfigId = configId;
+  let effectiveRawValue = rawValue;
+
+  if (families) {
+    const modelOpt = findModelConfigOption(parsed);
+    if (modelOpt?.options?.length) {
+      const rawChoices = toModelChoices(modelOpt);
+      const currentRawModel = typeof modelOpt.currentValue === "string" ? modelOpt.currentValue : undefined;
+      const currentSplit = currentRawModel ? families.splitCurrent(currentRawModel, rawChoices) : null;
+
+      if (configId === MODEL_VARIANT_EFFORT_CONFIG_ID && currentSplit) {
+        const resolved = families.resolveModelId(
+          currentSplit.model,
+          String(rawValue),
+          rawChoices,
+          currentRawModel,
+        );
+        if (resolved) {
+          effectiveConfigId = modelOpt.configId;
+          effectiveRawValue = resolved;
+        }
+      } else if (configId === modelOpt.configId) {
+        const desiredFamily = String(rawValue);
+        const isAlreadyRaw = rawChoices.some((c) => c.id === desiredFamily);
+        if (!isAlreadyRaw) {
+          const resolved = families.resolveModelId(
+            desiredFamily,
+            currentSplit?.effort,
+            rawChoices,
+            currentRawModel,
+          );
+          if (resolved) {
+            effectiveRawValue = resolved;
+          }
+        }
+      }
+    }
+  }
+
+  const target = parsed.find((o) => o.configId === effectiveConfigId);
+  const coerced = coerceConfigValue(target, effectiveRawValue);
+
+  const res = await handle.setConfigOption(effectiveConfigId, coerced);
   if (!res.ok) {
-    const isModeOption = target?.category === "mode" || configId === "mode";
+    const isModeOption = target?.category === "mode" || effectiveConfigId === "mode";
     const maybeSetMode = (handle as AcpSessionHandle & {
       setMode?: (modeId: string) => Promise<Result<unknown, AppError>>;
     }).setMode;
@@ -253,7 +437,7 @@ export async function setConfigOptionCompat(
       const modeRes = await maybeSetMode.call(handle, String(coerced));
       if (modeRes.ok) {
         const updated = parsed.map((opt) =>
-          opt.configId === configId ? { ...opt, currentValue: String(coerced) } : opt,
+          opt.configId === effectiveConfigId ? { ...opt, currentValue: String(coerced) } : opt,
         );
         return { ok: true, updatedOptions: updated };
       }
@@ -275,7 +459,7 @@ export async function setConfigOptionCompat(
 
   // Optimistically update local cached option value when server omits full configOptions
   const updated = parsed.map((opt) =>
-    opt.configId === configId ? { ...opt, currentValue: coerced } : opt,
+    opt.configId === effectiveConfigId ? { ...opt, currentValue: coerced } : opt,
   );
   return { ok: true, updatedOptions: updated };
 }

@@ -130,6 +130,28 @@ export interface AgentRuntimePort {
     options?: { images?: PromptImageInput[] },
     sink?: TurnEventSink,
   ): Promise<DomainResult<unknown>>;
+  steerPrompt?(
+    sessionId: string,
+    prompt: string,
+    options?: { images?: PromptImageInput[] },
+  ): Promise<DomainResult<unknown>>;
+  compactSession?(
+    sessionId: string,
+    options?: { instructions?: string },
+  ): Promise<DomainResult<unknown>>;
+  rewindSession?(
+    sessionId: string,
+    options?: { numTurns?: number; dryRun?: boolean },
+  ): Promise<DomainResult<unknown>>;
+  forkSession?(
+    sessionId: string,
+    options?: {
+      cwd?: string;
+      upToMessageId?: string;
+      lastTurnId?: string;
+      beforeTurnId?: string;
+    },
+  ): Promise<DomainResult<{ acpSessionId: string }>>;
   cancelTurn(sessionId: string): Promise<DomainResult<void>>;
   setConfigOption(
     sessionId: string,

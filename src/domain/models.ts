@@ -8,6 +8,8 @@ import type {
   ExternalChatId,
   ExternalThreadId,
   McpOrchestrationModeDto,
+  PermissionRequestKindDto,
+  PermissionSecurityWarningDto,
   PrincipalId,
   QuotaInfoDto,
   ToolTraceItemDto,
@@ -82,6 +84,9 @@ export interface PermissionPromptPayload {
   sessionId: string;
   title: string;
   kind: string;
+  requestKind?: PermissionRequestKindDto;
+  nonAutoApprovable?: boolean;
+  securityWarning?: PermissionSecurityWarningDto;
   preview?: string;
   options: Array<{ optionId: string; name: string }>;
 }
@@ -95,6 +100,9 @@ export interface PermissionRequestInput {
   toolCall?: { id?: string; title?: string; kind?: string };
   params: Record<string, unknown>;
   signal: AbortSignal;
+  requestKind?: PermissionRequestKindDto;
+  nonAutoApprovable?: boolean;
+  securityWarning?: PermissionSecurityWarningDto;
 }
 
 export interface SessionRecord {
@@ -336,7 +344,20 @@ export type NormalizedAgentEvent =
   | { type: "commands_updated"; sessionId: string; commands: AvailableCommandInfo[] }
   | { type: "usage_updated"; sessionId: string; usage: Record<string, unknown> }
   | { type: "session_info_updated"; sessionId: string; title?: string }
-  | { type: "notice"; sessionId: string; text: string; level?: string }
+  | {
+      type: "subagent_update";
+      sessionId: string;
+      agentId: string;
+      state?: string;
+      label?: string;
+      summary?: string;
+      error?: string;
+      parentAgentId?: string;
+      childActivity?: string;
+      started?: boolean;
+      tokens?: number;
+    }
+  | { type: "notice"; sessionId: string; text: string; level?: string; resetsAt?: number }
   | { type: "unknown"; sessionId: string; kind: string; raw: Record<string, unknown> };
 
 export interface TurnEventSink {
@@ -426,6 +447,12 @@ export interface SessionRuntimeSnapshot {
     supportsModeSwitch: boolean;
     supportsSlashCommands?: boolean;
     supportsQuota: boolean;
+    steering?: "none" | "queue" | "inject";
+    supportsNativeSteer?: boolean;
+    supportsCompact?: boolean;
+    supportsCompactionInstructions?: boolean;
+    supportsRewind?: boolean;
+    supportsFork?: boolean;
     authMethods?: DomainAuthMethod[];
   };
   configOptions: AcpConfigOptionDto[];

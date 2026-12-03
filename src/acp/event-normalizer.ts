@@ -1,4 +1,4 @@
-import type { AcpAvailableCommand } from "@yitom/acp-client";
+import type { AcpAvailableCommand, AcpSessionEvent } from "@yitom/acp-client";
 import { parseAcpConfigOptions } from "@yitom/acp-client";
 import type { NormalizedAgentEvent } from "../domain/models";
 import { extractTextFromContent } from "./compatibility";
@@ -6,6 +6,37 @@ import { extractTextFromContent } from "./compatibility";
 export type { NormalizedAgentEvent };
 
 const MAX_TOOL_TITLE_CHARS = 92;
+
+function formatResetTimestamp(resetsAt?: number): string {
+  if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt)) return "";
+  const diffMs = resetsAt - Date.now();
+  if (diffMs > 1_000) {
+    const totalMin = Math.max(1, Math.round(diffMs / 60_000));
+    const hrs = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    const rel = hrs > 0 ? (mins > 0 ? `${hrs}h${mins}m` : `${hrs}h`) : `${mins}m`;
+    return `约 ${rel} 后重置`;
+  }
+  return "";
+}
+
+function summarizeChildUpdate(childUpdate: unknown): string | undefined {
+  if (!childUpdate || typeof childUpdate !== "object" || Array.isArray(childUpdate)) {
+    return undefined;
+  }
+  const cu = childUpdate as Record<string, unknown>;
+  const kind = typeof cu.sessionUpdate === "string" ? cu.sessionUpdate : "";
+  if (kind === "tool_call" || kind === "tool_call_update") {
+    const title = typeof cu.title === "string" ? cu.title.trim() : "";
+    const status = typeof cu.status === "string" ? cu.status.trim() : "";
+    if (title) return status ? `${title} (${status})` : title;
+  }
+  if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
+    const text = extractTextFromContent(cu.content ?? cu.delta ?? cu.text).trim();
+    if (text) return text.replace(/\s+/g, " ").slice(0, 140);
+  }
+  return undefined;
+}
 
 function compactToolTitle(rawTitle: string): { title: string; overflowDetail?: string } {
   const trimmed = rawTitle.trim();
@@ -18,6 +49,51 @@ function compactToolTitle(rawTitle: string): { title: string; overflowDetail?: s
     title: `${singleLine.slice(0, MAX_TOOL_TITLE_CHARS - 1).trimEnd()}…`,
     overflowDetail: trimmed.slice(0, 1200),
   };
+}
+
+function formatNormalizedRawOutput(rawOutput: unknown): string | undefined {
+  if (typeof rawOutput === "string") return rawOutput;
+  if (!rawOutput || typeof rawOutput !== "object" || Array.isArray(rawOutput)) {
+    try {
+      return JSON.stringify(rawOutput);
+    } catch {
+      return undefined;
+    }
+  }
+  const rec = rawOutput as Record<string, unknown>;
+  // Consume Antigravity/Codex dialect-normalized stdout/exitCode cleanly instead of raw JSON dump
+  const stdout =
+    typeof rec.stdout === "string"
+      ? rec.stdout
+      : typeof rec.combinedOutput === "string"
+        ? rec.combinedOutput
+        : typeof rec.combined_output === "string"
+          ? rec.combined_output
+          : undefined;
+  const stderr = typeof rec.stderr === "string" ? rec.stderr : undefined;
+  const exitCode =
+    typeof rec.exitCode === "number"
+      ? rec.exitCode
+      : typeof rec.exit_code === "number"
+        ? rec.exit_code
+        : undefined;
+
+  if (stdout !== undefined || stderr !== undefined || exitCode !== undefined) {
+    const chunks: string[] = [];
+    if (exitCode !== undefined && exitCode !== 0) {
+      chunks.push(`[exit ${exitCode}]`);
+    }
+    if (stdout?.trim()) chunks.push(stdout.trimEnd());
+    if (stderr?.trim()) chunks.push(`[stderr]\n${stderr.trimEnd()}`);
+    if (chunks.length > 0) return chunks.join("\n");
+    if (exitCode !== undefined) return `[exit ${exitCode}]`;
+  }
+
+  try {
+    return JSON.stringify(rawOutput);
+  } catch {
+    return undefined;
+  }
 }
 
 function extractToolDetail(update: Record<string, unknown>): string | undefined {
@@ -34,13 +110,15 @@ function extractToolDetail(update: Record<string, unknown>): string | undefined 
       }
     }
   } else if (update.rawOutput !== undefined) {
-    if (typeof update.rawOutput === "string") parts.push(update.rawOutput);
-    else {
-      try {
-        parts.push(JSON.stringify(update.rawOutput));
-      } catch {
-        // ignore
-      }
+    const formatted = formatNormalizedRawOutput(update.rawOutput);
+    if (formatted) parts.push(formatted);
+  }
+  if (parts.length === 0 && update.rawInput && typeof update.rawInput === "object") {
+    const inp = update.rawInput as Record<string, unknown>;
+    const command = typeof inp.command === "string" ? inp.command.trim() : "";
+    const cwd = typeof inp.cwd === "string" ? inp.cwd.trim() : "";
+    if (command) {
+      parts.push(cwd ? `$ ${command}\n(cwd: ${cwd})` : `$ ${command}`);
     }
   }
   const joined = parts.join("\n").trim();
@@ -138,7 +216,8 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
       return { type: "commands_updated", sessionId, commands };
     }
 
-    case "usage_update": {
+    case "usage_update":
+    case "context_usage": {
       return { type: "usage_updated", sessionId, usage: u };
     }
 
@@ -147,6 +226,80 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
         type: "session_info_updated",
         sessionId,
         title: typeof u.title === "string" ? u.title : undefined,
+      };
+    }
+
+    case "subagent_update": {
+      const agentId = typeof u.agentId === "string" ? u.agentId : "";
+      if (!agentId) return null;
+      const childActivity = summarizeChildUpdate(u.childUpdate);
+      return {
+        type: "subagent_update",
+        sessionId,
+        agentId,
+        state: typeof u.state === "string" ? u.state : undefined,
+        label: typeof u.label === "string" ? u.label : undefined,
+        summary: typeof u.summary === "string" ? u.summary : undefined,
+        error: typeof u.error === "string" ? u.error : undefined,
+        parentAgentId: typeof u.parentAgentId === "string" ? u.parentAgentId : undefined,
+        ...(childActivity ? { childActivity } : {}),
+        ...(u.started === true ? { started: true } : {}),
+        tokens: typeof u.tokens === "number" ? u.tokens : undefined,
+      };
+    }
+
+    case "provider_notice": {
+      const message = extractTextFromContent(u.message ?? u.content ?? u.text);
+      const detail = typeof u.detail === "string" && u.detail.trim() ? u.detail.trim() : "";
+      const resetsAt = typeof u.resetsAt === "number" ? u.resetsAt : undefined;
+      const resetNote = formatResetTimestamp(resetsAt);
+      const parts = [message];
+      if (detail && detail !== message) parts.push(`(${detail})`);
+      if (resetNote) parts.push(`— ${resetNote}`);
+      const combined = parts.filter(Boolean).join(" ").trim();
+      return combined
+        ? {
+            type: "notice",
+            sessionId,
+            text: combined,
+            level: typeof u.kind === "string" ? u.kind : typeof u.level === "string" ? u.level : undefined,
+            ...(resetsAt !== undefined ? { resetsAt } : {}),
+          }
+        : null;
+    }
+
+    case "plan_proposed": {
+      const text = extractTextFromContent(u.text ?? u.content ?? u.message);
+      return text
+        ? {
+            type: "notice",
+            sessionId,
+            text: `📋 提议计划：\n${text}`,
+            level: "info",
+          }
+        : null;
+    }
+
+    case "thread_goal": {
+      const rawGoal = u.goal;
+      const goal =
+        typeof rawGoal === "string"
+          ? rawGoal.trim()
+          : rawGoal && typeof rawGoal === "object"
+            ? extractTextFromContent(
+                (rawGoal as Record<string, unknown>).title ??
+                  (rawGoal as Record<string, unknown>).text ??
+                  (rawGoal as Record<string, unknown>).description ??
+                  rawGoal,
+              ).trim()
+            : "";
+      const state = typeof u.state === "string" ? u.state.trim() : "";
+      if (!goal) return null;
+      return {
+        type: "notice",
+        sessionId,
+        text: state ? `🎯 目标 (${state})：${goal}` : `🎯 目标：${goal}`,
+        level: "info",
       };
     }
 
@@ -169,5 +322,107 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
 
     default:
       return { type: "unknown", sessionId, kind, raw: u };
+  }
+}
+
+/**
+ * Convert structured `@yitom/acp-client@0.4.1` `onSessionEvent` emissions (including
+ * dialect-synthesized `provider_notice` from Antigravity, `PromptResponse.usage`
+ * `context_usage`, `antigravity/session/child_update` `subagent_update`, `plan_proposed`,
+ * and Codex `thread_goal`) into `tele_bot`'s `NormalizedAgentEvent`.
+ */
+export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgentEvent | null {
+  switch (event.type) {
+    case "provider_notice": {
+      const resetsAt = typeof event.resetsAt === "number" ? event.resetsAt : undefined;
+      const resetNote = formatResetTimestamp(resetsAt);
+      const parts = [event.message];
+      if (event.detail && event.detail !== event.message) parts.push(`(${event.detail})`);
+      if (resetNote) parts.push(`— ${resetNote}`);
+      const text = parts.filter(Boolean).join(" ").trim();
+      if (!text) return null;
+      return {
+        type: "notice",
+        sessionId: event.sessionId,
+        text,
+        level: event.kind,
+        ...(resetsAt !== undefined ? { resetsAt } : {}),
+      };
+    }
+
+    case "context_usage": {
+      const usage: Record<string, unknown> = {
+        sessionUpdate: "context_usage",
+        ...(typeof event.usedTokens === "number" ? { usedTokens: event.usedTokens } : {}),
+        ...(typeof event.maxTokens === "number" ? { maxTokens: event.maxTokens } : {}),
+        ...(typeof event.inputTokens === "number" ? { inputTokens: event.inputTokens } : {}),
+        ...(typeof event.outputTokens === "number" ? { outputTokens: event.outputTokens } : {}),
+        ...(typeof event.cachedReadTokens === "number"
+          ? { cachedReadTokens: event.cachedReadTokens }
+          : {}),
+        ...(typeof event.cachedWriteTokens === "number"
+          ? { cachedWriteTokens: event.cachedWriteTokens }
+          : {}),
+        ...(typeof event.costUsd === "number" ? { costUsd: event.costUsd } : {}),
+      };
+      return {
+        type: "usage_updated",
+        sessionId: event.sessionId,
+        usage,
+      };
+    }
+
+    case "subagent_update": {
+      const childActivity = summarizeChildUpdate(event.childUpdate);
+      return {
+        type: "subagent_update",
+        sessionId: event.sessionId,
+        agentId: event.agentId,
+        state: event.state,
+        label: event.label,
+        summary: event.summary,
+        error: event.error,
+        parentAgentId: event.parentAgentId,
+        ...(childActivity ? { childActivity } : {}),
+        ...(event.started === true ? { started: true } : {}),
+        tokens: event.tokens,
+      };
+    }
+
+    case "plan_proposed": {
+      const text = event.text?.trim();
+      if (!text) return null;
+      return {
+        type: "notice",
+        sessionId: event.sessionId,
+        text: `📋 提议计划：\n${text}`,
+        level: "info",
+      };
+    }
+
+    case "thread_goal": {
+      const rawGoal: unknown = event.goal;
+      const goal =
+        typeof rawGoal === "string"
+          ? rawGoal.trim()
+          : rawGoal && typeof rawGoal === "object"
+            ? extractTextFromContent(
+                (rawGoal as Record<string, unknown>).title ??
+                  (rawGoal as Record<string, unknown>).text ??
+                  (rawGoal as Record<string, unknown>).description ??
+                  rawGoal,
+              ).trim()
+            : "";
+      if (!goal) return null;
+      return {
+        type: "notice",
+        sessionId: event.sessionId,
+        text: event.state ? `🎯 目标 (${event.state})：${goal}` : `🎯 目标：${goal}`,
+        level: "info",
+      };
+    }
+
+    default:
+      return null;
   }
 }

@@ -3,22 +3,29 @@ import {
   AcpSessionHandle,
   parseAcpConfigOptions,
   supportsCodeMode,
+  type AcpAgentCapabilities,
   type AcpAgentQuota,
   type AcpAvailableCommand,
   type AcpClientOptions,
+  type AcpCompactSessionOptions,
   type AcpConfigOption,
   type AcpConnectionStatus,
   type AcpDisconnectOptions,
   type AcpElicitationCompleteNotification,
   type AcpElicitationResponse,
+  type AcpForkSessionOptions,
   type AcpHostCapabilities,
   type AcpMcpHealthMonitor,
   type AcpMcpProcessRestartInput,
   type AcpPermissionOutcome,
+  type AcpPermissionSecurityWarning,
   type AcpPromptContentBlock,
+  type AcpRewindSessionOptions,
+  type AcpSessionEvent,
   type AcpSessionOpenReport,
   type AcpSessionRestoreMethod,
   type AcpSessionRestorePolicy,
+  type AcpSteerOptions,
   type AgentInitializeResponse,
   type AppError,
   type AppResourceReport,
@@ -30,6 +37,7 @@ import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema"
 import type { SessionMcpAttachment, SessionRecord } from "../domain/models";
 import { mergeMcpServerLists } from "../domain/rules";
 import type { McpProviderPort, SessionRepositoryPort } from "../ports/outbound";
+import type { ContextUsageDto } from "../shared/contracts";
 import {
   acpClientEnvWithGatewaySecretsRemoved,
   isGatewaySecretEnvKey,
@@ -37,11 +45,14 @@ import {
 } from "../shared/gateway-env";
 import { provisionIsolatedCodexHome } from "./codex-code-mode";
 import {
+  applyModelVariantFamilies,
   authenticateCompat,
   extractSessionMeta,
   formatAcpErrorWithGuidance,
+  getRuntimeModelVariantFamilies,
   isReadOnlyToolCall,
   logoutCompat,
+  mergeSessionModesIntoConfigOptions,
   pickAutoApproveOptionId,
   probeQuotaCompat,
   probeRuntimeCapabilities,
@@ -49,14 +60,19 @@ import {
   type NormalizedSessionMeta,
   type RuntimeCapabilities,
 } from "./compatibility";
-import { normalizeSessionUpdate, type NormalizedAgentEvent } from "./event-normalizer";
-import { resolveRuntimeInfo } from "./runtime-catalog";
+import {
+  normalizeAcpSessionEvent,
+  normalizeSessionUpdate,
+  type NormalizedAgentEvent,
+} from "./event-normalizer";
+import { isCodexFamilyRuntime, resolveRuntimeInfo, runtimeSupportsQuota } from "./runtime-catalog";
 
 export interface AcpClientLike {
   readonly isConnected: boolean;
   readonly currentStatus: AcpConnectionStatus;
   readonly initializeResponse: AgentInitializeResponse | null;
   readonly resourceReport: AppResourceReport | null;
+  readonly capabilities?: AcpAgentCapabilities;
   connect(): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>>;
   createSession(options?: {
     resumeSessionId?: string | null;
@@ -81,6 +97,9 @@ export interface PermissionPromptRequest {
   toolCall?: { id?: string; title?: string; kind?: string };
   params: Record<string, unknown>;
   signal: AbortSignal;
+  requestKind?: "permission" | "question" | "elicitation";
+  nonAutoApprovable?: boolean;
+  securityWarning?: AcpPermissionSecurityWarning;
 }
 
 export interface SessionLifecycleListener {
@@ -99,10 +118,7 @@ export interface TurnEventSink {
   onAutoApproved?: (toolCall: { id?: string; title?: string; kind?: string; optionId: string }) => void;
 }
 
-export interface ContextUsageInfo {
-  used: number;
-  size?: number;
-}
+export type ContextUsageInfo = ContextUsageDto;
 
 export interface SessionRuntimeView {
   record: SessionRecord;
@@ -127,6 +143,7 @@ interface ManagedSession {
   client: AcpClientLike | null;
   handle: AcpSessionHandle | null;
   capabilities: RuntimeCapabilities | null;
+  rawConfigOptions: AcpConfigOption[];
   configOptions: AcpConfigOption[];
   availableCommands: AcpAvailableCommand[];
   quota: AcpAgentQuota | null;
@@ -139,6 +156,7 @@ interface ManagedSession {
   activeTurnSink: TurnEventSink | null;
   pendingPermissions: Map<AbortController, (outcome: AcpPermissionOutcome) => void>;
   pendingElicitations: Map<string, { complete: () => void }>;
+  handledUpdateRaws: WeakSet<object>;
   mcpAttachments: SessionMcpAttachment[];
   connectLock: Promise<Result<SessionRuntimeView, AppError>> | null;
   intentionalDisconnect: boolean;
@@ -234,7 +252,11 @@ export class SessionManager {
         client: null,
         handle: null,
         capabilities: cachedCaps,
-        configOptions: cachedConfig,
+        rawConfigOptions: cachedConfig,
+        configOptions: applyModelVariantFamilies(
+          cachedConfig,
+          getRuntimeModelVariantFamilies(record.runtimeId),
+        ),
         availableCommands: cachedCommands,
         quota: null,
         contextUsage: null,
@@ -243,6 +265,7 @@ export class SessionManager {
         activeTurnSink: null,
         pendingPermissions: new Map(),
         pendingElicitations: new Map(),
+        handledUpdateRaws: new WeakSet(),
         mcpAttachments: [],
         connectLock: null,
         intentionalDisconnect: false,
@@ -353,7 +376,7 @@ export class SessionManager {
 
     let extraCodexEnv: Record<string, string | undefined> | undefined;
     if (
-      record.runtimeId === "codex-acp" &&
+      isCodexFamilyRuntime(record.runtimeId) &&
       record.codeMode === "on" &&
       override?.isolatedCodexCodeModeHome === true &&
       !override?.env?.CODEX_HOME
@@ -478,6 +501,7 @@ export class SessionManager {
               onElicitationComplete: (params) => this.handleElicitationComplete(entry, params),
             }
           : {}),
+        onSessionEvent: (event) => this.handleSessionEvent(entry, event),
         onSessionUpdate: (params) => this.handleSessionUpdate(entry, params),
       },
     });
@@ -535,7 +559,10 @@ export class SessionManager {
     entry.lastRestoreMethod = handle.restoreMethod;
     entry.lastOpenReport = openReport;
     entry.resourceReport = handle.resourceReport ?? client.resourceReport;
-    entry.configOptions = parseAcpConfigOptions(handle.configOptions);
+    this.setEntryConfigOptions(
+      entry,
+      mergeSessionModesIntoConfigOptions(handle.configOptions, handle.modes),
+    );
     const liveCommands =
       handle.availableCommands ?? client.getAvailableCommands(handle.sessionId) ?? [];
     if (liveCommands.length > 0) {
@@ -548,10 +575,19 @@ export class SessionManager {
     // Apply defaultConfigOptions on brand new sessions
     if (handle.restoreMethod === "new" && override?.defaultConfigOptions) {
       for (const [cfgId, cfgVal] of Object.entries(override.defaultConfigOptions)) {
-        if (entry.configOptions.some((o) => o.configId === cfgId)) {
-          const applied = await setConfigOptionCompat(handle, entry.configOptions, cfgId, cfgVal);
+        if (
+          entry.configOptions.some((o) => o.configId === cfgId) ||
+          entry.rawConfigOptions.some((o) => o.configId === cfgId)
+        ) {
+          const applied = await setConfigOptionCompat(
+            handle,
+            entry.rawConfigOptions,
+            cfgId,
+            cfgVal,
+            { runtimeId: record.runtimeId },
+          );
           if (applied.ok) {
-            entry.configOptions = applied.updatedOptions;
+            this.setEntryConfigOptions(entry, applied.updatedOptions);
           }
         }
       }
@@ -566,14 +602,9 @@ export class SessionManager {
       initResponse: init,
       configOptions: entry.configOptions,
       availableCommands: entry.availableCommands,
-      quotaSupportedHint:
-        quota !== null ||
-        record.runtimeId === "antigravity-cli" ||
-        record.runtimeId === "agy" ||
-        record.runtimeId === "codex-acp" ||
-        record.runtimeId === "opencode" ||
-        record.runtimeId === "claude" ||
-        record.runtimeId === "cursor-cli",
+      quotaSupportedHint: quota !== null || runtimeSupportsQuota(record.runtimeId),
+      agentCapabilities: client.capabilities,
+      modes: handle.modes,
     });
     entry.capabilities = capabilities;
 
@@ -629,6 +660,9 @@ export class SessionManager {
       toolCall?: { id?: string; title?: string; kind?: string };
       params: Record<string, unknown>;
       signal?: AbortSignal;
+      requestKind?: "permission" | "question" | "elicitation";
+      nonAutoApprovable?: boolean;
+      securityWarning?: AcpPermissionSecurityWarning;
     },
   ): Promise<AcpPermissionOutcome> {
     if (!this.listener.onPermissionPrompt) {
@@ -658,6 +692,9 @@ export class SessionManager {
           toolCall: req.toolCall,
           params: req.params,
           signal,
+          ...(req.requestKind ? { requestKind: req.requestKind } : {}),
+          ...(req.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
+          ...(req.securityWarning ? { securityWarning: req.securityWarning } : {}),
         })
         .then(finish)
         .catch(() => finish({ outcome: "cancelled" }));
@@ -671,12 +708,17 @@ export class SessionManager {
       toolCall?: { id?: string; title?: string; kind?: string };
       params: Record<string, unknown>;
       signal?: AbortSignal;
+      kind?: "permission" | "question" | "elicitation";
+      nonAutoApprovable?: boolean;
+      securityWarning?: AcpPermissionSecurityWarning;
     },
   ): Promise<AcpPermissionOutcome> {
     const mode = entry.record.approvalMode;
     const allowId = pickAutoApproveOptionId(payload.params);
+    const nonAutoApprovable =
+      payload.nonAutoApprovable === true || payload.kind === "question";
 
-    if (mode === "auto_all" && allowId) {
+    if (!nonAutoApprovable && mode === "auto_all" && allowId) {
       entry.activeTurnSink?.onAutoApproved?.({
         id: payload.toolCall?.id,
         title: payload.toolCall?.title,
@@ -686,7 +728,12 @@ export class SessionManager {
       return { outcome: "selected", optionId: allowId };
     }
 
-    if (mode === "auto_readonly" && isReadOnlyToolCall(payload.toolCall) && allowId) {
+    if (
+      !nonAutoApprovable &&
+      mode === "auto_readonly" &&
+      isReadOnlyToolCall(payload.toolCall) &&
+      allowId
+    ) {
       entry.activeTurnSink?.onAutoApproved?.({
         id: payload.toolCall?.id,
         title: payload.toolCall?.title,
@@ -697,12 +744,19 @@ export class SessionManager {
     }
 
     if (!this.listener.onPermissionPrompt) {
-      return allowId && mode !== "ask"
+      return !nonAutoApprovable && allowId && mode !== "ask"
         ? { outcome: "selected", optionId: allowId }
         : { outcome: "cancelled" };
     }
 
-    return this.requestInteractivePermission(entry, payload);
+    return this.requestInteractivePermission(entry, {
+      toolCall: payload.toolCall,
+      params: payload.params,
+      signal: payload.signal,
+      requestKind: payload.kind,
+      nonAutoApprovable,
+      securityWarning: payload.securityWarning,
+    });
   }
 
   private async handleBeforeTerminalCreate(
@@ -849,13 +903,53 @@ export class SessionManager {
     }
   }
 
+  private setEntryConfigOptions(entry: ManagedSession, rawOptions: AcpConfigOption[]): void {
+    entry.rawConfigOptions = rawOptions;
+    entry.configOptions = applyModelVariantFamilies(
+      rawOptions,
+      getRuntimeModelVariantFamilies(entry.record.runtimeId),
+    );
+  }
+
+  private handleSessionEvent(entry: ManagedSession, sdkEvent: AcpSessionEvent): void {
+    if ("isReplay" in sdkEvent && sdkEvent.isReplay === true) return;
+    const normalized = normalizeAcpSessionEvent(sdkEvent);
+    if (!normalized) return;
+
+    // Mark raw update payload as handled when `onSessionUpdate` would normalize the exact same update
+    const rawObj =
+      "raw" in sdkEvent && sdkEvent.raw && typeof sdkEvent.raw === "object"
+        ? (sdkEvent.raw as Record<string, unknown>)
+        : undefined;
+    const rawUpdate =
+      rawObj?.update && typeof rawObj.update === "object"
+        ? (rawObj.update as Record<string, unknown>)
+        : undefined;
+    const rawSessionUpdate =
+      typeof rawUpdate?.sessionUpdate === "string" ? rawUpdate.sessionUpdate : undefined;
+    if (
+      rawObj &&
+      (rawSessionUpdate === sdkEvent.type ||
+        (sdkEvent.type === "context_usage" && rawSessionUpdate === "usage_update"))
+    ) {
+      entry.handledUpdateRaws.add(rawObj);
+    }
+
+    entry.lastActivityAt = Date.now();
+    this.applyNormalizedEvent(entry, normalized);
+  }
+
   private handleSessionUpdate(entry: ManagedSession, params: Record<string, unknown>): void {
+    if (entry.handledUpdateRaws.has(params)) return;
     entry.lastActivityAt = Date.now();
     const event = normalizeSessionUpdate(params);
     if (!event) return;
+    this.applyNormalizedEvent(entry, event);
+  }
 
+  private applyNormalizedEvent(entry: ManagedSession, event: NormalizedAgentEvent): void {
     if (event.type === "config_updated") {
-      entry.configOptions = event.configOptions;
+      this.setEntryConfigOptions(entry, event.configOptions);
       if (entry.capabilities) {
         const meta = extractSessionMeta(entry.configOptions);
         entry.capabilities = {
@@ -897,11 +991,40 @@ export class SessionManager {
         }
       }
     } else if (event.type === "usage_updated") {
-      const used = typeof event.usage.used === "number" ? event.usage.used : undefined;
-      const size = typeof event.usage.size === "number" ? event.usage.size : undefined;
+      const u = event.usage;
+      const used =
+        typeof u.used === "number"
+          ? u.used
+          : typeof u.usedTokens === "number"
+            ? u.usedTokens
+            : typeof u.inputTokens === "number"
+              ? u.inputTokens + (typeof u.outputTokens === "number" ? u.outputTokens : 0)
+              : undefined;
+      const size =
+        typeof u.size === "number"
+          ? u.size
+          : typeof u.maxTokens === "number"
+            ? u.maxTokens
+            : undefined;
       if (used !== undefined) {
-        entry.contextUsage = { used, size };
+        entry.contextUsage = {
+          used,
+          ...(size !== undefined ? { size } : {}),
+          ...(typeof u.inputTokens === "number" ? { inputTokens: u.inputTokens } : {}),
+          ...(typeof u.outputTokens === "number" ? { outputTokens: u.outputTokens } : {}),
+          ...(typeof u.cachedReadTokens === "number" ? { cachedReadTokens: u.cachedReadTokens } : {}),
+          ...(typeof u.cachedWriteTokens === "number"
+            ? { cachedWriteTokens: u.cachedWriteTokens }
+            : {}),
+          ...(typeof u.costUsd === "number" ? { costUsd: u.costUsd } : {}),
+        };
       }
+    } else if (event.type === "notice" && event.level === "quota") {
+      void this.listener.onAsyncAlert?.({
+        sessionId: entry.record.id,
+        kind: "quota_warning",
+        message: event.text,
+      });
     }
 
     entry.activeTurnSink?.onEvent(event);
@@ -967,6 +1090,185 @@ export class SessionManager {
     return entry.handle.cancel();
   }
 
+  async steerPrompt(
+    sessionId: string,
+    promptText: string,
+    options?: AcpSteerOptions,
+  ): Promise<Result<unknown, AppError>> {
+    const entry = this.managed.get(sessionId);
+    if (!entry?.handle || !entry.client?.isConnected) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "当前会话未连接" } };
+    }
+    if (!entry.capabilities?.supportsNativeSteer) {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持原生中途插队 (steer)" },
+      };
+    }
+    const maybeSteer = (entry.handle as AcpSessionHandle & {
+      steer?: (text: string, opts?: AcpSteerOptions) => Promise<Result<unknown, AppError>>;
+    }).steer;
+    if (typeof maybeSteer !== "function") {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前会话句柄不支持 steer" },
+      };
+    }
+    entry.lastActivityAt = Date.now();
+    const res = await maybeSteer.call(entry.handle, promptText, options);
+    if (!res.ok) {
+      entry.lastError = formatAcpErrorWithGuidance(res.error);
+    }
+    return res;
+  }
+
+  async compactSession(
+    sessionId: string,
+    options?: AcpCompactSessionOptions,
+  ): Promise<Result<unknown, AppError>> {
+    const openRes = await this.openOrRestoreSession(sessionId);
+    if (!openRes.ok) return openRes;
+
+    const entry = this.managed.get(sessionId);
+    if (!entry?.handle) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+    if (!entry.capabilities?.supportsCompact) {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持主动压缩上下文 (compact)" },
+      };
+    }
+    const maybeCompact = (entry.handle as AcpSessionHandle & {
+      compact?: (opts?: AcpCompactSessionOptions) => Promise<Result<unknown, AppError>>;
+    }).compact;
+    if (typeof maybeCompact !== "function") {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前会话句柄不支持 compact" },
+      };
+    }
+    entry.lastActivityAt = Date.now();
+    const compactOpts =
+      options?.instructions && entry.capabilities.supportsCompactionInstructions
+        ? { instructions: options.instructions }
+        : undefined;
+    const res = await maybeCompact.call(entry.handle, compactOpts);
+    if (!res.ok) {
+      entry.lastError = formatAcpErrorWithGuidance(res.error);
+      return {
+        ok: false,
+        error: { ...res.error, message: formatAcpErrorWithGuidance(res.error) },
+      };
+    }
+    this.repo.appendEventLog({
+      sessionId,
+      kind: "session_compacted",
+      summary: compactOpts?.instructions
+        ? `Compacted context with instructions (${compactOpts.instructions.slice(0, 120)})`
+        : "Compacted context",
+    });
+    return res;
+  }
+
+  async rewindSession(
+    sessionId: string,
+    options?: AcpRewindSessionOptions,
+  ): Promise<Result<unknown, AppError>> {
+    const openRes = await this.openOrRestoreSession(sessionId);
+    if (!openRes.ok) return openRes;
+
+    const entry = this.managed.get(sessionId);
+    if (!entry?.handle) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+    if (!entry.capabilities?.supportsRewind) {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持回退轮次 (rewind)" },
+      };
+    }
+    const maybeRewind = (entry.handle as AcpSessionHandle & {
+      rewind?: (opts?: AcpRewindSessionOptions) => Promise<Result<unknown, AppError>>;
+    }).rewind;
+    if (typeof maybeRewind !== "function") {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前会话句柄不支持 rewind" },
+      };
+    }
+    entry.lastActivityAt = Date.now();
+    const res = await maybeRewind.call(entry.handle, options);
+    if (!res.ok) {
+      entry.lastError = formatAcpErrorWithGuidance(res.error);
+      return {
+        ok: false,
+        error: { ...res.error, message: formatAcpErrorWithGuidance(res.error) },
+      };
+    }
+    this.repo.appendEventLog({
+      sessionId,
+      kind: "session_rewound",
+      summary: `Rewound session (${JSON.stringify(options ?? { numTurns: 1 })})`,
+    });
+    return res;
+  }
+
+  async forkSession(
+    sessionId: string,
+    options?: AcpForkSessionOptions,
+  ): Promise<Result<{ acpSessionId: string }, AppError>> {
+    const openRes = await this.openOrRestoreSession(sessionId);
+    if (!openRes.ok) return openRes;
+
+    const entry = this.managed.get(sessionId);
+    if (!entry?.handle) {
+      return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+    if (!entry.capabilities?.supportsFork) {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持会话分叉 (fork)" },
+      };
+    }
+    const maybeFork = (entry.handle as AcpSessionHandle & {
+      fork?: (opts?: AcpForkSessionOptions) => Promise<Result<AcpSessionHandle, AppError>>;
+    }).fork;
+    if (typeof maybeFork !== "function") {
+      return {
+        ok: false,
+        error: { code: "ACP_UNSUPPORTED", message: "当前会话句柄不支持 fork" },
+      };
+    }
+    entry.lastActivityAt = Date.now();
+    const forkOpts: AcpForkSessionOptions = {
+      cwd: options?.cwd ?? entry.record.workspaceRoot,
+      ...(options?.upToMessageId ? { upToMessageId: options.upToMessageId } : {}),
+      ...(options?.lastTurnId ? { lastTurnId: options.lastTurnId } : {}),
+      ...(options?.beforeTurnId ? { beforeTurnId: options.beforeTurnId } : {}),
+    };
+    const res = await maybeFork.call(entry.handle, forkOpts);
+    if (!res.ok) {
+      entry.lastError = formatAcpErrorWithGuidance(res.error);
+      return {
+        ok: false,
+        error: { ...res.error, message: formatAcpErrorWithGuidance(res.error) },
+      };
+    }
+    const forkedAcpSessionId = res.value.sessionId;
+    // Close forked handle on source client (without deleting persisted session) so the new
+    // SessionRecord opens in its own strictly isolated AcpClient process.
+    if (entry.client?.closeSession && forkedAcpSessionId !== entry.handle.sessionId) {
+      await entry.client.closeSession(forkedAcpSessionId).catch(() => undefined);
+    }
+    this.repo.appendEventLog({
+      sessionId,
+      kind: "session_forked",
+      summary: `Forked ACP session ${entry.handle.sessionId} -> ${forkedAcpSessionId}`,
+    });
+    return { ok: true, value: { acpSessionId: forkedAcpSessionId } };
+  }
+
   async setConfigOption(
     sessionId: string,
     configId: string,
@@ -980,7 +1282,13 @@ export class SessionManager {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
     }
 
-    const res = await setConfigOptionCompat(entry.handle, entry.configOptions, configId, value);
+    const res = await setConfigOptionCompat(
+      entry.handle,
+      entry.rawConfigOptions.length > 0 ? entry.rawConfigOptions : entry.configOptions,
+      configId,
+      value,
+      { runtimeId: entry.record.runtimeId },
+    );
     if (!res.ok) {
       return {
         ok: false,
@@ -988,7 +1296,7 @@ export class SessionManager {
       };
     }
 
-    entry.configOptions = res.updatedOptions;
+    this.setEntryConfigOptions(entry, res.updatedOptions);
     this.repo.updateSessionRecord(sessionId, {
       configSnapshotJson: JSON.stringify(entry.configOptions),
     });

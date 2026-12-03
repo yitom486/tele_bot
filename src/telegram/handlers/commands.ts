@@ -65,7 +65,10 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
       `- \`/cmds\` / \`/run <name> [args]\` — 查看并调用 Agent 原生斜杠命令`,
       `- \`/sessions\` — 查看/切换全部活跃会话与直达话题`,
       `- \`/stop\` — 立即中断当前正在生成的回复`,
-      `- \`/steer <内容>\` — 立即中断当前任务并插队优先执行新指令`,
+      `- \`/steer <内容>\` — 原地注入纠偏（或中断插队）优先执行新指令`,
+      `- \`/compact [重点说明]\` — 主动压缩当前会话上下文（原生运行时支持）`,
+      `- \`/rewind [轮数]\` — 回退历史轮次/检查点（原生运行时支持）`,
+      `- \`/fork [新标题]\` — 从当前会话分叉出独立新会话/话题（支持分叉的运行时可用）`,
       `- \`/queue [clear]\` — 查看或清空当前会话的持久化排队队列`,
       `- \`/auth\` — 查看当前运行时认证状态与登录方法`,
       `- \`/archive\` — 关闭并归档当前话题会话`,
@@ -299,6 +302,99 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
       replyToMessageId: ctx.message?.message_id,
       whenBusy: "steer",
     });
+  });
+
+  bot.command("compact", async (ctx) => {
+    const session = await requireCurrentSession(ctx);
+    if (!session) return;
+    const instructions = ctx.match?.trim() || undefined;
+    const res = await sessionService.compactSession(session.id, instructions ? { instructions } : {});
+    if (!res.ok) {
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: `⚠️ 无法压缩上下文：${res.error}` },
+        fallbackPlain: `⚠️ 无法压缩上下文：${res.error}`,
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+    await sendRichMessageSafe(bot.api, {
+      chatId: ctx.chat.id,
+      threadId: getThreadId(ctx),
+      richMessage: {
+        markdown: instructions
+          ? `🗜️ 已触发上下文压缩（重点：${instructions}）。`
+          : "🗜️ 已触发上下文压缩。",
+      },
+      fallbackPlain: instructions
+        ? `🗜️ 已触发上下文压缩（重点：${instructions}）。`
+        : "🗜️ 已触发上下文压缩。",
+      preferRich: config.telegram.preferRichMessages,
+    });
+  });
+
+  bot.command("rewind", async (ctx) => {
+    const session = await requireCurrentSession(ctx);
+    if (!session) return;
+    const raw = ctx.match?.trim() ?? "";
+    const parsedTurns = raw ? Number(raw) : 1;
+    if (!Number.isInteger(parsedTurns) || parsedTurns < 1 || parsedTurns > 20) {
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: "用法：`/rewind [轮数]`（轮数范围 1~20，默认 1）" },
+        fallbackPlain: "用法：/rewind [轮数]（轮数范围 1~20，默认 1）",
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+    const res = await sessionService.rewindSession(session.id, { numTurns: parsedTurns });
+    if (!res.ok) {
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: `⚠️ 无法回退轮次：${res.error}` },
+        fallbackPlain: `⚠️ 无法回退轮次：${res.error}`,
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+    await sendRichMessageSafe(bot.api, {
+      chatId: ctx.chat.id,
+      threadId: getThreadId(ctx),
+      richMessage: { markdown: `⏪ 已回退最近 ${parsedTurns} 轮上下文。` },
+      fallbackPlain: `⏪ 已回退最近 ${parsedTurns} 轮上下文。`,
+      preferRich: config.telegram.preferRichMessages,
+    });
+  });
+
+  bot.command("fork", async (ctx) => {
+    const session = await requireCurrentSession(ctx);
+    if (!session) return;
+    const title = ctx.match?.trim() || undefined;
+    const res = await sessionService.forkSession(session.id, { title });
+    if (!res.ok) {
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: { markdown: `⚠️ 无法分叉会话：${res.error}` },
+        fallbackPlain: `⚠️ 无法分叉会话：${res.error}`,
+        preferRich: config.telegram.preferRichMessages,
+      });
+      return;
+    }
+    if (!res.topicCreated) {
+      await sendRichMessageSafe(bot.api, {
+        chatId: ctx.chat.id,
+        threadId: getThreadId(ctx),
+        richMessage: {
+          markdown: `🌿 已分叉并切换到新会话：**${res.record.customTitle || res.record.title}**（\`${res.record.id.slice(0, 8)}\`）`,
+        },
+        fallbackPlain: `🌿 已分叉并切换到新会话：${res.record.customTitle || res.record.title}`,
+        preferRich: config.telegram.preferRichMessages,
+      });
+    }
   });
 
   bot.command("queue", async (ctx) => {

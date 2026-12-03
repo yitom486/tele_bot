@@ -147,6 +147,40 @@ export const api = {
       `/api/sessions/${encodeURIComponent(id)}/reconnect`,
       { method: "POST" },
     ),
+  compactSession: (id: string, payload?: { instructions?: string }) =>
+    apiFetch<{ ok: boolean; view: SessionRuntimeView }>(
+      `/api/sessions/${encodeURIComponent(id)}/compact`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload ?? {}),
+      },
+    ),
+  rewindSession: (id: string, payload?: { numTurns?: number; dryRun?: boolean }) =>
+    apiFetch<{ ok: boolean; view: SessionRuntimeView; detail?: unknown }>(
+      `/api/sessions/${encodeURIComponent(id)}/rewind`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload ?? { numTurns: 1 }),
+      },
+    ),
+  forkSession: (
+    id: string,
+    payload?: {
+      title?: string;
+      upToMessageId?: string;
+      lastTurnId?: string;
+      beforeTurnId?: string;
+    },
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      session: { id: string; title: string };
+      view: SessionRuntimeView | null;
+      topicCreated?: boolean;
+    }>(`/api/sessions/${encodeURIComponent(id)}/fork`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
   stopTurn: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" }),
   sendPrompt: (
@@ -164,8 +198,9 @@ export const api = {
     return apiFetch<{
       ok: boolean;
       accepted: boolean;
-      status?: "started" | "queued";
+      status?: "started" | "queued" | "steered";
       queued?: boolean;
+      steeredInPlace?: boolean;
       item?: QueuedPromptDto;
       position?: number;
       deduplicated?: boolean;

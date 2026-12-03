@@ -1,6 +1,6 @@
 # tele_bot — 多运行时 ACP Telegram 智能体控制台
 
-基于 **Bun + TypeScript + 六边形架构（Ports & Adapters）**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.3.1`)、**grammY**（Telegram Bot API 10.1–10.5）与 **Hono** 构建的全功能、严格隔离的多运行时 ACP Agent 控制台与全屏 Mini App 工作台。
+基于 **Bun + TypeScript + 六边形架构（Ports & Adapters）**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.4.1`)、**grammY**（Telegram Bot API 10.1–10.5）与 **Hono** 构建的全功能、严格隔离的多运行时 ACP Agent 控制台与全屏 Mini App 工作台。
 
 ---
 
@@ -20,10 +20,10 @@
   - 核心领域层（`src/domain/*`）与纯端口编排用例层（`src/application/*`）完全脱离 `grammy`、`hono`、`bun:sqlite` 与 ACP SDK，通过入站/出站端口对接适配器，并由 `tests/architecture-boundaries.test.ts` 与 Mock 黑盒集成测试（`tests/integration/hexagonal-blackbox.test.ts`）持续验证。
 - **多运行时统一调度与严格会话隔离**
   - 默认启用五大主流 ACP 运行时：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT）、`claude`（Claude Code ACP）与 `cursor-cli`（Cursor Agent CLI），同时支持 `@yitom/acp-client` 其余内置运行时及自定义 ACP 运行时。
-  - **非阻塞长任务调度、持久化排队与插队**：Telegram/Mini App 回合采用后台异步派发与 SQLite `pending_prompts` 持久化收件箱（支持 `requestId` 幂等去重、忙碌时自动 `follow_up` 排队接力、以及基于 ACP 标准 `session/cancel` + 队头优先实现的 `steer` 立即插队 `/steer`）；进行中回合每隔 1.5s 延迟合批落盘防意外崩溃丢失，重启自动恢复排队队列并将中断前已落盘内容标为 `interrupted`。运行期间 `/stop`、Bot API 10.2 原生停止、Widget 按钮与 `ask` 审批弹窗可零阻塞即时响应；在未绑定的已有话题选择运行时与工作区时直接绑定当前话题，不再误建新话题。
+  - **非阻塞长任务调度、持久化排队与原生插队**：Telegram/Mini App 回合采用后台异步派发与 SQLite `pending_prompts` 持久化收件箱（支持 `requestId` 幂等去重、忙碌时自动 `follow_up` 排队接力；`/steer` 在原生运行时支持时优先通过 `handle.steer()` 原地注入纠偏不中断当前轮，否则自动降级为 `session/cancel` + 队头优先插队）；支持 `/compact` 主动压缩上下文、`/rewind` 回退轮次、`/fork` 分叉出独立隔离新会话/话题，消费 Antigravity / Codex 方言事件（`modelVariantFamilies` 模型变体折叠、`provider_notice` 配额重置提醒、`antigravity/session/child_update` 子代理进度、命令输入输出规范化）并对 `nonAutoApprovable` 交互式提问强制人工确认。进行中回合每隔 1.5s 延迟合批落盘防意外崩溃丢失，重启自动恢复排队队列并将中断前已落盘内容标为 `interrupted`。运行期间 `/stop`、Bot API 10.2 原生停止、Widget 按钮与 `ask` 审批弹窗可零阻塞即时响应；在未绑定的已有话题选择运行时与工作区时直接绑定当前话题，不再误建新话题。
 - **Telegram 富文本流式渲染 + Mermaid 原位成图 + 心跳保活**
   - 使用 `sendRichMessageDraft` 实时推流（支持 `can_stop: true` 原生停止按钮与 `stopped_message_generation` 立即取消）。
-  - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@^0.3.1` 原生按事件重置静默超时，长任务不误杀；支持按会话隔离历史回放抑制、宿主工作区 `realpath` 防软链逃逸、终端环境变量隔离与 `onBeforeTerminalCreate` 执行前审批。
+  - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@^0.4.1` 原生按事件重置静默超时，长任务不误杀；支持按会话隔离历史回放抑制、宿主工作区 `realpath` 防软链逃逸、终端环境变量隔离与 `onBeforeTerminalCreate` 执行前审批。
   - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**原生零 Chrome 依赖的 `pele` + `@resvg/resvg-js` 引擎（自带 `NotoSansSC-Regular.otf` 中文字体，空白 Linux/Docker 开箱可用）将 ` ```mermaid ` 架构图极速渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。

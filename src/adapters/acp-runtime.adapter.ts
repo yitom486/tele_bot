@@ -64,6 +64,40 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
     return this.sessionManager.sendPrompt(sessionId, prompt, options, sink);
   }
 
+  steerPrompt(
+    sessionId: string,
+    prompt: string,
+    options?: { images?: PromptImageInput[] },
+  ): Promise<DomainResult<unknown>> {
+    return this.sessionManager.steerPrompt(sessionId, prompt, options);
+  }
+
+  compactSession(
+    sessionId: string,
+    options?: { instructions?: string },
+  ): Promise<DomainResult<unknown>> {
+    return this.sessionManager.compactSession(sessionId, options);
+  }
+
+  rewindSession(
+    sessionId: string,
+    options?: { numTurns?: number; dryRun?: boolean },
+  ): Promise<DomainResult<unknown>> {
+    return this.sessionManager.rewindSession(sessionId, options);
+  }
+
+  forkSession(
+    sessionId: string,
+    options?: {
+      cwd?: string;
+      upToMessageId?: string;
+      lastTurnId?: string;
+      beforeTurnId?: string;
+    },
+  ): Promise<DomainResult<{ acpSessionId: string }>> {
+    return this.sessionManager.forkSession(sessionId, options);
+  }
+
   cancelTurn(sessionId: string): Promise<DomainResult<void>> {
     return this.sessionManager.cancelTurn(sessionId);
   }

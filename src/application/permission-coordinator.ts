@@ -11,7 +11,11 @@ import type {
   PermissionPromptPresenterHandle,
   SessionRepositoryPort,
 } from "../ports/outbound";
-import type { PendingPermissionDto } from "../shared/contracts";
+import type {
+  PendingPermissionDto,
+  PermissionRequestKindDto,
+  PermissionSecurityWarningDto,
+} from "../shared/contracts";
 
 interface PendingPermissionEntry {
   token: string;
@@ -20,6 +24,9 @@ interface PendingPermissionEntry {
   resolve: (outcome: PermissionDecisionOutcome) => void;
   title: string;
   kind: string;
+  requestKind?: PermissionRequestKindDto;
+  nonAutoApprovable?: boolean;
+  securityWarning?: PermissionSecurityWarningDto;
   preview?: string;
   createdAt: number;
 }
@@ -47,6 +54,9 @@ export class PermissionCoordinator implements PermissionBridgePort {
       sessionId: entry.sessionId,
       title: entry.title,
       kind: entry.kind,
+      ...(entry.requestKind ? { requestKind: entry.requestKind } : {}),
+      ...(entry.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
+      ...(entry.securityWarning ? { securityWarning: entry.securityWarning } : {}),
       ...(entry.preview ? { preview: entry.preview } : {}),
       options: entry.options.map((o) => ({ ...o })),
       createdAt: entry.createdAt,
@@ -149,6 +159,9 @@ export class PermissionCoordinator implements PermissionBridgePort {
       sessionId: req.sessionId,
       title,
       kind,
+      ...(req.requestKind ? { requestKind: req.requestKind } : {}),
+      ...(req.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
+      ...(req.securityWarning ? { securityWarning: req.securityWarning } : {}),
       ...(preview ? { preview } : {}),
       options: parsedOptions,
     };
@@ -187,6 +200,9 @@ export class PermissionCoordinator implements PermissionBridgePort {
         },
         title,
         kind,
+        ...(req.requestKind ? { requestKind: req.requestKind } : {}),
+        ...(req.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
+        ...(req.securityWarning ? { securityWarning: req.securityWarning } : {}),
         preview: preview || undefined,
         createdAt: Date.now(),
       };

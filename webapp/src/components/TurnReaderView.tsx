@@ -385,6 +385,8 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
         clearComposerAttachments(sessionId);
         if (res.queued && res.item) {
           upsertQueuedPrompt(sessionId, res.item);
+        } else if (res.status === "steered" || res.steeredInPlace) {
+          setScrollToBottomSignal((n) => n + 1);
         } else if (!res.queued) {
           const displayPrompt = text.trim() || (resolvedIds.length > 0 ? "请查看附件" : "");
           setScrollToBottomSignal((n) => n + 1);

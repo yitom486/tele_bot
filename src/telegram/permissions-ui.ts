@@ -43,19 +43,28 @@ export class PermissionUiManager implements PermissionBridgePort {
     });
     kb.text("❌ 拒绝/取消", `perm:${prompt.token}:cancel`);
 
+    const isQuestion = prompt.requestKind === "question";
+    const headingEmoji = isQuestion ? "❓" : "🛡️";
+    const headingTitle = isQuestion ? "Agent 交互确认" : "工具权限审批";
+    const warningText = prompt.securityWarning
+      ? [prompt.securityWarning.title, prompt.securityWarning.message].filter(Boolean).join("：")
+      : "";
+
     const mdLines = [
-      `### 🛡️ 工具权限审批`,
-      `- **工具**: \`${prompt.title.replace(/`/g, "'")}\``,
+      `### ${headingEmoji} ${headingTitle}`,
+      `- **${isQuestion ? "问题" : "工具"}**: \`${prompt.title.replace(/`/g, "'")}\``,
       `- **类型**: \`${prompt.kind}\``,
+      ...(warningText ? [`> ⚠️ **安全提醒**: ${warningText}`] : []),
     ];
     if (prompt.preview) {
       mdLines.push("```json\n" + prompt.preview + "\n```");
     }
 
     const htmlLines = [
-      `<b>🛡️ 工具权限审批</b>`,
-      `• 工具: <code>${escapeBasicHtml(prompt.title)}</code>`,
+      `<b>${headingEmoji} ${headingTitle}</b>`,
+      `• ${isQuestion ? "问题" : "工具"}: <code>${escapeBasicHtml(prompt.title)}</code>`,
       `• 类型: <code>${escapeBasicHtml(prompt.kind)}</code>`,
+      ...(warningText ? [`⚠️ <b>安全提醒</b>: ${escapeBasicHtml(warningText)}`] : []),
       prompt.preview ? `<pre>${escapeBasicHtml(prompt.preview)}</pre>` : "",
     ].filter(Boolean);
 
@@ -64,7 +73,7 @@ export class PermissionUiManager implements PermissionBridgePort {
       threadId: session.threadId,
       richMessage: { markdown: mdLines.join("\n") },
       fallbackHtml: htmlLines.join("\n"),
-      fallbackPlain: `🛡️ 工具权限审批: ${prompt.title} (${prompt.kind})\n${prompt.preview ?? ""}`,
+      fallbackPlain: `${headingEmoji} ${headingTitle}: ${prompt.title} (${prompt.kind})${warningText ? `\n⚠️ ${warningText}` : ""}\n${prompt.preview ?? ""}`,
       preferRich: this.config.telegram.preferRichMessages,
       replyMarkup: kb,
     });
@@ -75,10 +84,10 @@ export class PermissionUiManager implements PermissionBridgePort {
           chatId: session.chatId,
           messageId: sent.message.message_id,
           richMessage: {
-            markdown: `🛡️ **工具权限审批**：\`${prompt.title.replace(/`/g, "'")}\` → **${statusText}**`,
+            markdown: `${headingEmoji} **${headingTitle}**：\`${prompt.title.replace(/`/g, "'")}\` → **${statusText}**`,
           },
-          fallbackHtml: `🛡️ <b>工具权限审批</b>：<code>${escapeBasicHtml(prompt.title)}</code> → <b>${escapeBasicHtml(statusText)}</b>`,
-          fallbackPlain: `🛡️ 工具权限审批：${prompt.title} → ${statusText}`,
+          fallbackHtml: `${headingEmoji} <b>${headingTitle}</b>：<code>${escapeBasicHtml(prompt.title)}</code> → <b>${escapeBasicHtml(statusText)}</b>`,
+          fallbackPlain: `${headingEmoji} ${headingTitle}：${prompt.title} → ${statusText}`,
           preferRich: this.config.telegram.preferRichMessages,
         });
       },

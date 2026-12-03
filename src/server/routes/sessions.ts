@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type AppConfig, ApprovalModeSchema, CodeModeSchema } from "../../config/schema";
 import type { PermissionUseCases, SessionUseCases, TurnUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
-import { parseJsonBody, requireActiveSession } from "../validation";
+import { parseJsonBody, parseOptionalJsonBody, requireActiveSession } from "../validation";
 
 const CreateSessionBodySchema = z.object({
   runtimeId: z.string().trim().min(1).optional(),
@@ -37,6 +37,22 @@ const SendPromptBodySchema = z
     (v) => Boolean(v.prompt.trim()) || (v.attachmentIds?.length ?? 0) > 0,
     { message: "Prompt or at least one attachment is required", path: ["prompt"] },
   );
+
+const CompactSessionBodySchema = z.object({
+  instructions: z.string().trim().max(2000).optional(),
+});
+
+const RewindSessionBodySchema = z.object({
+  numTurns: z.number().int().min(1).max(20).optional(),
+  dryRun: z.boolean().optional(),
+});
+
+const ForkSessionBodySchema = z.object({
+  title: z.string().trim().max(120).optional(),
+  upToMessageId: z.string().trim().min(1).optional(),
+  lastTurnId: z.string().trim().min(1).optional(),
+  beforeTurnId: z.string().trim().min(1).optional(),
+});
 
 const RespondPermissionBodySchema = z
   .object({
@@ -152,6 +168,45 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     return c.json({ ok: true, view });
   });
 
+  route.post("/sessions/:id/compact", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const body = await parseOptionalJsonBody(c, CompactSessionBodySchema);
+    const res = await sessionUseCases.compactSession(session.id, body);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({ ok: true, view: res.view });
+  });
+
+  route.post("/sessions/:id/rewind", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const body = await parseOptionalJsonBody(c, RewindSessionBodySchema);
+    const res = await sessionUseCases.rewindSession(session.id, body);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({ ok: true, view: res.view, detail: res.detail });
+  });
+
+  route.post("/sessions/:id/fork", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const body = await parseOptionalJsonBody(c, ForkSessionBodySchema);
+    const res = await sessionUseCases.forkSession(session.id, body);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({
+      ok: true,
+      session: res.record,
+      view: res.view,
+      topicCreated: res.topicCreated,
+      ...(res.openError ? { openError: res.openError } : {}),
+    });
+  });
+
   route.post("/sessions/:id/stop", async (c) => {
     const user = c.get("user");
     const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
@@ -186,6 +241,20 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     if (res.status === "rejected") {
       const statusCode = res.reason === "draining" ? 503 : res.reason === "busy" ? 409 : 404;
       return c.json({ ok: false, error: res.message }, statusCode);
+    }
+
+    if (res.status === "steered") {
+      return c.json(
+        {
+          ok: true,
+          accepted: true,
+          status: "steered" as const,
+          queued: false,
+          steeredInPlace: true,
+          deduplicated: Boolean(res.deduplicated),
+        },
+        202,
+      );
     }
 
     if (res.status === "queued") {

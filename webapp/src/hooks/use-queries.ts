@@ -243,6 +243,39 @@ export function useSessionMutations(sessionId: string | null) {
     },
   });
 
+  const compactSession = useMutation({
+    mutationFn: (payload?: { instructions?: string }) =>
+      api.compactSession(sessionId!, payload),
+    onSuccess: (res) => {
+      if (sessionId && res.view) qc.setQueryData(["session-state", sessionId], res.view);
+      invalidateSession();
+    },
+  });
+
+  const rewindSession = useMutation({
+    mutationFn: (payload?: { numTurns?: number; dryRun?: boolean }) =>
+      api.rewindSession(sessionId!, payload),
+    onSuccess: (res) => {
+      if (sessionId && res.view) qc.setQueryData(["session-state", sessionId], res.view);
+      invalidateSession();
+    },
+  });
+
+  const forkSession = useMutation({
+    mutationFn: (payload?: {
+      title?: string;
+      upToMessageId?: string;
+      lastTurnId?: string;
+      beforeTurnId?: string;
+    }) => api.forkSession(sessionId!, payload),
+    onSuccess: (res) => {
+      if (res.session?.id && res.view) {
+        qc.setQueryData(["session-state", res.session.id], res.view);
+      }
+      invalidateSession(res.session?.id);
+    },
+  });
+
   const stopTurn = useMutation({
     mutationFn: () => api.stopTurn(sessionId!),
     onSuccess: () => invalidateSession(),
@@ -305,6 +338,9 @@ export function useSessionMutations(sessionId: string | null) {
     updateConfig,
     refreshQuota,
     reconnect,
+    compactSession,
+    rewindSession,
+    forkSession,
     stopTurn,
     sendPrompt,
     cancelQueuedPrompt,

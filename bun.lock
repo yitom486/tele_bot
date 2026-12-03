@@ -10,7 +10,7 @@
         "@modelcontextprotocol/client": "^2.4.0",
         "@modelcontextprotocol/server": "^2.4.0",
         "@resvg/resvg-js": "^2.6.2",
-        "@yitom/acp-client": "^0.3.1",
+        "@yitom/acp-client": "^0.4.1",
         "grammy": "^1.48.0",
         "hono": "^4.13.23",
         "pele": "^1.13.0",
@@ -66,7 +66,7 @@
 
     "@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
 
-    "@yitom/acp-client": ["@yitom/acp-client@0.3.1", "", { "dependencies": { "@agentclientprotocol/sdk": "^2.9.1" }, "bin": { "acp-engine": "dist/sidecar.cjs" } }, "sha512-AzPaLS4oLfseka1VJZz4ueg6BJW9DNc3N6oqC422ePrICl0MJKkbjKCM/5R/AjtPqVZO4Q6KQA22AyF/1fyLjQ=="],
+    "@yitom/acp-client": ["@yitom/acp-client@0.4.1", "", { "dependencies": { "@agentclientprotocol/sdk": "^2.9.1" }, "peerDependencies": { "@anthropic-ai/claude-agent-sdk": "^0.3.330" }, "optionalPeers": ["@anthropic-ai/claude-agent-sdk"], "bin": { "acp-engine": "dist/sidecar.cjs" } }, "sha512-d23JaoItZWIUGHMI3cKEvdsEC9H+fL0mSMoIQDrj/Nap4bi/bhbMcCPFhDqfg67NIx/thoMsWnaTOSkCgF8LxA=="],
 
     "abort-controller": ["abort-controller@3.0.0", "", { "dependencies": { "event-target-shim": "^5.0.0" } }, "sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg=="],
 

@@ -35,6 +35,9 @@
 | `POST` | `/api/sessions/:id/config` | Telegram `initData` | 修改 `configId/value`、`approvalMode`、`showThinking`、`showTools`、`codeMode` |
 | `POST` | `/api/sessions/:id/quota/refresh` | Telegram `initData` | 刷新当前运行时配额并广播 `quota_updated` 事件 |
 | `POST` | `/api/sessions/:id/reconnect` | Telegram `initData` | 强制重连当前会话的 ACP 运行时 |
+| `POST` | `/api/sessions/:id/compact` | Telegram `initData` | 主动压缩当前会话上下文（可选 `{ instructions }`；能力门控） |
+| `POST` | `/api/sessions/:id/rewind` | Telegram `initData` | 回退历史轮次/检查点（可选 `{ numTurns, dryRun }`；能力门控） |
+| `POST` | `/api/sessions/:id/fork` | Telegram `initData` | 从当前会话分叉出严格隔离的新会话/话题（可选 `{ title, upToMessageId, lastTurnId, beforeTurnId }`；能力门控） |
 | `POST` | `/api/sessions/:id/stop` | Telegram `initData` | 中断当前正在生成的回合 |
 | `POST` | `/api/sessions/:id/prompt` | Telegram `initData` | 向指定会话发送新 Prompt（支持 `{ prompt?, attachmentIds?, requestId?, whenBusy?: "follow_up" \| "steer" \| "reject" }`；空闲时立即执行、忙碌时默认持久化排队 `follow_up` 或中断插队 `steer`，返回 `202 Accepted`；`whenBusy: "reject"` 时忙碌返回 `409`） |
 | `GET` | `/api/sessions/:id/queue` | Telegram `initData` | 查询当前会话的持久化排队队列（按优先级与入队时间排序） |

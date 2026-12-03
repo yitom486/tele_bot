@@ -32,6 +32,22 @@ export interface RuntimeAvailability {
   verifiedVersions?: readonly string[];
 }
 
+const CODEX_FAMILY_RUNTIME_IDS = new Set(["codex-acp", "codex-native", "codex-app-server"]);
+
+export function isCodexFamilyRuntime(runtimeId: string): boolean {
+  return CODEX_FAMILY_RUNTIME_IDS.has(runtimeId);
+}
+
+/**
+ * Determine quota support from the registered runtime plugin metadata instead of
+ * maintaining hardcoded runtime ID allowlists.
+ */
+export function runtimeSupportsQuota(runtimeId: string): boolean {
+  const plugin = DEFAULT_RUNTIME_REGISTRY.get(runtimeId);
+  if (plugin?.quota?.probeQuota) return true;
+  return runtimeId === "antigravity-cli" || runtimeId === "agy";
+}
+
 export function createAntigravityCliRuntimeInfo(): AcpRuntimeInfo {
   return {
     id: "antigravity-cli",

@@ -309,6 +309,52 @@ export class TurnStreamCoordinator {
         this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
 
+      case "subagent_update": {
+        const toolCallId = `subagent:${event.agentId}`;
+        const label = event.label?.trim() || event.agentId;
+        const normalizedStatus =
+          event.state === "completed" || event.state === "done" || event.state === "idle"
+            ? "completed"
+            : event.state === "failed" ||
+                event.state === "error" ||
+                event.state === "stopped" ||
+                event.error
+              ? "failed"
+              : "in_progress";
+        const detailParts = [
+          event.error ? `错误：${event.error}` : "",
+          event.childActivity ? `当前：${event.childActivity}` : "",
+          event.summary?.trim() ?? "",
+          event.parentAgentId ? `父代理：${event.parentAgentId}` : "",
+          typeof event.tokens === "number" ? `tokens: ${event.tokens}` : "",
+        ].filter(Boolean);
+        const detail = detailParts.length > 0 ? detailParts.join("\n").slice(0, 1200) : undefined;
+        const idx = this.toolIndex.get(toolCallId);
+        if (idx === undefined) {
+          this.toolIndex.set(toolCallId, this.tools.length);
+          this.tools.push({
+            id: toolCallId,
+            title: `子代理：${label}`,
+            kind: "subagent",
+            status: normalizedStatus,
+            ...(detail ? { detail } : {}),
+          });
+        } else {
+          if (event.label?.trim()) this.tools[idx].title = `子代理：${label}`;
+          if (event.state || event.error) this.tools[idx].status = normalizedStatus;
+          if (detail) this.tools[idx].detail = detail;
+        }
+        this.ensureToolSegment(toolCallId);
+        if (normalizedStatus === "in_progress") {
+          this.phase = "tooling";
+          this.startThinkingTickTimer();
+        }
+        this.scheduleDeferredPersist();
+        this.emitLiveDelta();
+        this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+      }
+
       case "notice": {
         const line = `\n[Notice] ${event.text}\n`;
         this.thoughtText += line;

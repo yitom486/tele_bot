@@ -1,4 +1,4 @@
-import { RefreshCw, Shield, Sparkles, Square, Zap } from "lucide-react";
+import { GitFork, Minimize2, RefreshCw, RotateCcw, Shield, Sparkles, Square, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +14,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useSessionMutations, useSessionState } from "@/hooks/use-queries";
 import { haptic } from "@/lib/platform";
+import { useWorkbenchStore } from "@/stores/workbench-store";
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -24,7 +25,16 @@ function formatTokens(n: number): string {
 export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
   const stateQuery = useSessionState(sessionId, false);
   const view = stateQuery.data;
-  const { updateConfig, refreshQuota, reconnect, stopTurn } = useSessionMutations(sessionId);
+  const selectSession = useWorkbenchStore((s) => s.selectSession);
+  const {
+    updateConfig,
+    refreshQuota,
+    reconnect,
+    compactSession,
+    rewindSession,
+    forkSession,
+    stopTurn,
+  } = useSessionMutations(sessionId);
 
   if (!sessionId) {
     return (
@@ -336,6 +346,95 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                 {ctxPct !== null && (
                   <div className="h-2 rounded-full bg-secondary overflow-hidden">
                     <div className="h-full bg-primary transition-all" style={{ width: `${ctxPct}%` }} />
+                  </div>
+                )}
+                {(typeof view.contextUsage.cachedReadTokens === "number" ||
+                  typeof view.contextUsage.costUsd === "number") && (
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                    {typeof view.contextUsage.cachedReadTokens === "number" && (
+                      <span>缓存命中：{formatTokens(view.contextUsage.cachedReadTokens)}</span>
+                    )}
+                    {typeof view.contextUsage.costUsd === "number" && (
+                      <span>估算费用：${view.contextUsage.costUsd.toFixed(4)}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(view.capabilities.supportsCompact ||
+              view.capabilities.supportsRewind ||
+              view.capabilities.supportsFork ||
+              view.capabilities.supportsNativeSteer) && (
+              <div className="space-y-2 border-t border-border/60 pt-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {view.capabilities.supportsNativeSteer && (
+                    <Badge variant="outline" className="text-[10px] border-primary/40 text-primary">
+                      ⚡ 支持原地插队 (steer)
+                    </Badge>
+                  )}
+                  {view.capabilities.supportsCompact && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={compactSession.isPending || view.isTurnRunning}
+                      onClick={() => {
+                        haptic("medium");
+                        compactSession.mutate(undefined);
+                      }}
+                    >
+                      <Minimize2 className="h-3 w-3" />
+                      {compactSession.isPending ? "压缩中..." : "压缩上下文"}
+                    </Button>
+                  )}
+                  {view.capabilities.supportsRewind && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={rewindSession.isPending || view.isTurnRunning}
+                      onClick={() => {
+                        haptic("medium");
+                        rewindSession.mutate({ numTurns: 1 });
+                      }}
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      {rewindSession.isPending ? "回退中..." : "回退一轮"}
+                    </Button>
+                  )}
+                  {view.capabilities.supportsFork && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={forkSession.isPending || view.isTurnRunning}
+                      onClick={() => {
+                        haptic("medium");
+                        forkSession.mutate(undefined, {
+                          onSuccess: (res) => {
+                            if (res.session?.id) {
+                              selectSession(res.session.id);
+                            }
+                          },
+                        });
+                      }}
+                    >
+                      <GitFork className="h-3 w-3" />
+                      {forkSession.isPending ? "分叉中..." : "分叉会话"}
+                    </Button>
+                  )}
+                </div>
+                {compactSession.isError && (
+                  <div className="text-[11px] text-destructive">
+                    压缩失败：{(compactSession.error as Error).message}
+                  </div>
+                )}
+                {rewindSession.isError && (
+                  <div className="text-[11px] text-destructive">
+                    回退失败：{(rewindSession.error as Error).message}
+                  </div>
+                )}
+                {forkSession.isError && (
+                  <div className="text-[11px] text-destructive">
+                    分叉失败：{(forkSession.error as Error).message}
                   </div>
                 )}
               </div>

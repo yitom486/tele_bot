@@ -85,6 +85,7 @@ export interface ExecuteTurnParams {
 
 export type SubmitPromptResult =
   | { status: "started"; deduplicated?: boolean }
+  | { status: "steered"; deduplicated?: boolean }
   | {
       status: "queued";
       item: QueuedPromptDto;
@@ -155,6 +156,36 @@ export interface SessionUseCases {
     ok: boolean;
     view: SessionRuntimeSnapshot | null;
   }>;
+  compactSession(
+    sessionId: string,
+    options?: { instructions?: string },
+  ): Promise<{ ok: true; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }>;
+  rewindSession(
+    sessionId: string,
+    options?: { numTurns?: number; dryRun?: boolean },
+  ): Promise<
+    { ok: true; view: SessionRuntimeSnapshot | null; detail?: unknown } | { ok: false; error: string }
+  >;
+  forkSession(
+    sessionId: string,
+    options?: {
+      title?: string;
+      upToMessageId?: string;
+      lastTurnId?: string;
+      beforeTurnId?: string;
+      notifyChannel?: boolean;
+    },
+  ): Promise<
+    | {
+        ok: true;
+        record: SessionRecord;
+        view: SessionRuntimeSnapshot | null;
+        topicCreated: boolean;
+        topicError?: string;
+        openError?: { code: string; message: string };
+      }
+    | { ok: false; error: string }
+  >;
   archiveSession(sessionId: string): Promise<SessionRecord | null>;
 }
 

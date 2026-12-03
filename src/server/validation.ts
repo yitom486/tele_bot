@@ -30,6 +30,27 @@ export async function parseJsonBody<T>(c: Context<AppHonoEnv>, schema: z.ZodType
   return parsed.data;
 }
 
+export async function parseOptionalJsonBody<T>(
+  c: Context<AppHonoEnv>,
+  schema: z.ZodType<T>,
+): Promise<T> {
+  const text = await c.req.text();
+  let raw: unknown = {};
+  if (text.trim()) {
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new HttpRequestError(400, "Invalid JSON request body");
+    }
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    const msg = parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ");
+    throw new HttpRequestError(400, msg || "Validation failed");
+  }
+  return parsed.data;
+}
+
 export function requireActiveSession(
   sessionUseCases: SessionUseCases,
   sessionId: string,

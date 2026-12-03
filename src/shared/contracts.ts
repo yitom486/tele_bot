@@ -74,11 +74,21 @@ export interface TurnSegmentDeltaDto {
   delta: string;
 }
 
+export type PermissionRequestKindDto = "permission" | "question" | "elicitation";
+
+export interface PermissionSecurityWarningDto {
+  title?: string;
+  message?: string;
+}
+
 export interface PendingPermissionDto {
   token: string;
   sessionId: string;
   title: string;
   kind: string;
+  requestKind?: PermissionRequestKindDto;
+  nonAutoApprovable?: boolean;
+  securityWarning?: PermissionSecurityWarningDto;
   preview?: string;
   options: Array<{ optionId: string; name: string }>;
   createdAt: number;
@@ -101,6 +111,11 @@ export interface RuntimeEntryDto {
 export interface ContextUsageDto {
   used: number;
   size?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+  costUsd?: number;
 }
 
 export interface QuotaWindowDto {
@@ -213,6 +228,12 @@ export interface SessionRuntimeViewDto {
     supportsModeSwitch: boolean;
     supportsSlashCommands?: boolean;
     supportsQuota: boolean;
+    steering?: "none" | "queue" | "inject";
+    supportsNativeSteer?: boolean;
+    supportsCompact?: boolean;
+    supportsCompactionInstructions?: boolean;
+    supportsRewind?: boolean;
+    supportsFork?: boolean;
   };
   configOptions: AcpConfigOptionDto[];
   meta: {

@@ -13,7 +13,7 @@ This repository is a Bun + TypeScript Telegram Bot acting as a full-featured, st
 
 - **Runtime / Package Manager**: Bun (`package.json` uses `"type": "module"` and `"bun:sqlite"`).
 - **Backend Core Dependencies**:
-  - `@yitom/acp-client` (`^0.3.1` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
+  - `@yitom/acp-client` (`^0.4.1` from npm — **do not** replace with a local `file:` dependency unless explicitly requested)
   - `@agentclientprotocol/sdk`
   - `grammy` (`^1.48.0`, shipping Bot API 10.5 types in `@grammyjs/types`)
   - `hono` (`^4.13.x`, Mini App REST, Webhook & static SPA server)
@@ -79,7 +79,7 @@ bun run start           # bun src/index.ts
 - `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + **`@tanstack/markdown`** + Zustand + TanStack Query Mini App workbench frontend (with inline early `/api/bootstrap` prefetch in `webapp/index.html` + `webapp/src/lib/early-bootstrap.ts` and lazy `StreamdownRenderer` loading).
 - `deploy/`: Generic service and ingress templates (`tele-bot.service.example`, `cloudflared-config.example.yml`, `frps.example.toml`, `frpc.example.toml`, `Caddyfile.edge.example`).
 - `src/acp/runtime-catalog.ts`: Resolves enabled, built-in, and custom ACP runtimes and probes local binary + credential readiness.
-- `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities` including `hasSessionCapability` for `resume`/`close`/`delete`/`list`), config option normalization (`model`, `thinking`/`effort`, `mode` with `setMode` fallback, booleans), structured `AppError.nextAction` guidance (`formatAcpErrorWithGuidance`), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), `logoutCompat`, and compatibility helpers (supported baseline is `@yitom/acp-client@^0.3.1`).
+- `src/acp/compatibility.ts`: Cross-agent capability probing (`RuntimeCapabilities` including `hasSessionCapability` for `resume`/`close`/`delete`/`list` and `0.4.1` `AcpAgentCapabilities` for `steering`/`compaction`/`rewind`/`fork`), `handle.modes` synthesis into config options, config option normalization (`model`, `thinking`/`effort`, `mode` with `setMode` fallback, booleans), structured `AppError.nextAction` guidance (`formatAcpErrorWithGuidance`), tool approval classification (`pickAutoApproveOptionId`, `isReadOnlyToolCall`), `logoutCompat`, and compatibility helpers (supported baseline is `@yitom/acp-client@^0.4.1`).
 - `src/acp/event-normalizer.ts`: Maps raw ACP `session/update` payloads into the `NormalizedAgentEvent` discriminated union.
 - `src/acp/codex-code-mode.ts`: App-isolated `CODEX_HOME` (`dataDir/codex-home`) provisioner setting `[features] code_mode = true` and syncing `auth.json` without mutating user `~/.codex`.
 - `src/acp/session-manager.ts`: Manages per-session isolated `AcpClient` connections (`processScopeKey`, optional `reuseWarmProcess`, gateway-secret-filtered `terminalEnv`, `suppressReplayUpdates: true`, capability-gated `codeMode`, and pluggable `McpProviderPort[]` merging/lifecycle), `openOrRestoreSession` (`resume → load → new`), approval routing (`auto_all` / `auto_readonly` / `ask` + `onBeforeTerminalCreate` + URL `elicitation`), `logout`, `setSessionMode`, `onLog` event capture, health check & idle reaping loop, and `disposeAll()`.
@@ -110,8 +110,8 @@ bun run start           # bun src/index.ts
 
 ## 4. Architectural Invariants & Pitfalls (Do Not Break)
 
-1. **`@yitom/acp-client` (supported baseline `^0.3.1`)**:
-   - Depend on the published npm package and import only from the Core entrypoint `@yitom/acp-client` (never `@yitom/acp-client/internal`). `0.3.0+` splits exports into `.` / `./plugin` / `./internal`, hardens host FS/terminal `cwd` with canonical `realpath` boundary checks and bounded reads, adds `terminalEnv` secret filtering, per-session `suppressReplayUpdates`, ACP v1 `elicitation` / `logout` / `session/set_mode`, `supportTier` metadata, and `0.3.1` adds `onBeforeTerminalCreate`, `processScopeKey` / `reuseWarmProcess`, `wrapFs`, and `onMcpColdRestart`.
+1. **`@yitom/acp-client` (supported baseline `^0.4.1`)**:
+   - Depend on the published npm package and import only from the Core entrypoint `@yitom/acp-client` (never `@yitom/acp-client/internal`). `0.4.1` builds on `0.3.x` with native runtimes (`codex-native`, `claude-native`, `claude-sdk`, `pi-native`), first-class session controls (`steer`, `compact`, `rewind`, `fork`, `modes`), normalized session updates (`context_usage`, `provider_notice`, `plan_proposed`, `subagent_update`, `thread_goal`), and dialect-annotated permission requests (`kind: "question"`, `nonAutoApprovable: true`, `securityWarning`) which MUST never be auto-approved even under `auto_all`.
    - Keep `createAntigravityCliRuntimeInfo()`, `authenticateCompat()`, `logoutCompat()`, `probeQuotaCompat()`, and `SessionManager`'s explicit `pendingPermissions` / `pendingElicitations` abort tracking in `src/acp/runtime-catalog.ts`, `src/acp/compatibility.ts`, and `src/acp/session-manager.ts`.
 2. **Strict Session & Process Isolation**:
    - Every active `(channel, external_chat_id, external_thread_id)` record owns its own `ManagedSession` and dedicated `AcpClient` instance (`workspaceRoot`, env, proxy, resources, `acpSessionId`).
