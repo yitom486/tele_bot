@@ -235,10 +235,11 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
   const liveMessages = useMemo<ThreadMessageLike[]>(() => {
     if (!sessionId || !liveStream) return [];
     const list: ThreadMessageLike[] = [];
+    const liveBaseId = liveStream.turnId || `live-${liveStream.sessionId}`;
     const liveAttachments = liveStream.attachments ?? [];
     if (liveStream.userPrompt || liveAttachments.length > 0) {
       list.push({
-        id: `live-${liveStream.sessionId}-user`,
+        id: `${liveBaseId}-user`,
         role: "user",
         content: liveStream.userPrompt ? [{ type: "text", text: liveStream.userPrompt }] : [],
         ...(liveAttachments.length > 0
@@ -247,7 +248,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       });
     }
     list.push({
-      id: `live-${liveStream.sessionId}-assistant`,
+      id: `${liveBaseId}-assistant`,
       role: "assistant",
       status: { type: "running" },
       content: buildAssistantContent({

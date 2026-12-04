@@ -115,6 +115,10 @@ describe("UI lifecycle decoupling invariants", () => {
     resolve(rootDir, "webapp/src/lib/turn-messages.ts"),
     "utf8",
   );
+  const threadAuiSrc = readFileSync(
+    resolve(rootDir, "webapp/src/components/assistant-ui/elements/thread.aui.tsx"),
+    "utf8",
+  );
 
   test("persists composerAttachments and terminalDrafts in Zustand and keeps TurnReaderView mounted", () => {
     expect(storeSrc).toContain("composerAttachments: state.composerAttachments");
@@ -135,6 +139,8 @@ describe("UI lifecycle decoupling invariants", () => {
     expect(queueStripSrc).toContain("清空队列");
     expect(turnMessagesSrc).toContain('turn.phase === "stopped"');
     expect(turnMessagesSrc).toContain("本轮已停止");
+    expect(turnReaderSrc).toContain("const liveBaseId = liveStream.turnId || `live-${liveStream.sessionId}`");
+    expect(threadAuiSrc).toContain("s.thread.capabilities.switchToBranch");
     expect(terminalSrc).toContain("terminalDrafts[sessionId]");
     expect(terminalSrc).toContain("visibilitychange");
     expect(terminalSrc).toContain("setReconnectSeq");

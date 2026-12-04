@@ -1174,6 +1174,9 @@ const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
   className,
   ...rest
 }) => {
+  const canSwitchBranch = useAuiState((s) => s.thread.capabilities.switchToBranch);
+  if (!canSwitchBranch) return null;
+
   return (
     <BranchPickerPrimitive.Root
       hideWhenSingleBranch
