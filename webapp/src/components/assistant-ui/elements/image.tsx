@@ -505,7 +505,7 @@ function ImageZoom({ src, alt = "Image preview", children }: ImageZoomProps) {
                 e.stopPropagation();
                 handleClose();
               }}
-              className="text-muted-foreground hover:text-foreground bg-background/80 absolute end-4 top-4 rounded-md p-2"
+              className="text-muted-foreground hover:text-foreground bg-background/85 border border-border/70 absolute end-4 top-[calc(max(var(--tg-effective-top-inset,0px),env(safe-area-inset-top,0px))+0.75rem)] rounded-md p-2"
             >
               <XIcon className="size-5" />
             </button>
