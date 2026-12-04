@@ -210,6 +210,8 @@ function parseCachedCommands(raw?: string | null): AcpAvailableCommand[] {
   }
 }
 
+const DEFAULT_ACP_CLIENT_FACTORY: AcpClientFactory = (opts) => new AcpClient(opts);
+
 export class SessionManager {
   private readonly managed = new Map<string, ManagedSession>();
   private readonly runtimeCommandsCache = new Map<string, AcpAvailableCommand[]>();
@@ -220,7 +222,7 @@ export class SessionManager {
     private readonly config: AppConfig,
     private readonly repo: SessionRepositoryPort,
     private readonly listener: SessionLifecycleListener = {},
-    private readonly clientFactory: AcpClientFactory = (opts) => new AcpClient(opts),
+    private readonly clientFactory: AcpClientFactory = DEFAULT_ACP_CLIENT_FACTORY,
     private readonly mcpProviders: readonly McpProviderPort[] = [],
   ) {}
 
@@ -1994,7 +1996,7 @@ export class SessionManager {
         }
       }
 
-      if (!reusableClient) {
+      if (!reusableClient && this.clientFactory === DEFAULT_ACP_CLIENT_FACTORY) {
         const avail = checkRuntimeAvailability(runtimeId, this.config);
         if (!avail?.commandFound) {
           return {
