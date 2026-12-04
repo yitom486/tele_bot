@@ -10,7 +10,7 @@ import type {
   SessionRuntimeSnapshot,
   TurnEventSink,
 } from "../domain/models";
-import type { AgentRuntimePort } from "../ports/outbound";
+import type { AgentRuntimePort, ListLocalSessionsPortResult } from "../ports/outbound";
 import type { QuotaInfoDto, ReviewTargetDto, RuntimeEntryDto, ThreadGoalDto } from "../shared/contracts";
 
 /**
@@ -21,6 +21,15 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
     private readonly config: AppConfig,
     private readonly sessionManager: SessionManager,
   ) {}
+
+  listLocalSessions(options: {
+    runtimeId?: string;
+    cwd?: string;
+    cwds?: string[];
+    limitPerRuntime?: number;
+  }): Promise<ListLocalSessionsPortResult> {
+    return this.sessionManager.listLocalSessions(options);
+  }
 
   listRuntimeCatalog(): RuntimeEntryDto[] {
     return listAllRuntimeEntries(this.config).map((e) => {

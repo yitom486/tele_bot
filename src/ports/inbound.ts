@@ -14,6 +14,8 @@ import type {
 } from "../domain/models";
 import type {
   BootstrapResponseDto,
+  ListLocalSessionsResponseDto,
+  LocalSessionScopeDto,
   MermaidExportFormat,
   PendingPermissionDto,
   PromptBusyModeDto,
@@ -56,6 +58,35 @@ export type CreateIsolatedSessionResult =
       topicCreated: boolean;
       topicError?: string;
       openError?: { code: string; message: string };
+    }
+  | { ok: false; error: string };
+
+export interface ImportLocalSessionParams {
+  channel?: ChannelId;
+  externalChatId?: ExternalChatId;
+  currentExternalThreadId?: ExternalThreadId;
+  ownerPrincipalId?: PrincipalId;
+  chatId?: number;
+  userId?: number;
+  currentThreadId?: number;
+  isPrivateChat: boolean;
+  runtimeId: string;
+  acpSessionId: string;
+  workspacePath: string;
+  title?: string | null;
+  notifyChannel?: boolean;
+  allowMultipleInChat?: boolean;
+}
+
+export type ImportLocalSessionResult =
+  | {
+      ok: true;
+      record: SessionRecord;
+      targetThreadId: number;
+      targetExternalThreadId: ExternalThreadId;
+      topicCreated: boolean;
+      topicError?: string;
+      alreadyImported: boolean;
     }
   | { ok: false; error: string };
 
@@ -141,6 +172,15 @@ export interface SessionUseCases {
   getLatestChatId(userId?: PrincipalId | number): number | null;
   setActiveSession(userId: PrincipalId | number | undefined, sessionId: string): void;
   createIsolatedSession(params: CreateIsolatedSessionParams): Promise<CreateIsolatedSessionResult>;
+  listLocalSessions(
+    userId: PrincipalId | number,
+    options?: {
+      scope?: LocalSessionScopeDto;
+      workspacePath?: string;
+      runtimeId?: string;
+    },
+  ): Promise<ListLocalSessionsResponseDto>;
+  importLocalSession(params: ImportLocalSessionParams): Promise<ImportLocalSessionResult>;
   getSessionState(
     sessionId: string,
     opts?: { connect?: boolean },

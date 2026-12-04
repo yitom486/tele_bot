@@ -34,6 +34,7 @@ import type {
 } from "../domain/models";
 import type {
   LiveStreamDeltaDto,
+  LocalRuntimeDiscoveryStatusDto,
   PendingPermissionDto,
   QueuedPromptDto,
   QuotaInfoDto,
@@ -165,6 +166,20 @@ export interface TurnSubscriptionHandlers {
   onDisconnected?: () => void;
 }
 
+export interface RawLocalRuntimeSessionItem {
+  runtimeId: string;
+  runtimeName: string;
+  acpSessionId: string;
+  cwd: string;
+  title?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface ListLocalSessionsPortResult {
+  items: RawLocalRuntimeSessionItem[];
+  runtimes: LocalRuntimeDiscoveryStatusDto[];
+}
+
 export interface AgentRuntimePort {
   readonly isExternalWorker?: boolean;
   connect?(): Promise<void>;
@@ -176,6 +191,12 @@ export interface AgentRuntimePort {
     handlers: TurnSubscriptionHandlers,
   ): Promise<() => void>;
   ackTurn?(turnId: string): Promise<void>;
+  listLocalSessions?(options: {
+    runtimeId?: string;
+    cwd?: string;
+    cwds?: string[];
+    limitPerRuntime?: number;
+  }): Promise<ListLocalSessionsPortResult>;
   listRuntimeCatalog(): RuntimeEntryDto[];
   resolveRuntime(runtimeId: string): RuntimeBasicInfo | null;
   getRuntimeView(sessionId: string): SessionRuntimeSnapshot | null;

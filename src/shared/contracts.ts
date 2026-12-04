@@ -464,3 +464,34 @@ export type TerminalServerMessage =
   | { type: "output"; data: string }
   | { type: "exit"; code: number | null; signal?: number }
   | { type: "error"; message: string };
+
+export type LocalSessionScopeDto = "workspace" | "all";
+
+export interface LocalRuntimeSessionItemDto {
+  runtimeId: string;
+  runtimeName: string;
+  acpSessionId: string;
+  cwd: string;
+  title: string;
+  updatedAt: string | null;
+  updatedAtMs: number | null;
+  /** True when updated within the last 2 minutes (may still be active in desktop/CLI). */
+  recentlyActive: boolean;
+  /** Non-null when already imported into an active tele_bot session for this user. */
+  importedSessionId: string | null;
+}
+
+export interface LocalRuntimeDiscoveryStatusDto {
+  runtimeId: string;
+  runtimeName: string;
+  status: "ok" | "unsupported" | "unavailable" | "error";
+  count: number;
+  error?: string;
+}
+
+export interface ListLocalSessionsResponseDto {
+  scope: LocalSessionScopeDto;
+  workspacePath: string | null;
+  items: LocalRuntimeSessionItemDto[];
+  runtimes: LocalRuntimeDiscoveryStatusDto[];
+}

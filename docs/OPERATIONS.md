@@ -28,6 +28,8 @@
 | `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览工作区根下的子目录（`?path=&hidden=0\|1`，`realpath` 防逃逸 + Git 仓库识别）。`allowedRoots` 非空且至少有一个有效根时只允许浏览这些根；未配置或为空数组时允许浏览 `$HOME`（Mini App 新建会话默认通过 `defaultBrowsePath` 自动定位到 `~/projects` 等项目根目录）；已配置但全部无效时返回 `503`，不会静默回退到家目录 |
 | `POST` | `/api/workspaces/pins` | Telegram `initData` | 收藏/取消收藏常用工作区目录（`{ path, pinned }`，持久化于 SQLite `user_prefs.pinned_workspaces_json`） |
 | `GET` | `/api/sessions` | Telegram `initData` | 列出当前活跃会话列表 |
+| `GET` | `/api/sessions/local` | Telegram `initData` | 按需只读发现本地运行时会话（`?scope=workspace\|all&workspacePath=...&runtimeId=...`，不抢占桌面端写锁） |
+| `POST` | `/api/sessions/import` | Telegram `initData` | 轻导入本地会话（绑定 `acpSessionId` 并创建/复用会话，延迟到首次发消息再 `resumeSession`） |
 | `POST` | `/api/sessions` | Telegram `initData` | 新建隔离会话（可选 `{ runtimeId, workspacePath, chatId }`） |
 | `PATCH` | `/api/sessions/:id` | Telegram `initData` | 更新自定义标题（`customTitle`）或切换默认会话（`setActive`），同步刷新 Topic 标题 |
 | `DELETE` | `/api/sessions/:id` | Telegram `initData` | 断开后台 ACP 进程、关闭 Telegram Topic 并归档会话 |

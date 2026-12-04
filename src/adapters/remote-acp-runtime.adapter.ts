@@ -14,6 +14,7 @@ import type {
 } from "../domain/models";
 import type {
   AgentRuntimePort,
+  ListLocalSessionsPortResult,
   RecoverableWorkerTurn,
   SessionRepositoryPort,
   StartDetachedTurnParams,
@@ -395,6 +396,19 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
           outcome: { outcome: "cancelled" },
         }).catch(() => undefined);
       });
+  }
+
+  async listLocalSessions(options: {
+    runtimeId?: string;
+    cwd?: string;
+    cwds?: string[];
+    limitPerRuntime?: number;
+  }): Promise<ListLocalSessionsPortResult> {
+    return this.call<ListLocalSessionsPortResult>(
+      "listLocalSessions",
+      options as Record<string, unknown>,
+      30_000,
+    );
   }
 
   listRuntimeCatalog(): RuntimeEntryDto[] {

@@ -571,6 +571,15 @@ export class AcpWorkerServer {
           result = items;
           break;
         }
+        case "listLocalSessions":
+          result = await this.sessionManager.listLocalSessions({
+            runtimeId: typeof p.runtimeId === "string" ? p.runtimeId : undefined,
+            cwd: typeof p.cwd === "string" ? p.cwd : undefined,
+            cwds: Array.isArray(p.cwds) ? (p.cwds as string[]) : undefined,
+            limitPerRuntime:
+              typeof p.limitPerRuntime === "number" ? p.limitPerRuntime : undefined,
+          });
+          break;
         case "getRuntimeView":
           result = this.sessionManager.getRuntimeView(String(p.sessionId));
           break;

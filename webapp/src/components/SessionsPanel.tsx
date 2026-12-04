@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Clock,
   CornerLeftUp,
+  Download,
   Edit3,
   Eye,
   EyeOff,
@@ -40,6 +41,7 @@ import {
   useSessions,
   useTogglePinnedWorkspace,
 } from "@/hooks/use-queries";
+import { ImportLocalSessionDialog } from "@/components/ImportLocalSessionDialog";
 import { haptic } from "@/lib/platform";
 import { buildWorkspaceBreadcrumbs, isInsideAnyRoot } from "@/lib/workspace-browser";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -59,10 +61,11 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
   const setSessionSearch = useWorkbenchStore((s) => s.setSessionSearch);
   const liveStreams = useWorkbenchStore((s) => s.liveStreams);
 
-  const { createSession, renameSession, setActiveSession, archiveSession } =
+  const { createSession, importLocalSession, renameSession, setActiveSession, archiveSession } =
     useSessionMutations(selectedSessionId);
 
   const [newOpen, setNewOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [newRuntime, setNewRuntime] = useState("");
   const [newWorkspace, setNewWorkspace] = useState("");
   const [browsePath, setBrowsePath] = useState<string | undefined>(undefined);
@@ -195,6 +198,17 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
             onChange={(e) => setSessionSearch(e.target.value)}
           />
         </div>
+        <Button
+          size="sm"
+          variant="outline"
+          title="按需轻导入本地 Antigravity / Codex / Claude 会话"
+          onClick={() => {
+            haptic("light");
+            setImportOpen(true);
+          }}
+        >
+          <Download className="h-3.5 w-3.5" /> 导入
+        </Button>
         <Button size="sm" onClick={openNewDialog}>
           <Plus className="h-3.5 w-3.5" /> 新建
         </Button>
@@ -590,6 +604,36 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Import Local Session Dialog */}
+      <ImportLocalSessionDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        currentWorkspacePath={
+          (sessionsQuery.data ?? bootstrap.data?.sessions ?? []).find(
+            (s) => s.id === selectedSessionId,
+          )?.workspaceRoot ?? workspaces?.defaultWorkspace
+        }
+        runtimes={runtimes}
+        isImporting={importLocalSession.isPending}
+        importError={importLocalSession.error?.message ?? null}
+        onImport={async (item) => {
+          const res = await importLocalSession.mutateAsync({
+            runtimeId: item.runtimeId,
+            acpSessionId: item.acpSessionId,
+            workspacePath: item.cwd,
+            title: item.title,
+          });
+          setImportOpen(false);
+          selectSession(res.session.id);
+          onSessionChosen?.();
+        }}
+        onOpenExisting={(existingId) => {
+          setImportOpen(false);
+          selectSession(existingId);
+          onSessionChosen?.();
+        }}
+      />
 
       {/* Rename Session Dialog */}
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>

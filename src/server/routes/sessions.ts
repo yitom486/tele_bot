@@ -12,6 +12,15 @@ const CreateSessionBodySchema = z.object({
   externalChatId: z.string().trim().min(1).optional(),
 });
 
+const ImportLocalSessionBodySchema = z.object({
+  runtimeId: z.string().trim().min(1),
+  acpSessionId: z.string().trim().min(1).max(256),
+  workspacePath: z.string().trim().min(1),
+  title: z.string().trim().max(200).nullable().optional(),
+  chatId: z.number().int().optional(),
+  externalChatId: z.string().trim().min(1).optional(),
+});
+
 const PatchSessionBodySchema = z.object({
   customTitle: z.string().nullable().optional(),
   setActive: z.boolean().optional(),
@@ -103,6 +112,58 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
   route.get("/sessions", (c) => {
     const user = c.get("user");
     return c.json({ sessions: sessionUseCases.listEnrichedSessions(user.principalId) });
+  });
+
+  route.get("/sessions/local", async (c) => {
+    const user = c.get("user");
+    const rawScope = c.req.query("scope");
+    const scope = rawScope === "all" ? "all" : "workspace";
+    const workspacePath = c.req.query("workspacePath")?.trim() || undefined;
+    const runtimeId = c.req.query("runtimeId")?.trim() || undefined;
+    const data = await sessionUseCases.listLocalSessions(user.principalId, {
+      scope,
+      workspacePath,
+      runtimeId,
+    });
+    return c.json(data);
+  });
+
+  route.post("/sessions/import", async (c) => {
+    const user = c.get("user");
+    const body = await parseJsonBody(c, ImportLocalSessionBodySchema);
+    if (body.chatId !== undefined && body.chatId !== user.id) {
+      return c.json({ ok: false, error: "Forbidden: cannot import session for another user chat" }, 403);
+    }
+    if (body.externalChatId !== undefined && body.externalChatId !== user.externalUserId) {
+      return c.json({ ok: false, error: "Forbidden: cannot import session for another user chat" }, 403);
+    }
+
+    const latestChat = sessionUseCases.getLatestExternalChatId(user.principalId, user.channel);
+    const externalChatId = body.externalChatId ?? latestChat?.externalChatId ?? user.externalUserId;
+    const chatId = body.chatId ?? sessionUseCases.getLatestChatId(user.principalId) ?? user.id;
+
+    const res = await sessionUseCases.importLocalSession({
+      channel: user.channel,
+      externalChatId,
+      ownerPrincipalId: user.principalId,
+      chatId,
+      userId: user.id,
+      currentThreadId: 0,
+      isPrivateChat: true,
+      allowMultipleInChat: user.channel !== "telegram",
+      runtimeId: body.runtimeId,
+      acpSessionId: body.acpSessionId,
+      workspacePath: body.workspacePath,
+      title: body.title ?? undefined,
+    });
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({
+      ok: true,
+      session: res.record,
+      alreadyImported: res.alreadyImported,
+    });
   });
 
   route.post("/sessions", async (c) => {

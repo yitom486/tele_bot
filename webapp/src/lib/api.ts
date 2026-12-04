@@ -3,6 +3,9 @@ import type {
   BootstrapResponseDto,
   ConfigOptionValueDto,
   ContextUsageDto,
+  ListLocalSessionsResponseDto,
+  LocalRuntimeSessionItemDto,
+  LocalSessionScopeDto,
   MermaidExportFormat,
   MermaidExportResponseDto,
   PendingPermissionDto,
@@ -28,6 +31,10 @@ import type {
 } from "@shared/contracts";
 import { consumeEarlyBootstrap } from "./early-bootstrap";
 import { appendAuthQueryParams, getAuthHeaders } from "./platform";
+
+export type LocalRuntimeSessionItem = LocalRuntimeSessionItemDto;
+export type ListLocalSessionsResponse = ListLocalSessionsResponseDto;
+export type LocalSessionScope = LocalSessionScopeDto;
 
 export type RuntimeEntry = RuntimeEntryDto;
 export type ContextUsageInfo = ContextUsageDto;
@@ -107,6 +114,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  listLocalSessions: (params: {
+    scope: LocalSessionScope;
+    workspacePath?: string;
+    runtimeId?: string;
+  }) => {
+    const qs = new URLSearchParams({ scope: params.scope });
+    if (params.workspacePath) qs.set("workspacePath", params.workspacePath);
+    if (params.runtimeId) qs.set("runtimeId", params.runtimeId);
+    return apiFetch<ListLocalSessionsResponse>(`/api/sessions/local?${qs.toString()}`);
+  },
+  importLocalSession: (payload: {
+    runtimeId: string;
+    acpSessionId: string;
+    workspacePath: string;
+    title?: string | null;
+  }) =>
+    apiFetch<{ ok: boolean; session: SessionSummary; alreadyImported: boolean }>(
+      "/api/sessions/import",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
   patchSession: (id: string, payload: { customTitle?: string | null; setActive?: boolean }) =>
     apiFetch<{ ok: boolean; view: SessionRuntimeView }>(`/api/sessions/${encodeURIComponent(id)}`, {
       method: "PATCH",

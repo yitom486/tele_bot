@@ -351,6 +351,19 @@ export function useSessionMutations(sessionId: string | null) {
     onSuccess: (res) => invalidateSession(res.session.id),
   });
 
+  const importLocalSession = useMutation({
+    mutationFn: (payload: {
+      runtimeId: string;
+      acpSessionId: string;
+      workspacePath: string;
+      title?: string | null;
+    }) => api.importLocalSession(payload),
+    onSuccess: (res) => {
+      invalidateSession(res.session.id);
+      void qc.invalidateQueries({ queryKey: ["local-sessions"] });
+    },
+  });
+
   const archiveSession = useMutation({
     mutationFn: (id: string) => api.archiveSession(id),
     onSuccess: () => invalidateSession(),
@@ -374,6 +387,31 @@ export function useSessionMutations(sessionId: string | null) {
     renameSession,
     setActiveSession,
     createSession,
+    importLocalSession,
     archiveSession,
   };
+}
+
+export function useLocalSessions(params: {
+  enabled: boolean;
+  scope: "workspace" | "all";
+  workspacePath?: string;
+  runtimeId?: string;
+}) {
+  return useQuery({
+    queryKey: [
+      "local-sessions",
+      params.scope,
+      params.scope === "workspace" ? params.workspacePath ?? "" : "",
+      params.runtimeId ?? "",
+    ],
+    queryFn: () =>
+      api.listLocalSessions({
+        scope: params.scope,
+        workspacePath: params.scope === "workspace" ? params.workspacePath : undefined,
+        runtimeId: params.runtimeId || undefined,
+      }),
+    enabled: params.enabled,
+    staleTime: 10_000,
+  });
 }
