@@ -1944,9 +1944,14 @@ export class SessionManager {
     limitPerRuntime?: number;
     forceRefresh?: boolean;
   } = {}): Promise<ListLocalSessionsPortResult> {
-    const targetRuntimeIds = options.runtimeId
+    const rawTargetRuntimeIds = options.runtimeId
       ? [options.runtimeId]
       : [...new Set(this.config.runtimes.enabled)];
+    // Codex ACP and Codex Native read the same local ~/.codex store; avoid slow duplicate bunx probing.
+    const targetRuntimeIds =
+      !options.runtimeId && rawTargetRuntimeIds.includes("codex-native")
+        ? rawTargetRuntimeIds.filter((id) => id !== "codex-acp")
+        : rawTargetRuntimeIds;
     const limitPerRuntime = Math.min(Math.max(options.limitPerRuntime ?? 30, 1), 100);
     const isSingleRuntime = targetRuntimeIds.length === 1;
     const probeTimeoutMs = isSingleRuntime ? 10_000 : 6_000;

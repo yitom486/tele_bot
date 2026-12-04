@@ -223,7 +223,7 @@ flowchart TD
     ASK -->|"用户点击允许 / 拒绝 / 超时中止"| ACP_RES["回传 ACP requestPermission 结果"]
 ```
 
-- **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
+- **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-native`（原生 `codex app-server`，零 bunx 桥接）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
 - **能力感知默认 Code Mode（PTC）与可插拔 `pi-codemode` MCP 编排**：新会话通过 `session.defaultCodeMode: "on"` 默认请求 ACP 原生 PTC，仅当目标 Agent 在 `initialize` 中声明 `_meta.toolsMode.values` 含 `'ptc'` 时实际下发，未声明则零副作用忽略；`codex-acp` 可按需开启 `isolatedCodexCodeModeHome` 自动制备隔离的 `dataDir/codex-home` 启用 `code_mode = true`。同时 `SessionManager` 默认注入基于 `@earendil-works/pi-codemode` 与 `@modelcontextprotocol/{client,server}` 实现的 `CodemodeMcpProvider`（`src/adapters/codemode-mcp.adapter.ts` + `src/mcp/*`）：`orchestrationMode: "off"` 或无 MCP 时零开销直通；开启 `"read-only"` / `"full"` 后自动复用 `UpstreamMcpPool` 聚合多业务 MCP、按只读/写入注解拆分或全量收拢至独立 QuickJS-WASM 沙箱（支持 `searchTools` / `describeTool`、`store`/`load` 会话隔离与并发/超时保护），并通过回环 Bearer 鉴权 HTTP 代理 `tele_bot_mcp` 赋能包括 `antigravity-cli`、`claude`、`cursor-cli` 在内的全系运行时。
 - **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话仍可通过 `/approval`、Widget 或 Mini App 改为 `auto_readonly` / `ask`。
 - **入站适配器的务实折中**：Telegram handlers / `PanelManager` 会直接调用 `SessionManager`（打开会话、改配置、鉴权、取运行时视图），而不全部经由入站端口；HTTP 路径则走用例端口。`AcpRuntimeAdapter` 本身仍将 `SessionManager` 适配为 `AgentRuntimePort`。

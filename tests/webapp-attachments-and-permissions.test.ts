@@ -21,7 +21,7 @@ describe("Mini App 5 runtimes, attachments, output images, and inline tool permi
       expect(enabledIds).toEqual([
         "antigravity-cli",
         "opencode",
-        "codex-acp",
+        "codex-native",
         "claude",
         "cursor-cli",
       ]);

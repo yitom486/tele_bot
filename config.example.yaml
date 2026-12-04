@@ -48,7 +48,7 @@ runtimes:
   enabled:
     - "antigravity-cli"
     - "opencode"
-    - "codex-acp"
+    - "codex-native"
     - "claude"
     - "cursor-cli"
   # Optional per-runtime overrides (env, args, resources, hostCapabilities, default model/effort, MCP servers)
@@ -75,7 +75,7 @@ runtimes:
     opencode:
       name: "OpenCode"
       defaultConfigOptions: {}
-    codex-acp:
+    codex-native:
       name: "ChatGPT (Codex)"
       # Optional isolated CODEX_HOME under session.dataDir/codex-home with [features] code_mode = true
       # (never modifies your ~/.codex; skipped if env.CODEX_HOME is set or session codeMode is off)

@@ -28,7 +28,7 @@ describe("config schema & loader", () => {
     expect(cfg.runtimes.enabled).toEqual([
       "antigravity-cli",
       "opencode",
-      "codex-acp",
+      "codex-native",
       "claude",
       "cursor-cli",
     ]);

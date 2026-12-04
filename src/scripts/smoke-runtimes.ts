@@ -19,7 +19,7 @@ async function main(): Promise<void> {
     "antigravity-cli",
     "opencode",
     "opencode-v2",
-    "codex-acp",
+    "codex-native",
     "codex-native",
     "claude",
     "claude-native",
