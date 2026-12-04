@@ -94,12 +94,18 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
-          key: bun-backend-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-backend-${{ runner.os }}-${{ hashFiles('bun.lock', 'webapp/bun.lock') }}
           restore-keys: |
             bun-backend-${{ runner.os }}-
 
-      - name: Install backend dependencies
-        run: bun install --frozen-lockfile
+      - name: Install backend + webapp test dependencies in parallel
+        run: |
+          bun install --frozen-lockfile &
+          PID_ROOT=$!
+          (cd webapp && bun install --frozen-lockfile) &
+          PID_WEB=$!
+          wait $PID_ROOT
+          wait $PID_WEB
 
       - name: Parallel backend typecheck, tests, and fast smoke
         run: |
