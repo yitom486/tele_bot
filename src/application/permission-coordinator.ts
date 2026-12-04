@@ -13,9 +13,11 @@ import type {
 } from "../ports/outbound";
 import type {
   PendingPermissionDto,
+  PermissionOpsRiskDto,
   PermissionRequestKindDto,
   PermissionSecurityWarningDto,
 } from "../shared/contracts";
+import { analyzePermissionOpsRisk } from "../shared/ops-risk";
 
 interface PendingPermissionEntry {
   token: string;
@@ -27,6 +29,7 @@ interface PendingPermissionEntry {
   requestKind?: PermissionRequestKindDto;
   nonAutoApprovable?: boolean;
   securityWarning?: PermissionSecurityWarningDto;
+  opsRisk?: PermissionOpsRiskDto;
   preview?: string;
   createdAt: number;
 }
@@ -57,6 +60,7 @@ export class PermissionCoordinator implements PermissionBridgePort {
       ...(entry.requestKind ? { requestKind: entry.requestKind } : {}),
       ...(entry.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
       ...(entry.securityWarning ? { securityWarning: entry.securityWarning } : {}),
+      ...(entry.opsRisk ? { opsRisk: entry.opsRisk } : {}),
       ...(entry.preview ? { preview: entry.preview } : {}),
       options: entry.options.map((o) => ({ ...o })),
       createdAt: entry.createdAt,
@@ -158,6 +162,14 @@ export class PermissionCoordinator implements PermissionBridgePort {
       }
     }
 
+    const opsRisk = analyzePermissionOpsRisk({
+      title,
+      kind,
+      requestKind: req.requestKind,
+      rawInput: toolCallObj?.rawInput,
+      securityWarning: req.securityWarning,
+    });
+
     const promptPayload: PermissionPromptPayload = {
       token,
       sessionId: req.sessionId,
@@ -166,6 +178,7 @@ export class PermissionCoordinator implements PermissionBridgePort {
       ...(req.requestKind ? { requestKind: req.requestKind } : {}),
       ...(req.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
       ...(req.securityWarning ? { securityWarning: req.securityWarning } : {}),
+      ...(opsRisk ? { opsRisk } : {}),
       ...(preview ? { preview } : {}),
       options: parsedOptions,
     };
@@ -207,6 +220,7 @@ export class PermissionCoordinator implements PermissionBridgePort {
         ...(req.requestKind ? { requestKind: req.requestKind } : {}),
         ...(req.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
         ...(req.securityWarning ? { securityWarning: req.securityWarning } : {}),
+        ...(opsRisk ? { opsRisk } : {}),
         preview: preview || undefined,
         createdAt: Date.now(),
       };

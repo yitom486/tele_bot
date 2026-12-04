@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { PendingQuestionCard } from "@/components/turn-reader/PendingQuestionCard";
 import { QueueStrip } from "@/components/turn-reader/QueueStrip";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
 import { SlashCommandMenu } from "@/components/turn-reader/SlashCommandMenu";
@@ -386,6 +387,7 @@ export const StableLiveTurnIndicator: FC = () => {
 
 export const StableComposerTop: FC = () => (
   <>
+    <PendingQuestionCard />
     <QueueStrip />
     <SlashCommandMenu />
   </>

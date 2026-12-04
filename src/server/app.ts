@@ -96,7 +96,9 @@ function areToolTracesEqual(
       x.command !== y.command ||
       x.exitCode !== y.exitCode ||
       x.filePath !== y.filePath ||
-      x.diffPreview !== y.diffPreview
+      x.diffPreview !== y.diffPreview ||
+      Boolean(x.opsCard) !== Boolean(y.opsCard) ||
+      (x.opsCard && y.opsCard && JSON.stringify(x.opsCard) !== JSON.stringify(y.opsCard))
     ) {
       return false;
     }

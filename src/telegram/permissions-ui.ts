@@ -44,17 +44,31 @@ export class PermissionUiManager implements PermissionBridgePort {
     kb.text("❌ 拒绝/取消", `perm:${prompt.token}:cancel`);
 
     const isQuestion = prompt.requestKind === "question";
-    const headingEmoji = isQuestion ? "❓" : "🛡️";
-    const headingTitle = isQuestion ? "Agent 交互确认" : "工具权限审批";
+    const isHighRisk = prompt.opsRisk?.level === "high";
+    const headingEmoji = isQuestion ? "❓" : isHighRisk ? "🚨" : "🛡️";
+    const headingTitle = isQuestion
+      ? "Agent 交互确认"
+      : isHighRisk
+        ? "高危运维操作审批"
+        : "工具权限审批";
     const warningText = prompt.securityWarning
       ? [prompt.securityWarning.title, prompt.securityWarning.message].filter(Boolean).join("：")
       : "";
+    const risk = prompt.opsRisk;
 
     const optionDescs = prompt.options.filter((o) => Boolean(o.description));
     const mdLines = [
       `### ${headingEmoji} ${headingTitle}`,
       `- **${isQuestion ? "问题" : "工具"}**: \`${prompt.title.replace(/`/g, "'")}\``,
       `- **类型**: \`${prompt.kind}\``,
+      ...(risk
+        ? [
+            `- **风险分类**: ${risk.level === "high" ? "高危" : "中危"} · ${risk.actionLabel}`,
+            ...(risk.targetHost ? [`- **目标主机**: \`${risk.targetHost.replace(/`/g, "'")}\``] : []),
+            ...(risk.impactScope ? [`- **影响范围**: ${risk.impactScope}`] : []),
+            ...(risk.rollbackHint ? [`> ↩️ **回滚参考**: ${risk.rollbackHint}`] : []),
+          ]
+        : []),
       ...(warningText ? [`> ⚠️ **安全提醒**: ${warningText}`] : []),
       ...(optionDescs.length > 0
         ? [
@@ -71,6 +85,14 @@ export class PermissionUiManager implements PermissionBridgePort {
       `<b>${headingEmoji} ${headingTitle}</b>`,
       `• ${isQuestion ? "问题" : "工具"}: <code>${escapeBasicHtml(prompt.title)}</code>`,
       `• 类型: <code>${escapeBasicHtml(prompt.kind)}</code>`,
+      ...(risk
+        ? [
+            `• <b>风险分类</b>: ${risk.level === "high" ? "高危" : "中危"} · ${escapeBasicHtml(risk.actionLabel)}`,
+            ...(risk.targetHost ? [`• <b>目标主机</b>: <code>${escapeBasicHtml(risk.targetHost)}</code>`] : []),
+            ...(risk.impactScope ? [`• <b>影响范围</b>: ${escapeBasicHtml(risk.impactScope)}`] : []),
+            ...(risk.rollbackHint ? [`↩️ <b>回滚参考</b>: ${escapeBasicHtml(risk.rollbackHint)}`] : []),
+          ]
+        : []),
       ...(warningText ? [`⚠️ <b>安全提醒</b>: ${escapeBasicHtml(warningText)}`] : []),
       ...optionDescs.map(
         (o) => `• <b>${escapeBasicHtml(o.name)}</b>：${escapeBasicHtml(o.description ?? "")}`,

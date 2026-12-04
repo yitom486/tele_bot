@@ -287,6 +287,7 @@ export class TurnStreamCoordinator {
             ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
             ...(event.filePath ? { filePath: event.filePath } : {}),
             ...(event.diffPreview ? { diffPreview: event.diffPreview } : {}),
+            ...(event.opsCard ? { opsCard: event.opsCard } : {}),
           });
         } else {
           this.tools[idx].title = event.title || this.tools[idx].title;
@@ -299,6 +300,7 @@ export class TurnStreamCoordinator {
           if (event.exitCode !== undefined) this.tools[idx].exitCode = event.exitCode;
           if (event.filePath) this.tools[idx].filePath = event.filePath;
           if (event.diffPreview) this.tools[idx].diffPreview = event.diffPreview;
+          if (event.opsCard) this.tools[idx].opsCard = event.opsCard;
         }
         this.ensureToolSegment(event.toolCallId);
         this.phase = "tooling";
@@ -324,6 +326,7 @@ export class TurnStreamCoordinator {
             ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
             ...(event.filePath ? { filePath: event.filePath } : {}),
             ...(event.diffPreview ? { diffPreview: event.diffPreview } : {}),
+            ...(event.opsCard ? { opsCard: event.opsCard } : {}),
           });
         } else {
           if (event.title) this.tools[idx].title = event.title;
@@ -333,6 +336,7 @@ export class TurnStreamCoordinator {
           if (event.exitCode !== undefined) this.tools[idx].exitCode = event.exitCode;
           if (event.filePath) this.tools[idx].filePath = event.filePath;
           if (event.diffPreview) this.tools[idx].diffPreview = event.diffPreview;
+          if (event.opsCard) this.tools[idx].opsCard = event.opsCard;
           if (event.detailDelta) {
             const combined = (this.tools[idx].detail ?? "") + event.detailDelta;
             this.tools[idx].detail = combined.length > 1200 ? combined.slice(-1200) : combined;

@@ -1,3 +1,5 @@
+import type { OpsCardDto } from "@shared/contracts";
+
 export type SemanticToolCategory =
   | "execute"
   | "edit"
@@ -14,6 +16,7 @@ export interface ResolvedToolUiMeta {
   filePath?: string;
   diffPreview?: string;
   diffStats?: { additions: number; deletions: number };
+  opsCard?: OpsCardDto;
   approvalNote?: string;
   outputText?: string;
 }
@@ -129,6 +132,11 @@ export function resolveToolUiMeta(input: {
   let filePath = asNonEmptyString(args.filePath);
   let diffPreview = asNonEmptyString(args.diffPreview);
   let approvalNote = asNonEmptyString(args.approvalNote);
+  const rawOpsCard = args.opsCard;
+  const opsCard =
+    rawOpsCard && typeof rawOpsCard === "object" && "kind" in rawOpsCard
+      ? (rawOpsCard as OpsCardDto)
+      : undefined;
 
   if (!approvalNote && typeof input.result === "string") {
     const idx = input.result.indexOf(" · ");
@@ -185,6 +193,7 @@ export function resolveToolUiMeta(input: {
     ...(filePath ? { filePath } : {}),
     ...(diffPreview ? { diffPreview } : {}),
     ...(diffStats ? { diffStats } : {}),
+    ...(opsCard ? { opsCard } : {}),
     ...(approvalNote ? { approvalNote } : {}),
     ...(outputText ? { outputText } : {}),
   };

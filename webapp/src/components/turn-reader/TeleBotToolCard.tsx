@@ -1,10 +1,11 @@
-import { memo, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   useScrollLock,
   useToolCallElapsed,
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import {
+  ActivityIcon,
   AlertCircleIcon,
   BotIcon,
   ChevronDownIcon,
@@ -18,6 +19,8 @@ import {
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react";
+
+const LazyOpsCardRenderer = lazy(() => import("@/components/turn-reader/OpsCardRenderer"));
 import {
   CollapsibleContent,
   CollapsibleRoot,
@@ -158,7 +161,6 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
   const setOpenFilePath = useWorkbenchStore((s) => s.setOpenFilePath);
 
   const collapsibleRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
   const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION);
   const elapsedMs = useToolCallElapsed();
 
@@ -172,6 +174,16 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
       }),
     [toolName, args, argsText, result],
   );
+
+  // Auto-open rich Ops cards so metrics/health/trace/logs are immediately readable; keep regular tools compact
+  const [open, setOpen] = useState(() => Boolean(meta.opsCard));
+  const autoOpenedOpsRef = useRef(Boolean(meta.opsCard));
+  useEffect(() => {
+    if (meta.opsCard && !autoOpenedOpsRef.current) {
+      autoOpenedOpsRef.current = true;
+      setOpen(true);
+    }
+  }, [meta.opsCard]);
 
   const workspaceRelPath = useMemo(
     () => toWorkspaceRelPath(meta.filePath, view?.record.workspaceRoot),
@@ -219,6 +231,7 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
     status?.type === "incomplete" && status.reason === "error" && status.error !== undefined;
   const hasBody = Boolean(
     hasErrorText ||
+      meta.opsCard ||
       meta.diffPreview ||
       meta.command ||
       meta.outputText ||
@@ -285,6 +298,16 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
         </span>
       )}
 
+      {meta.opsCard && (
+        <Badge
+          variant="outline"
+          className="h-4 shrink-0 gap-1 border-primary/35 bg-primary/10 px-1.5 text-[10px] leading-none text-primary"
+        >
+          <ActivityIcon className="size-2.5" />
+          运维视图
+        </Badge>
+      )}
+
       {elapsedMs !== undefined && (
         <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
           {formatToolDuration(elapsedMs)}
@@ -346,7 +369,17 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
             </div>
           )}
 
-          {meta.diffPreview ? (
+          {meta.opsCard ? (
+            <Suspense
+              fallback={
+                <div className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground">
+                  正在加载运维视图…
+                </div>
+              }
+            >
+              <LazyOpsCardRenderer card={meta.opsCard} />
+            </Suspense>
+          ) : meta.diffPreview ? (
             <CompactDiffBlock diff={meta.diffPreview} />
           ) : meta.category === "execute" ? (
             <CompactTerminalBlock

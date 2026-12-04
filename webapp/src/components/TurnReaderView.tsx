@@ -26,6 +26,7 @@ import { probeRealtimeConnection } from "@/hooks/use-realtime";
 import { useTurnStalenessWatchdog } from "@/hooks/use-turn-staleness-watchdog";
 import { api, type BootstrapResponse } from "@/lib/api";
 import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
+import { extractPendingQuestion } from "@/lib/pending-question";
 import { haptic } from "@/lib/platform";
 import {
   buildAssistantContent,
@@ -578,6 +579,52 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     [attachmentHandle],
   );
 
+  const pendingQuestion = useMemo(
+    () => (liveStream ? null : extractPendingQuestion(allTurns[0])),
+    [liveStream, allTurns],
+  );
+
+  const handleSubmitPendingQuestion = useCallback(
+    async (answerText: string) => {
+      if (!sessionId) return;
+      const trimmed = answerText.trim();
+      if (!trimmed) return;
+      const requestId = createRequestId();
+      setSendError(null);
+      probeRealtimeConnection(3000);
+      setScrollToBottomSignal((n) => n + 1);
+      upsertLiveStream({
+        sessionId,
+        userPrompt: trimmed,
+        startedAt: Date.now(),
+        phase: "thinking",
+        elapsedSec: 0,
+        thoughtLength: 0,
+        thoughtText: "",
+        toolCount: 0,
+        tools: [],
+        answerLength: 0,
+        answerMarkdown: "",
+        answerPreview: "",
+      });
+      try {
+        const res = await sendPrompt.mutateAsync({
+          prompt: trimmed,
+          requestId,
+          whenBusy: "follow_up",
+        });
+        if (res.queued) {
+          if (res.item) upsertQueuedPrompt(sessionId, res.item);
+          clearLiveStream(sessionId);
+        }
+      } catch (err) {
+        clearLiveStream(sessionId);
+        setSendError(err instanceof Error ? err.message : "提交选项失败，请重试");
+      }
+    },
+    [sessionId, upsertLiveStream, sendPrompt, upsertQueuedPrompt, clearLiveStream],
+  );
+
   const quickComposerValue = useMemo<QuickComposerContextValue>(
     () => ({
       sessionId,
@@ -592,10 +639,12 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       isConnectingCommands,
       uploadStatus,
       queuedItems,
+      pendingQuestion,
       slashKeyHandlerRef,
       onRequestConnectCommands: handleRequestConnectCommands,
       onUpdateConfig: handleQuickUpdateConfig,
       onBusySubmit: handleBusySubmit,
+      onSubmitPendingQuestion: handleSubmitPendingQuestion,
       resolveServerAttachmentId,
       onSteerQueued: handleSteerQueued,
       onCancelQueued: handleCancelQueued,
@@ -614,9 +663,11 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       isConnectingCommands,
       uploadStatus,
       queuedItems,
+      pendingQuestion,
       handleRequestConnectCommands,
       handleQuickUpdateConfig,
       handleBusySubmit,
+      handleSubmitPendingQuestion,
       resolveServerAttachmentId,
       handleSteerQueued,
       handleCancelQueued,

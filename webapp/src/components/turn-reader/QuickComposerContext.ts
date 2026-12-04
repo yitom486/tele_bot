@@ -1,4 +1,5 @@
 import { createContext, type KeyboardEvent, type MutableRefObject } from "react";
+import type { PendingQuestionSpec } from "@/lib/pending-question";
 import type {
   ApprovalModeDto,
   PromptBusyModeDto,
@@ -16,6 +17,7 @@ export interface QuickComposerContextValue {
   isConnectingCommands: boolean;
   uploadStatus: { state: "uploading" | "done" | "error"; label?: string } | null;
   queuedItems: QueuedPromptDto[];
+  pendingQuestion: PendingQuestionSpec | null;
   slashKeyHandlerRef: MutableRefObject<
     ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null
   > | null;
@@ -30,6 +32,7 @@ export interface QuickComposerContextValue {
     text: string,
     attachmentIds: string[],
   ) => Promise<boolean>;
+  onSubmitPendingQuestion: (answerText: string) => Promise<void>;
   resolveServerAttachmentId: (attachmentId: string) => string;
   onSteerQueued: (queueId: string) => void;
   onCancelQueued: (queueId: string) => void;
@@ -46,10 +49,12 @@ export const QuickComposerContext = createContext<QuickComposerContextValue>({
   isConnectingCommands: false,
   uploadStatus: null,
   queuedItems: [],
+  pendingQuestion: null,
   slashKeyHandlerRef: null,
   onRequestConnectCommands: () => undefined,
   onUpdateConfig: () => undefined,
   onBusySubmit: async () => false,
+  onSubmitPendingQuestion: async () => undefined,
   resolveServerAttachmentId: (id) => id,
   onSteerQueued: () => undefined,
   onCancelQueued: () => undefined,

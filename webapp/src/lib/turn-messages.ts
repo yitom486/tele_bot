@@ -62,7 +62,7 @@ export function toCompleteAttachments(
 
 function buildToolCallPart(t: ToolTraceItemDto, isStreaming: boolean): MessageContentPart {
   const result = resolveToolCallResult(t, isStreaming);
-  const args: Record<string, string | number> = {
+  const args: Record<string, unknown> = {
     status: t.status,
   };
   if (t.kind) args.kind = t.kind;
@@ -71,11 +71,12 @@ function buildToolCallPart(t: ToolTraceItemDto, isStreaming: boolean): MessageCo
   if (t.filePath) args.filePath = t.filePath;
   if (t.diffPreview) args.diffPreview = t.diffPreview;
   if (t.approvalNote) args.approvalNote = t.approvalNote;
+  if (t.opsCard) args.opsCard = t.opsCard;
   return {
     type: "tool-call",
     toolCallId: t.id,
     toolName: t.title,
-    args,
+    args: args as Record<string, never>,
     argsText: t.detail ?? "",
     ...(result !== undefined ? { result } : {}),
     isError: t.status === "failed",

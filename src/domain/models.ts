@@ -8,6 +8,8 @@ import type {
   ExternalChatId,
   ExternalThreadId,
   McpOrchestrationModeDto,
+  OpsCardDto,
+  PermissionOpsRiskDto,
   PermissionRequestKindDto,
   PermissionSecurityWarningDto,
   PrincipalId,
@@ -89,6 +91,7 @@ export interface PermissionPromptPayload {
   requestKind?: PermissionRequestKindDto;
   nonAutoApprovable?: boolean;
   securityWarning?: PermissionSecurityWarningDto;
+  opsRisk?: PermissionOpsRiskDto;
   preview?: string;
   options: Array<{ optionId: string; name: string; description?: string }>;
 }
@@ -329,6 +332,7 @@ export type NormalizedAgentEvent =
       exitCode?: number;
       filePath?: string;
       diffPreview?: string;
+      opsCard?: OpsCardDto;
       rawInput?: unknown;
     }
   | {
@@ -344,6 +348,7 @@ export type NormalizedAgentEvent =
       exitCode?: number;
       filePath?: string;
       diffPreview?: string;
+      opsCard?: OpsCardDto;
     }
   | {
       type: "plan_update";

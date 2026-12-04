@@ -1,7 +1,8 @@
 import type { AcpAvailableCommand, AcpSessionEvent } from "@yitom/acp-client";
 import { parseAcpConfigOptions } from "@yitom/acp-client";
 import type { NormalizedAgentEvent } from "../domain/models";
-import type { ThreadGoalDto } from "../shared/contracts";
+import type { OpsCardDto, ThreadGoalDto } from "../shared/contracts";
+import { extractOpsCardFromPayload, summarizeOpsCardText } from "../shared/ops-card";
 import { formatQuotaResetTime, parseResetTimestampMs } from "../shared/quota-format";
 import { extractTextFromContent } from "./compatibility";
 
@@ -200,6 +201,7 @@ interface ExtractedToolMeta {
   exitCode?: number;
   filePath?: string;
   diffPreview?: string;
+  opsCard?: OpsCardDto;
 }
 
 function extractToolMeta(update: Record<string, unknown>): ExtractedToolMeta {
@@ -207,11 +209,15 @@ function extractToolMeta(update: Record<string, unknown>): ExtractedToolMeta {
   let exitCode: number | undefined;
   let filePath: string | undefined;
   let diffPreview: string | undefined;
+  let opsCard: OpsCardDto | undefined;
 
   if (Array.isArray(update.content)) {
     for (const block of update.content) {
       if (!block || typeof block !== "object") continue;
       const b = block as Record<string, unknown>;
+      if (!opsCard) {
+        opsCard = extractOpsCardFromPayload(b);
+      }
       if (b.type === "diff") {
         if (!filePath && typeof b.path === "string" && b.path.trim()) {
           filePath = b.path.trim();
@@ -277,12 +283,20 @@ function extractToolMeta(update: Record<string, unknown>): ExtractedToolMeta {
     }
   }
 
-  if (update.rawOutput && typeof update.rawOutput === "object" && !Array.isArray(update.rawOutput)) {
-    const out = update.rawOutput as Record<string, unknown>;
-    if (typeof out.exitCode === "number") exitCode = out.exitCode;
-    else if (typeof out.exit_code === "number") exitCode = out.exit_code;
-    if (!diffPreview && typeof out.diff === "string" && out.diff.trim()) {
-      diffPreview = out.diff.trim().slice(0, MAX_DIFF_PREVIEW_CHARS);
+  if (update.rawOutput !== undefined) {
+    if (!opsCard) {
+      opsCard = extractOpsCardFromPayload(update.rawOutput);
+    }
+    if (update.rawOutput && typeof update.rawOutput === "object" && !Array.isArray(update.rawOutput)) {
+      const out = update.rawOutput as Record<string, unknown>;
+      if (typeof out.exitCode === "number") exitCode = out.exitCode;
+      else if (typeof out.exit_code === "number") exitCode = out.exit_code;
+      if (!diffPreview && typeof out.diff === "string" && out.diff.trim()) {
+        diffPreview = out.diff.trim().slice(0, MAX_DIFF_PREVIEW_CHARS);
+      }
+      if (!opsCard && typeof out.stdout === "string") {
+        opsCard = extractOpsCardFromPayload(out.stdout);
+      }
     }
   }
 
@@ -291,6 +305,7 @@ function extractToolMeta(update: Record<string, unknown>): ExtractedToolMeta {
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(filePath ? { filePath: filePath.slice(0, 400) } : {}),
     ...(diffPreview ? { diffPreview } : {}),
+    ...(opsCard ? { opsCard } : {}),
   };
 }
 
@@ -356,8 +371,11 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
       const toolCallId = typeof u.toolCallId === "string" ? u.toolCallId : String(u.id ?? "");
       const rawTitle = typeof u.title === "string" ? u.title : "Tool Call";
       const { title, overflowDetail } = compactToolTitle(rawTitle);
-      const detail = extractToolDetail(u) ?? overflowDetail;
       const meta = extractToolMeta(u);
+      const detail =
+        (meta.opsCard ? summarizeOpsCardText(meta.opsCard) : undefined) ??
+        extractToolDetail(u) ??
+        overflowDetail;
       return {
         type: "tool_call",
         sessionId,
@@ -385,7 +403,12 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
         status: typeof u.status === "string" ? u.status : undefined,
         ...(detailDelta
           ? { detailDelta }
-          : { detail: extractToolDetail(u) ?? compacted?.overflowDetail }),
+          : {
+              detail:
+                (meta.opsCard ? summarizeOpsCardText(meta.opsCard) : undefined) ??
+                extractToolDetail(u) ??
+                compacted?.overflowDetail,
+            }),
         ...meta,
       };
     }

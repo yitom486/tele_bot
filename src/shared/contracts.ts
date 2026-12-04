@@ -81,6 +81,17 @@ export interface PermissionSecurityWarningDto {
   message?: string;
 }
 
+export type OpsRiskLevelDto = "medium" | "high";
+
+export interface PermissionOpsRiskDto {
+  level: OpsRiskLevelDto;
+  actionLabel: string;
+  targetHost?: string;
+  impactScope?: string;
+  rollbackHint?: string;
+  requiresConfirmTap?: boolean;
+}
+
 export interface PendingPermissionOptionDto {
   optionId: string;
   name: string;
@@ -95,6 +106,7 @@ export interface PendingPermissionDto {
   requestKind?: PermissionRequestKindDto;
   nonAutoApprovable?: boolean;
   securityWarning?: PermissionSecurityWarningDto;
+  opsRisk?: PermissionOpsRiskDto;
   preview?: string;
   options: PendingPermissionOptionDto[];
   createdAt: number;
@@ -399,6 +411,87 @@ export interface PlanEntryDto {
   priority?: string;
 }
 
+export type OpsHealthStatusDto = "ok" | "warn" | "critical" | "unknown";
+
+export interface OpsHealthCardDto {
+  kind: "ops_health";
+  title: string;
+  host?: string;
+  env?: string;
+  updatedAt?: string;
+  summary?: string;
+  services?: Array<{
+    name: string;
+    status: OpsHealthStatusDto;
+    detail?: string;
+  }>;
+  gauges?: Array<{
+    label: string;
+    percent: number;
+    valueText?: string;
+    status?: OpsHealthStatusDto;
+  }>;
+  kpis?: Array<{
+    label: string;
+    value: string;
+    status?: OpsHealthStatusDto;
+  }>;
+}
+
+export interface OpsMetricsSeriesDto {
+  name: string;
+  color?: string;
+  points: Array<{ t: string; v: number }>;
+}
+
+export interface OpsMetricsCardDto {
+  kind: "ops_metrics";
+  title: string;
+  subtitle?: string;
+  unit?: string;
+  chartType?: "line" | "bar";
+  timeRange?: string;
+  threshold?: { value: number; label?: string; level?: "warn" | "critical" };
+  series: OpsMetricsSeriesDto[];
+}
+
+export interface OpsTraceSpanDto {
+  name: string;
+  service?: string;
+  startMs: number;
+  durationMs: number;
+  status?: "ok" | "error";
+}
+
+export interface OpsTraceCardDto {
+  kind: "ops_trace";
+  title: string;
+  traceId?: string;
+  rootService?: string;
+  totalDurationMs: number;
+  spans: OpsTraceSpanDto[];
+}
+
+export interface OpsLogsCardDto {
+  kind: "ops_logs";
+  title: string;
+  service?: string;
+  timeRange?: string;
+  totalCount?: number;
+  clusters: Array<{
+    level: "error" | "warn" | "info";
+    count: number;
+    fingerprint: string;
+    sample?: string;
+  }>;
+}
+
+export type OpsCardDto =
+  | OpsHealthCardDto
+  | OpsMetricsCardDto
+  | OpsTraceCardDto
+  | OpsLogsCardDto;
+
 export interface ToolTraceItemDto {
   id: string;
   title: string;
@@ -410,6 +503,7 @@ export interface ToolTraceItemDto {
   exitCode?: number;
   filePath?: string;
   diffPreview?: string;
+  opsCard?: OpsCardDto;
 }
 
 export interface LiveStreamDeltaDto {
