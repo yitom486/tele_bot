@@ -1,6 +1,7 @@
-import { ACP_CLIENT_VERSION, DEFAULT_RUNTIME_REGISTRY } from "@yitom/acp-client";
+import { ACP_CLIENT_VERSION, probeRuntimeQuota } from "@yitom/acp-client";
 import { checkRuntimeAvailability } from "../acp/runtime-catalog";
 import { AppConfigSchema } from "../config/schema";
+import { formatQuotaResetTime, formatQuotaStatusLabel } from "../shared/quota-format";
 import { measureControlPanelWidget } from "../telegram/widget-panel";
 
 async function main(): Promise<void> {
@@ -17,9 +18,11 @@ async function main(): Promise<void> {
   const targets = [
     "antigravity-cli",
     "opencode",
+    "opencode-v2",
     "codex-acp",
     "codex-native",
     "claude",
+    "claude-native",
     "cursor-cli",
   ];
   for (const id of targets) {
@@ -27,6 +30,7 @@ async function main(): Promise<void> {
     console.log(`\n[Runtime: ${id}]`);
     console.log(`  name        : ${avail?.name}`);
     console.log(`  supportTier : ${avail?.supportTier ?? "custom"}${avail?.verifiedVersions?.length ? ` (verified: ${avail.verifiedVersions.join(", ")})` : ""}`);
+    console.log(`  availability: ${avail?.availability ?? "custom"} (${avail?.launchKind ?? "custom"})`);
     console.log(`  command     : ${avail?.command} (found=${avail?.commandFound}, path=${avail?.resolvedPath ?? "bunx/none"})`);
     console.log(`  authReady   : ${avail?.authReady} (hasAuthFile=${avail?.auth.hasAuthFile}, looksLoggedIn=${avail?.auth.looksLoggedIn})`);
     console.log(`  authHint    : ${avail?.authHint ?? "none"}`);
@@ -37,12 +41,24 @@ async function main(): Promise<void> {
   } else {
     console.log("\n=== Quota Probe Check (read-only) ===");
     const quotaResults = await Promise.allSettled(
-      targets.map((id) => DEFAULT_RUNTIME_REGISTRY.resolve(id).quota?.probeQuota() ?? Promise.resolve(null)),
+      targets.map((id) => probeRuntimeQuota(id)),
     );
     targets.forEach((id, idx) => {
       const q = quotaResults[idx];
+      if (q.status === "rejected") {
+        console.log(`  ${id.padEnd(16)}: err: ${q.reason}`);
+        return;
+      }
+      const val = q.value;
+      if (!val) {
+        console.log(`  ${id.padEnd(16)}: null`);
+        return;
+      }
+      const summary = val.primaryWindow
+        ? `${val.primaryWindow.label} ${val.primaryWindow.percentLeft}% left${val.primaryWindow.resetsAt ? ` (${formatQuotaResetTime(val.primaryWindow.resetsAt, { compact: true })})` : ""}`
+        : val.message ?? "";
       console.log(
-        `  ${id.padEnd(16)}: ${q.status === "fulfilled" ? (q.value ? "ok" : "null") : `err: ${q.reason}`}`,
+        `  ${id.padEnd(16)}: ${formatQuotaStatusLabel(val.status)}${summary ? ` — ${summary}` : ""}`,
       );
     });
   }

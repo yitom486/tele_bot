@@ -2,6 +2,7 @@ import type { AcpAvailableCommand, AcpSessionEvent } from "@yitom/acp-client";
 import { parseAcpConfigOptions } from "@yitom/acp-client";
 import type { NormalizedAgentEvent } from "../domain/models";
 import type { ThreadGoalDto } from "../shared/contracts";
+import { formatQuotaResetTime, parseResetTimestampMs } from "../shared/quota-format";
 import { extractTextFromContent } from "./compatibility";
 
 export type { NormalizedAgentEvent };
@@ -43,15 +44,15 @@ function extractRawOutputDelta(update: Record<string, unknown>): string | undefi
 
 const MAX_TOOL_TITLE_CHARS = 92;
 
-function formatResetTimestamp(resetsAt?: number): string {
-  if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt)) return "";
-  const diffMs = resetsAt - Date.now();
-  if (diffMs > 1_000) {
-    const totalMin = Math.max(1, Math.round(diffMs / 60_000));
-    const hrs = Math.floor(totalMin / 60);
-    const mins = totalMin % 60;
-    const rel = hrs > 0 ? (mins > 0 ? `${hrs}h${mins}m` : `${hrs}h`) : `${mins}m`;
-    return `约 ${rel} 后重置`;
+function formatResetTimestamp(resetsAt?: string | number): string {
+  const ms = parseResetTimestampMs(resetsAt);
+  if (ms !== null && ms > Date.now() + 1_000) {
+    const rel = formatQuotaResetTime(ms, { compact: true });
+    return rel ? `约 ${rel} 后重置` : "";
+  }
+  if (typeof resetsAt === "string" && resetsAt.trim()) {
+    const formatted = formatQuotaResetTime(resetsAt, { compact: true });
+    return formatted && formatted !== "已重置" ? formatted : "";
   }
   return "";
 }
@@ -303,8 +304,10 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
     case "provider_notice": {
       const message = extractTextFromContent(u.message ?? u.content ?? u.text);
       const detail = typeof u.detail === "string" && u.detail.trim() ? u.detail.trim() : "";
-      const resetsAt = typeof u.resetsAt === "number" ? u.resetsAt : undefined;
-      const resetNote = formatResetTimestamp(resetsAt);
+      const rawResetsAt =
+        typeof u.resetsAt === "number" || typeof u.resetsAt === "string" ? u.resetsAt : undefined;
+      const resetsAt = parseResetTimestampMs(rawResetsAt) ?? undefined;
+      const resetNote = formatResetTimestamp(rawResetsAt);
       const parts = [message];
       if (detail && detail !== message) parts.push(`(${detail})`);
       if (resetNote) parts.push(`— ${resetNote}`);
@@ -375,8 +378,12 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
 export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgentEvent | null {
   switch (event.type) {
     case "provider_notice": {
-      const resetsAt = typeof event.resetsAt === "number" ? event.resetsAt : undefined;
-      const resetNote = formatResetTimestamp(resetsAt);
+      const rawResetsAt =
+        typeof event.resetsAt === "number" || typeof event.resetsAt === "string"
+          ? event.resetsAt
+          : undefined;
+      const resetsAt = parseResetTimestampMs(rawResetsAt) ?? undefined;
+      const resetNote = formatResetTimestamp(rawResetsAt);
       const parts = [event.message];
       if (event.detail && event.detail !== event.message) parts.push(`(${event.detail})`);
       if (resetNote) parts.push(`— ${resetNote}`);

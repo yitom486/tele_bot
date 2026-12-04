@@ -3,11 +3,14 @@ import { delimiter, join } from "node:path";
 import {
   BUILTIN_ACP_RUNTIMES,
   DEFAULT_RUNTIME_REGISTRY,
+  discoverLocalRuntime,
   emptyAcpAuthPreflight,
   getAcpRuntime,
   type AcpAuthPreflight,
   type AcpRuntimeInfo,
   type AcpRuntimeSupportTier,
+  type LocalRuntimeAvailability,
+  type LocalRuntimeLaunchKind,
 } from "@yitom/acp-client";
 import type { AppConfig, RuntimeOverrideConfig } from "../config/schema";
 
@@ -28,6 +31,9 @@ export interface RuntimeAvailability {
   auth: AcpAuthPreflight;
   authReady: boolean;
   authHint?: string;
+  availability?: LocalRuntimeAvailability;
+  launchKind?: LocalRuntimeLaunchKind;
+  blocker?: string;
   supportTier?: AcpRuntimeSupportTier;
   verifiedVersions?: readonly string[];
 }
@@ -165,6 +171,46 @@ export function checkRuntimeAvailability(
 
   const plugin = DEFAULT_RUNTIME_REGISTRY.resolve(runtimeId);
   const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(override?.env ?? {}) };
+  const hasRequiredEnv =
+    info.requiredEnvKeys.length === 0 ||
+    info.requiredEnvKeys.some((k) => Boolean(mergedEnv[k]?.trim()));
+
+  const probed = discoverLocalRuntime(runtimeId, {
+    env: mergedEnv,
+    ...(override?.command
+      ? {
+          customResolvers: {
+            [runtimeId]: () => findExecutableInPath(override.command!, mergedEnv),
+          },
+        }
+      : {}),
+  });
+
+  if (probed) {
+    const authReady = Boolean(
+      !probed.blocker &&
+        (probed.auth.looksLoggedIn ||
+          probed.availability === "ready" ||
+          plugin.auth?.tryDirectSessionFirst ||
+          (info.requiredEnvKeys.length > 0 && hasRequiredEnv)),
+    );
+
+    return {
+      runtimeId,
+      name: info.name,
+      command: info.command,
+      commandFound: probed.installed,
+      resolvedPath: probed.commandPath,
+      auth: probed.auth,
+      authReady,
+      authHint: info.authHint,
+      availability: probed.availability,
+      launchKind: probed.launchKind,
+      ...(probed.blocker ? { blocker: probed.blocker } : {}),
+      supportTier: info.supportTier ?? probed.supportTier,
+      verifiedVersions: info.verifiedVersions ?? probed.verifiedVersions,
+    };
+  }
 
   let commandFound = false;
   let resolvedPath: string | undefined;
@@ -196,9 +242,6 @@ export function checkRuntimeAvailability(
     // non-fatal
   }
 
-  const hasRequiredEnv =
-    info.requiredEnvKeys.length === 0 ||
-    info.requiredEnvKeys.some((k) => Boolean(mergedEnv[k]?.trim()));
   const authReady =
     auth.looksLoggedIn ||
     Boolean(plugin.auth?.tryDirectSessionFirst) ||

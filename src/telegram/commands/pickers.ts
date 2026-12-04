@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { InlineKeyboard } from "grammy";
 import type { AcpAvailableCommand, AcpConfigOption } from "@yitom/acp-client";
-import { checkRuntimeAvailability, listAllRuntimeEntries } from "../../acp/runtime-catalog";
+import { formatConfigOptionCurrentLabel } from "../../shared/acp-format";
 import type { AppConfig } from "../../config/schema";
 import type { SessionRecord, SessionRuntimeSnapshot } from "../../domain/models";
-import type { QueuedPromptDto, WorkspaceQuickEntryDto } from "../../shared/contracts";
+import type { QueuedPromptDto, RuntimeEntryDto, WorkspaceQuickEntryDto } from "../../shared/contracts";
 import { formatApprovalModeBadge } from "../rich-renderer";
 
 export type ShortActionPayload =
@@ -64,19 +64,25 @@ export class ShortTokenRegistry {
 }
 
 export function buildRuntimePickerKeyboard(
-  config: AppConfig,
+  runtimes: readonly RuntimeEntryDto[],
   tokens: ShortTokenRegistry,
   showAll = false,
 ): InlineKeyboard {
-  const entries = listAllRuntimeEntries(config).filter((e) => showAll || e.enabled);
+  const entries = runtimes.filter((r) => showAll || r.enabled);
   const kb = new InlineKeyboard();
 
   for (const entry of entries) {
-    const avail = checkRuntimeAvailability(entry.info.id, config);
-    const icon = !avail?.commandFound ? "⚠️" : avail.authReady ? "✅" : "🔐";
+    const icon =
+      entry.availability === "blocked"
+        ? "🚫"
+        : !entry.commandFound
+          ? "⚠️"
+          : entry.authReady
+            ? "✅"
+            : "🔐";
     const def = entry.isDefault ? " ★" : "";
-    const tok = tokens.put({ kind: "new_rt", runtimeId: entry.info.id });
-    kb.text(`${icon} ${entry.info.name}${def}`, `tok:${tok}`).row();
+    const tok = tokens.put({ kind: "new_rt", runtimeId: entry.id });
+    kb.text(`${icon} ${entry.name}${def}`, `tok:${tok}`).row();
   }
 
   if (!showAll) {
@@ -182,6 +188,11 @@ export function buildUnifiedModelAndConfigPanel(
     `- **思考等级**: \`${view.meta.thinkingLabel}\``,
     `- **运行模式**: \`${view.meta.modeLabel}\``,
     `- **审批策略**: ${formatApprovalModeBadge(view.record.approvalMode)}`,
+    view.meta.otherOptions.length > 0
+      ? `- **其他选项**: ${view.meta.otherOptions
+          .map((o) => `${o.name}=${formatConfigOptionCurrentLabel(o)}`)
+          .join(" · ")}`
+      : null,
     isOrchestratorActive && !thinkingOpt
       ? `\n> ℹ️ 当前 **Orchestrator** 模式的思考等级由 \`agy acp\` 服务端固定（不开放单独调节）；点击下方任意单模型后，思考等级选项会自动出现。`
       : null,
@@ -294,7 +305,6 @@ export function buildConfigMenuKeyboard(
   const sid = view.record.id;
 
   for (const opt of view.configOptions) {
-    const cur = opt.currentValue !== undefined ? String(opt.currentValue) : "—";
     if (opt.type === "boolean") {
       const nextVal = !(opt.currentValue === true || opt.currentValue === "true");
       const tok = tokens.put({
@@ -307,7 +317,7 @@ export function buildConfigMenuKeyboard(
       kb.text(`${opt.name}: ${nextVal ? "OFF→ON" : "ON→OFF"}`, `tok:${tok}`).row();
     } else {
       const tok = tokens.put({ kind: "cfg_open", sessionId: sid, configId: opt.configId });
-      kb.text(`🎛️ ${opt.name}: ${cur}`.slice(0, 48), `tok:${tok}`).row();
+      kb.text(`🎛️ ${opt.name}: ${formatConfigOptionCurrentLabel(opt)}`.slice(0, 48), `tok:${tok}`).row();
     }
   }
 

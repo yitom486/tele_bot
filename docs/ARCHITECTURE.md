@@ -6,7 +6,7 @@
 
 ## 1. 系统定位：将 Telegram 打造为多层 AI Agent 交互平台
 
-`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.3.1` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
+`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.4.4` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
 
 | 优先级 | Telegram / Web 能力 | 典型应用场景 | 对应模块 |
 | :---: | :--- | :--- | :--- |
@@ -196,7 +196,7 @@ sequenceDiagram
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
-5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.3.1` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流。
+5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.4.4` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `300_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流；会话初始化时的配额探针采用短宽限窗口非阻塞后台回填，并经由 `src/shared/quota-format.ts` 统一格式化多池窗口与重置倒计时。
 6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端重连后在 `hello` 中收到进行中流状态和当前耗时。Mini App 的状态徽标本地刷新计时，思考或工具调用静默时无需重复推送完整快照。连接探活使用 `ping`/`pong`，长时间没有实际进展时由 `useTurnStalenessWatchdog` 校准后台状态。无论回合成功、被 `/stop` 中断或异常失败，结束路径均触发 `turn.finished`。
 
 ---

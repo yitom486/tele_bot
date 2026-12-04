@@ -1,6 +1,5 @@
 import { formatCommandPrompt } from "@yitom/acp-client";
-import { formatAcpErrorWithGuidance } from "../../acp/compatibility";
-import { resolveRuntimeInfo } from "../../acp/runtime-catalog";
+import { formatAcpErrorWithGuidance } from "../../shared/acp-format";
 import { buildQuickWorkspaceEntries } from "../../domain/rules";
 import { directoryExistsSync } from "../../webapp/workspace-fs";
 import { editRichMessageSafe, sendRichMessageSafe } from "../bot-api-10";
@@ -46,7 +45,7 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
       await ctx.answerCallbackQuery().catch(() => undefined);
       await ctx
         .editMessageReplyMarkup({
-          reply_markup: buildRuntimePickerKeyboard(config, tokens, true),
+          reply_markup: buildRuntimePickerKeyboard(sessionManager.listRuntimeCatalog(), tokens, true),
         })
         .catch(() => undefined);
       return;
@@ -69,10 +68,7 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
       switch (payload.kind) {
         case "new_rt": {
           await ctx.answerCallbackQuery().catch(() => undefined);
-          const rt = resolveRuntimeInfo(
-            payload.runtimeId,
-            config.runtimes.overrides[payload.runtimeId],
-          );
+          const rt = sessionManager.resolveRuntime(payload.runtimeId);
           const uid = ctx.from?.id;
           const quickWorkspaces = uid
             ? buildQuickWorkspaceEntries(

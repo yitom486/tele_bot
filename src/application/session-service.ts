@@ -584,7 +584,6 @@ export class SessionService implements SessionUseCases {
     quota: QuotaInfoDto | null;
     view: SessionRuntimeSnapshot | null;
   }> {
-    await this.deps.runtime.openOrRestoreSession(sessionId);
     const quota = await this.deps.runtime.refreshQuota(sessionId);
     const view = this.deps.runtime.getRuntimeView(sessionId);
     const channel = view ? this.deps.channels?.get(view.record.channel) : undefined;

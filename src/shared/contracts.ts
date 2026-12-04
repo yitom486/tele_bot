@@ -116,6 +116,20 @@ export type ReviewTargetDto =
 
 export type RuntimeSupportTierDto = "tier1-verified" | "tier2-contract" | "experimental";
 
+export type RuntimeAvailabilityDto =
+  | "ready"
+  | "needs_auth"
+  | "bridge_fallback"
+  | "not_installed"
+  | "blocked";
+
+export type RuntimeLaunchKindDto =
+  | "native-cli"
+  | "sdk"
+  | "acp-cli"
+  | "bunx-bridge"
+  | "npx-bridge";
+
 export interface RuntimeEntryDto {
   id: string;
   name: string;
@@ -124,6 +138,11 @@ export interface RuntimeEntryDto {
   isDefault: boolean;
   commandFound: boolean;
   authReady: boolean;
+  command?: string;
+  authHint?: string;
+  availability?: RuntimeAvailabilityDto;
+  launchKind?: RuntimeLaunchKindDto;
+  blocker?: string;
   supportTier?: RuntimeSupportTierDto;
   verifiedVersions?: string[];
 }
@@ -139,8 +158,10 @@ export interface ContextUsageDto {
 }
 
 export interface QuotaWindowDto {
+  group?: string;
   label: string;
   percentLeft: number;
+  windowDurationMins?: number;
   resetsAt?: string | number;
 }
 
@@ -148,15 +169,17 @@ export interface QuotaExtraWindowDto {
   group?: string;
   label: string;
   percentLeft: number;
+  windowDurationMins?: number;
   resetsAt?: string | number;
 }
 
 export interface QuotaInfoDto {
   runtimeId?: string;
+  provider?: string;
   status?: string;
   message?: string;
   updatedAt: number;
-  account?: { plan?: string; email?: string };
+  account?: { name?: string; plan?: string; email?: string };
   primaryWindow?: QuotaWindowDto;
   secondaryWindow?: QuotaWindowDto;
   extraWindows?: QuotaExtraWindowDto[];

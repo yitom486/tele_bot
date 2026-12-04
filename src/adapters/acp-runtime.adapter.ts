@@ -33,6 +33,11 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
         isDefault: e.isDefault,
         commandFound: av?.commandFound ?? false,
         authReady: av?.authReady ?? false,
+        command: e.info.command,
+        ...(e.info.authHint ? { authHint: e.info.authHint } : {}),
+        ...(av?.availability ? { availability: av.availability } : {}),
+        ...(av?.launchKind ? { launchKind: av.launchKind } : {}),
+        ...(av?.blocker ? { blocker: av.blocker } : {}),
         ...(e.info.supportTier ? { supportTier: e.info.supportTier } : {}),
         ...(e.info.verifiedVersions?.length
           ? { verifiedVersions: [...e.info.verifiedVersions] }

@@ -28,6 +28,11 @@ import { Switch } from "@/components/ui/switch";
 import { useSessionMutations, useSessionState } from "@/hooks/use-queries";
 import { haptic } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+import {
+  formatQuotaResetTime,
+  formatQuotaStatusLabel,
+  formatQuotaWindowTitle,
+} from "@shared/quota-format";
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -542,36 +547,142 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
               </div>
             )}
 
-            {view.quota?.primaryWindow && (
-              <div className="space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">{view.quota.primaryWindow.label}</span>
-                  <span>
-                    {view.quota.primaryWindow.percentLeft}% 剩余
-                    {view.quota.primaryWindow.resetsAt ? ` · ${view.quota.primaryWindow.resetsAt}` : ""}
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-secondary overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500 transition-all"
-                    style={{ width: `${Math.max(0, Math.min(100, view.quota.primaryWindow.percentLeft))}%` }}
-                  />
-                </div>
-              </div>
-            )}
+            {view.quota && (
+              <div className="space-y-2.5 border-t border-border/60 pt-2.5">
+                {(view.quota.provider ||
+                  view.quota.account?.plan ||
+                  view.quota.account?.email ||
+                  (view.quota.status && view.quota.status !== "ok")) && (
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="text-[11px] text-muted-foreground truncate">
+                      {[view.quota.provider, view.quota.account?.plan, view.quota.account?.email]
+                        .filter(Boolean)
+                        .join(" · ") || "配额状态"}
+                    </div>
+                    {view.quota.status && view.quota.status !== "ok" && (
+                      <Badge
+                        variant={
+                          view.quota.status === "exhausted" ||
+                          view.quota.status === "unauthorized" ||
+                          view.quota.status === "banned"
+                            ? "destructive"
+                            : "outline"
+                        }
+                        className={
+                          view.quota.status === "warning"
+                            ? "text-[10px] border-amber-500/40 text-amber-600 dark:text-amber-400"
+                            : "text-[10px] text-muted-foreground"
+                        }
+                      >
+                        {formatQuotaStatusLabel(view.quota.status)}
+                      </Badge>
+                    )}
+                  </div>
+                )}
 
-            {view.quota?.secondaryWindow && (
-              <div className="space-y-1">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">{view.quota.secondaryWindow.label}</span>
-                  <span>{view.quota.secondaryWindow.percentLeft}% 剩余</span>
-                </div>
-                <div className="h-2 rounded-full bg-secondary overflow-hidden">
-                  <div
-                    className="h-full bg-sky-500 transition-all"
-                    style={{ width: `${Math.max(0, Math.min(100, view.quota.secondaryWindow.percentLeft))}%` }}
-                  />
-                </div>
+                {view.quota.primaryWindow && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground truncate">
+                        {formatQuotaWindowTitle(view.quota.primaryWindow)}
+                      </span>
+                      <span
+                        className="shrink-0"
+                        title={
+                          view.quota.primaryWindow.resetsAt
+                            ? String(view.quota.primaryWindow.resetsAt)
+                            : undefined
+                        }
+                      >
+                        {view.quota.primaryWindow.percentLeft}% 剩余
+                        {view.quota.primaryWindow.resetsAt
+                          ? ` · ${formatQuotaResetTime(view.quota.primaryWindow.resetsAt, { compact: true })}`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-secondary overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, view.quota.primaryWindow.percentLeft))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {view.quota.secondaryWindow && (
+                  <div className="space-y-1">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground truncate">
+                        {formatQuotaWindowTitle(view.quota.secondaryWindow)}
+                      </span>
+                      <span
+                        className="shrink-0"
+                        title={
+                          view.quota.secondaryWindow.resetsAt
+                            ? String(view.quota.secondaryWindow.resetsAt)
+                            : undefined
+                        }
+                      >
+                        {view.quota.secondaryWindow.percentLeft}% 剩余
+                        {view.quota.secondaryWindow.resetsAt
+                          ? ` · ${formatQuotaResetTime(view.quota.secondaryWindow.resetsAt, { compact: true })}`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-secondary overflow-hidden">
+                      <div
+                        className="h-full bg-sky-500 transition-all"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, view.quota.secondaryWindow.percentLeft))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {(view.quota.extraWindows ?? []).map((win, idx) => (
+                  <div key={`${win.group ?? ""}:${win.label}:${idx}`} className="space-y-1">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-muted-foreground truncate">
+                        {formatQuotaWindowTitle(win)}
+                      </span>
+                      <span
+                        className="shrink-0"
+                        title={win.resetsAt ? String(win.resetsAt) : undefined}
+                      >
+                        {win.percentLeft}% 剩余
+                        {win.resetsAt
+                          ? ` · ${formatQuotaResetTime(win.resetsAt, { compact: true })}`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-secondary overflow-hidden">
+                      <div
+                        className="h-full bg-indigo-500 transition-all"
+                        style={{ width: `${Math.max(0, Math.min(100, win.percentLeft))}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+
+                {view.quota.credits && (
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-muted-foreground">积分 / 余额</span>
+                    <span>
+                      {view.quota.credits.unlimited
+                        ? "无限 (unlimited)"
+                        : `${view.quota.credits.balance ?? "—"} ${view.quota.credits.currency ?? ""}`.trim()}
+                    </span>
+                  </div>
+                )}
+
+                {view.quota.message && (
+                  <div className="rounded-md bg-secondary/60 px-2 py-1.5 text-[11px] text-muted-foreground">
+                    {view.quota.message}
+                  </div>
+                )}
               </div>
             )}
 

@@ -10,6 +10,11 @@ import type {
 import type { SessionRuntimeSnapshot } from "../domain/models";
 import type { ContextUsageDto as ContextUsageInfo, QuotaInfoDto } from "../shared/contracts";
 import { formatLocalFileLink, isWebOrAllowedLinkUrl } from "../shared/markdown-links";
+import {
+  formatQuotaResetTime,
+  formatQuotaStatusLabel,
+  formatQuotaWindowTitle,
+} from "../shared/quota-format";
 import type { ApprovalMode } from "../config/schema";
 import { TELEGRAM_RICH_MAX_CHARS } from "./bot-api-10";
 import { extractMermaidBlocks, type MermaidRenderer } from "../media/mermaid-renderer";
@@ -575,13 +580,18 @@ export function buildStatusRichMessage(view: SessionRuntimeSnapshot): {
   fallbackPlain: string;
 } {
   const shortWs = view.record.workspaceRoot;
+  const primaryReset = view.quota?.primaryWindow?.resetsAt
+    ? formatQuotaResetTime(view.quota.primaryWindow.resetsAt, { compact: true })
+    : "";
   const quotaText = view.quota?.primaryWindow
-    ? `${view.quota.primaryWindow.label}: ${view.quota.primaryWindow.percentLeft}% 剩余${
-        view.quota.primaryWindow.resetsAt ? ` (${view.quota.primaryWindow.resetsAt})` : ""
+    ? `${formatQuotaWindowTitle(view.quota.primaryWindow)}: ${view.quota.primaryWindow.percentLeft}% 剩余${
+        primaryReset ? ` (${primaryReset})` : ""
       }`
-    : view.capabilities.supportsQuota
-      ? "尚未探针获取（点击刷新配额）"
-      : "当前运行时不支持配额查询";
+    : view.quota
+      ? view.quota.message || formatQuotaStatusLabel(view.quota.status)
+      : view.capabilities.supportsQuota
+        ? "尚未探针获取（点击刷新配额）"
+        : "当前运行时不支持配额查询";
 
   const statusBadge =
     view.isTurnRunning
@@ -710,29 +720,28 @@ export function buildQuotaRichMessage(
     ]);
   }
   if (quota.primaryWindow) {
+    const reset = quota.primaryWindow.resetsAt
+      ? formatQuotaResetTime(quota.primaryWindow.resetsAt)
+      : "";
     rows.push([
-      tableCell(quota.primaryWindow.label),
-      tableCell(
-        `${quota.primaryWindow.percentLeft}% 剩余${
-          quota.primaryWindow.resetsAt ? ` · ${quota.primaryWindow.resetsAt}` : ""
-        }`,
-      ),
+      tableCell(formatQuotaWindowTitle(quota.primaryWindow)),
+      tableCell(`${quota.primaryWindow.percentLeft}% 剩余${reset ? ` · ${reset}` : ""}`),
     ]);
   }
   if (quota.secondaryWindow) {
+    const reset = quota.secondaryWindow.resetsAt
+      ? formatQuotaResetTime(quota.secondaryWindow.resetsAt)
+      : "";
     rows.push([
-      tableCell(quota.secondaryWindow.label),
-      tableCell(
-        `${quota.secondaryWindow.percentLeft}% 剩余${
-          quota.secondaryWindow.resetsAt ? ` · ${quota.secondaryWindow.resetsAt}` : ""
-        }`,
-      ),
+      tableCell(formatQuotaWindowTitle(quota.secondaryWindow)),
+      tableCell(`${quota.secondaryWindow.percentLeft}% 剩余${reset ? ` · ${reset}` : ""}`),
     ]);
   }
   for (const w of quota.extraWindows ?? []) {
+    const reset = w.resetsAt ? formatQuotaResetTime(w.resetsAt) : "";
     rows.push([
-      tableCell(w.group ? `${w.group} · ${w.label}` : w.label),
-      tableCell(`${w.percentLeft}% 剩余${w.resetsAt ? ` · ${w.resetsAt}` : ""}`),
+      tableCell(formatQuotaWindowTitle(w)),
+      tableCell(`${w.percentLeft}% 剩余${reset ? ` · ${reset}` : ""}`),
     ]);
   }
   if (quota.credits) {
@@ -757,7 +766,7 @@ export function buildQuotaRichMessage(
         { type: "table", is_bordered: true, is_compact: true, cells: rows },
         {
           type: "footer",
-          text: `状态: ${quota.status ?? "ok"} · 更新于 ${new Date(quota.updatedAt).toLocaleTimeString()}`,
+          text: `状态: ${formatQuotaStatusLabel(quota.status)} · 更新于 ${new Date(quota.updatedAt).toLocaleTimeString()}`,
         },
       ],
     },

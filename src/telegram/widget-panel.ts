@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type { SessionRuntimeSnapshot } from "../domain/models";
 import type { ApprovalMode } from "../config/schema";
+import { formatQuotaResetTime } from "../shared/quota-format";
 import {
   measureWidgetHtml,
   TELEGRAM_WIDGET_MAX_DATA_BYTES,
@@ -139,7 +140,7 @@ export function encodeWidgetState(view: SessionRuntimeSnapshot): string {
     cm,
     ...(view.quota?.primaryWindow ? { q5: Math.round(view.quota.primaryWindow.percentLeft) } : {}),
     ...(view.quota?.primaryWindow?.resetsAt
-      ? { q5r: trunc(String(view.quota.primaryWindow.resetsAt), 24) }
+      ? { q5r: trunc(formatQuotaResetTime(view.quota.primaryWindow.resetsAt, { compact: true }), 24) }
       : {}),
     ...(view.quota?.secondaryWindow ? { qw: Math.round(view.quota.secondaryWindow.percentLeft) } : {}),
   };

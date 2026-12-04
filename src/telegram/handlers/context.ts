@@ -60,7 +60,7 @@ export interface TelegramHandlerContext {
 }
 
 export function createTelegramHandlerContext(deps: RouterDeps): TelegramHandlerContext {
-  const { bot, config, repo, sessionService } = deps;
+  const { bot, config, repo, sessionManager, sessionService } = deps;
   const tokens = new ShortTokenRegistry();
   const pendingCustomWorkspace = new Map<string, PendingCustomWorkspacePrompt>();
   const pendingRename = new Map<string, PendingRenamePrompt>();
@@ -163,7 +163,7 @@ export function createTelegramHandlerContext(deps: RouterDeps): TelegramHandlerC
           },
           fallbackPlain: promptPlain,
           preferRich: config.telegram.preferRichMessages,
-          replyMarkup: buildRuntimePickerKeyboard(config, tokens, false),
+          replyMarkup: buildRuntimePickerKeyboard(sessionManager.listRuntimeCatalog(), tokens, false),
         });
       }
       return null;

@@ -64,7 +64,7 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
           richMessage: { markdown: "### 🚀 新建隔离会话\n请选择要使用的 Agent 运行时：" },
           fallbackPlain: "🚀 新建隔离会话：请选择要使用的 Agent 运行时",
           preferRich: config.telegram.preferRichMessages,
-          replyMarkup: buildRuntimePickerKeyboard(config, tokens, false),
+          replyMarkup: buildRuntimePickerKeyboard(sessionManager.listRuntimeCatalog(), tokens, false),
         });
         return;
       }

@@ -22,6 +22,7 @@ import {
   type AcpPromptContentBlock,
   type AcpRewindSessionOptions,
   type AcpSessionEvent,
+  type AcpSessionModes,
   type AcpSessionOpenReport,
   type AcpSessionRestoreMethod,
   type AcpSessionRestorePolicy,
@@ -48,6 +49,7 @@ import {
   applyModelVariantFamilies,
   authenticateCompat,
   extractSessionMeta,
+  findModeConfigOption,
   formatAcpErrorWithGuidance,
   getRuntimeModelVariantFamilies,
   isReadOnlyToolCall,
@@ -95,7 +97,7 @@ export interface AcpClientLike {
     method: string,
     params?: Record<string, unknown>,
   ): Promise<Result<unknown, AppError>>;
-  getQuota(sessionId?: string): Promise<AcpAgentQuota | null>;
+  getQuota(sessionIdOrOptions?: Parameters<AcpClient["getQuota"]>[0]): Promise<AcpAgentQuota | null>;
   getAvailableCommands(sessionId: string): AcpAvailableCommand[] | undefined;
   disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void>;
 }
@@ -154,10 +156,13 @@ interface ManagedSession {
   client: AcpClientLike | null;
   handle: AcpSessionHandle | null;
   capabilities: RuntimeCapabilities | null;
+  sessionModes?: AcpSessionModes;
+  hasNativeModeConfigOption: boolean;
   rawConfigOptions: AcpConfigOption[];
   configOptions: AcpConfigOption[];
   availableCommands: AcpAvailableCommand[];
   quota: AcpAgentQuota | null;
+  quotaRefreshInFlight: Promise<AcpAgentQuota | null> | null;
   contextUsage: ContextUsageInfo | null;
   threadGoal?: ThreadGoalDto | null;
   resourceReport: AppResourceReport | null;
@@ -264,6 +269,8 @@ export class SessionManager {
         client: null,
         handle: null,
         capabilities: cachedCaps,
+        sessionModes: undefined,
+        hasNativeModeConfigOption: false,
         rawConfigOptions: cachedConfig,
         configOptions: applyModelVariantFamilies(
           cachedConfig,
@@ -271,6 +278,7 @@ export class SessionManager {
         ),
         availableCommands: cachedCommands,
         quota: null,
+        quotaRefreshInFlight: null,
         contextUsage: null,
         threadGoal: null,
         resourceReport: null,
@@ -573,10 +581,12 @@ export class SessionManager {
     entry.lastRestoreMethod = handle.restoreMethod;
     entry.lastOpenReport = openReport;
     entry.resourceReport = handle.resourceReport ?? client.resourceReport;
-    this.setEntryConfigOptions(
-      entry,
-      mergeSessionModesIntoConfigOptions(handle.configOptions, handle.modes),
-    );
+    const rawHandleOptions = parseAcpConfigOptions(handle.configOptions);
+    entry.sessionModes = handle.modes
+      ? { ...handle.modes, availableModes: [...(handle.modes.availableModes ?? [])] }
+      : undefined;
+    entry.hasNativeModeConfigOption = Boolean(findModeConfigOption(rawHandleOptions));
+    this.setEntryConfigOptions(entry, rawHandleOptions);
     const liveCommands =
       handle.availableCommands ?? client.getAvailableCommands(handle.sessionId) ?? [];
     if (liveCommands.length > 0) {
@@ -607,9 +617,56 @@ export class SessionManager {
       }
     }
 
-    // Best-effort non-blocking quota check (never fail session open if quota probe fails)
-    const quota = await probeQuotaCompat(client as AcpClient, record.runtimeId, handle.sessionId);
-    if (quota) entry.quota = quota;
+    // Best-effort non-blocking quota check with short grace window (never slow down session open)
+    const INITIAL_QUOTA_WAIT_MS = 350;
+    let initialQuotaTimer: ReturnType<typeof setTimeout> | null = null;
+    const initialQuotaPromise = probeQuotaCompat(
+      client as AcpClient,
+      record.runtimeId,
+      handle.sessionId,
+      { env: override?.env },
+    ).catch(() => null);
+
+    const quota = await Promise.race([
+      initialQuotaPromise.finally(() => {
+        if (initialQuotaTimer) {
+          clearTimeout(initialQuotaTimer);
+          initialQuotaTimer = null;
+        }
+      }),
+      new Promise<null>((resolve) => {
+        initialQuotaTimer = setTimeout(() => {
+          initialQuotaTimer = null;
+          resolve(null);
+        }, INITIAL_QUOTA_WAIT_MS);
+      }),
+    ]);
+
+    if (quota) {
+      entry.quota = quota;
+    } else {
+      void initialQuotaPromise.then((lateQuota) => {
+        if (!lateQuota) return;
+        if (entry.client !== client || entry.handle !== handle) return;
+        entry.quota = lateQuota;
+        if (entry.capabilities && !entry.capabilities.supportsQuota) {
+          entry.capabilities = { ...entry.capabilities, supportsQuota: true };
+          this.repo.updateSessionRecord(record.id, {
+            capabilitiesJson: JSON.stringify(entry.capabilities),
+          });
+        }
+        if (lateQuota.status === "warning" || lateQuota.status === "exhausted") {
+          void this.listener.onAsyncAlert?.({
+            sessionId: record.id,
+            kind: "quota_warning",
+            message:
+              lateQuota.message ??
+              `额度预警 (${lateQuota.primaryWindow?.percentLeft ?? 0}% remaining)`,
+          });
+        }
+        void this.listener.onConfigOrMetaChanged?.(record.id);
+      });
+    }
 
     const capabilities = probeRuntimeCapabilities({
       runtimeId: record.runtimeId,
@@ -918,9 +975,10 @@ export class SessionManager {
   }
 
   private setEntryConfigOptions(entry: ManagedSession, rawOptions: AcpConfigOption[]): void {
-    entry.rawConfigOptions = rawOptions;
+    const merged = mergeSessionModesIntoConfigOptions(rawOptions, entry.sessionModes);
+    entry.rawConfigOptions = merged;
     entry.configOptions = applyModelVariantFamilies(
-      rawOptions,
+      merged,
       getRuntimeModelVariantFamilies(entry.record.runtimeId),
     );
   }
@@ -971,6 +1029,36 @@ export class SessionManager {
           supportsConfigOptions: entry.configOptions.length > 0,
           supportsModelSwitch: Boolean(meta.modelOption && (meta.modelOption.options?.length ?? 0) > 0),
           supportsThinkingSwitch: Boolean(meta.thinkingOption),
+          supportsModeSwitch: Boolean(meta.modeOption),
+        };
+      }
+      this.repo.updateSessionRecord(entry.record.id, {
+        configSnapshotJson: JSON.stringify(entry.configOptions),
+        capabilitiesJson: entry.capabilities ? JSON.stringify(entry.capabilities) : undefined,
+      });
+      void this.listener.onConfigOrMetaChanged?.(entry.record.id);
+    } else if (event.type === "mode_updated") {
+      if (entry.sessionModes) {
+        entry.sessionModes = {
+          ...entry.sessionModes,
+          currentModeId: event.currentModeId,
+        };
+      }
+      const hasModeOpt = entry.rawConfigOptions.some(
+        (opt) => opt.category === "mode" || opt.configId === "mode",
+      );
+      const updatedRaw = hasModeOpt
+        ? entry.rawConfigOptions.map((opt) =>
+            opt.category === "mode" || opt.configId === "mode"
+              ? { ...opt, currentValue: event.currentModeId }
+              : opt,
+          )
+        : entry.rawConfigOptions;
+      this.setEntryConfigOptions(entry, updatedRaw);
+      if (entry.capabilities) {
+        const meta = extractSessionMeta(entry.configOptions);
+        entry.capabilities = {
+          ...entry.capabilities,
           supportsModeSwitch: Boolean(meta.modeOption),
         };
       }
@@ -1448,12 +1536,24 @@ export class SessionManager {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
     }
 
+    const existingOpt = (
+      entry.rawConfigOptions.length > 0 ? entry.rawConfigOptions : entry.configOptions
+    ).find((opt) => opt.configId === configId);
+    const isModeTarget = existingOpt?.category === "mode" || configId === "mode";
+    const preferSetModeForModeOption = Boolean(
+      entry.sessionModes?.availableModes?.length && !entry.hasNativeModeConfigOption,
+    );
+
     const res = await setConfigOptionCompat(
       entry.handle,
       entry.rawConfigOptions.length > 0 ? entry.rawConfigOptions : entry.configOptions,
       configId,
       value,
-      { runtimeId: entry.record.runtimeId },
+      {
+        runtimeId: entry.record.runtimeId,
+        sessionModes: entry.sessionModes,
+        preferSetModeForModeOption,
+      },
     );
     if (!res.ok) {
       return {
@@ -1462,6 +1562,12 @@ export class SessionManager {
       };
     }
 
+    if (isModeTarget && entry.sessionModes) {
+      entry.sessionModes = {
+        ...entry.sessionModes,
+        currentModeId: String(value),
+      };
+    }
     this.setEntryConfigOptions(entry, res.updatedOptions);
     this.repo.updateSessionRecord(sessionId, {
       configSnapshotJson: JSON.stringify(entry.configOptions),
@@ -1494,15 +1600,23 @@ export class SessionManager {
       return res;
     }
 
-    const hasModeOpt = entry.configOptions.some(
-      (opt) => opt.category === "mode" || opt.configId === "mode",
-    );
-    if (hasModeOpt) {
-      entry.configOptions = entry.configOptions.map((opt) =>
-        opt.category === "mode" || opt.configId === "mode"
-          ? { ...opt, currentValue: modeId }
-          : opt,
-      );
+    if (entry.sessionModes) {
+      entry.sessionModes = {
+        ...entry.sessionModes,
+        currentModeId: modeId,
+      };
+    }
+    const baseOptions = entry.rawConfigOptions.length > 0 ? entry.rawConfigOptions : entry.configOptions;
+    const hasModeOpt = baseOptions.some((opt) => opt.category === "mode" || opt.configId === "mode");
+    const updatedRaw = hasModeOpt
+      ? baseOptions.map((opt) =>
+          opt.category === "mode" || opt.configId === "mode"
+            ? { ...opt, currentValue: modeId }
+            : opt,
+        )
+      : baseOptions;
+    if (hasModeOpt || entry.sessionModes) {
+      this.setEntryConfigOptions(entry, updatedRaw);
       this.repo.updateSessionRecord(sessionId, {
         configSnapshotJson: JSON.stringify(entry.configOptions),
       });
@@ -1564,15 +1678,26 @@ export class SessionManager {
     if (!dbRecord) return null;
     const entry = this.getOrCreateManaged(dbRecord);
 
-    if (entry.client) {
+    if (entry.quotaRefreshInFlight) {
+      return entry.quotaRefreshInFlight;
+    }
+
+    const override = this.config.runtimes.overrides[dbRecord.runtimeId];
+    const task = (async () => {
       const q = await probeQuotaCompat(
-        entry.client as AcpClient,
+        entry.client as AcpClient | null,
         dbRecord.runtimeId,
         entry.handle?.sessionId,
+        { force: true, env: override?.env },
       );
       if (q) {
         entry.quota = q;
-        if (entry.capabilities) entry.capabilities.supportsQuota = true;
+        if (entry.capabilities && !entry.capabilities.supportsQuota) {
+          entry.capabilities = { ...entry.capabilities, supportsQuota: true };
+          this.repo.updateSessionRecord(sessionId, {
+            capabilitiesJson: JSON.stringify(entry.capabilities),
+          });
+        }
         if (q.status === "warning" || q.status === "exhausted") {
           void this.listener.onAsyncAlert?.({
             sessionId,
@@ -1582,8 +1707,15 @@ export class SessionManager {
         }
         return q;
       }
-    }
-    return entry.quota;
+      return entry.quota;
+    })().finally(() => {
+      if (entry.quotaRefreshInFlight === task) {
+        entry.quotaRefreshInFlight = null;
+      }
+    });
+
+    entry.quotaRefreshInFlight = task;
+    return task;
   }
 
   async authenticate(sessionId: string, methodId: string): Promise<Result<void, AppError>> {

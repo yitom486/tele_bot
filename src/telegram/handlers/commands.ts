@@ -1,10 +1,5 @@
 import { InlineKeyboard } from "grammy";
 import { formatCommandPrompt } from "@yitom/acp-client";
-import {
-  checkRuntimeAvailability,
-  listAllRuntimeEntries,
-  resolveRuntimeInfo,
-} from "../../acp/runtime-catalog";
 import { formatRedactedConfigSummary } from "../../config/loader";
 import { buildQuickWorkspaceEntries } from "../../domain/rules";
 import { directoryExistsSync } from "../../webapp/workspace-fs";
@@ -40,12 +35,13 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
   } = hctx;
 
   bot.command(["start", "help"], async (ctx) => {
-    const runtimes = listAllRuntimeEntries(config)
+    const runtimes = sessionManager
+      .listRuntimeCatalog()
       .filter((e) => e.enabled)
-      .map((e) => {
-        const av = checkRuntimeAvailability(e.info.id, config);
-        return `- **${e.info.name}** (\`${e.info.id}\`): ${av?.commandFound ? "已检测到命令" : "未在 PATH 检测到"} · ${av?.authReady ? "凭证就绪" : "待认证"}`;
-      })
+      .map(
+        (av) =>
+          `- **${av.name}** (\`${av.id}\`): ${av.commandFound ? "已检测到命令" : "未在 PATH 检测到"} · ${av.authReady ? "凭证就绪" : "待认证"}`,
+      )
       .join("\n");
 
     const md = [
@@ -77,7 +73,7 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
       `- \`/archive\` — 关闭并归档当前话题会话`,
     ].join("\n");
 
-    const startKb = buildRuntimePickerKeyboard(config, tokens, false);
+    const startKb = buildRuntimePickerKeyboard(sessionManager.listRuntimeCatalog(), tokens, false);
     const webUrl = config.webapp.enabled ? config.webapp.publicUrl.trim() : "";
     if (webUrl.startsWith("https://")) {
       startKb.row().webApp("🖥️ 打开全屏工作台 (Mini App)", webUrl);
@@ -122,7 +118,7 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
     }
 
     if (argRuntime) {
-      const rt = resolveRuntimeInfo(argRuntime, config.runtimes.overrides[argRuntime]);
+      const rt = sessionManager.resolveRuntime(argRuntime);
       if (rt) {
         const uid = getUserId(ctx);
         const quickWorkspaces = uid
@@ -149,7 +145,7 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
       richMessage: { markdown: "### 🚀 新建隔离会话\n请选择要使用的 Agent 运行时：" },
       fallbackPlain: "🚀 新建隔离会话：请选择要使用的 Agent 运行时",
       preferRich: config.telegram.preferRichMessages,
-      replyMarkup: buildRuntimePickerKeyboard(config, tokens, false),
+      replyMarkup: buildRuntimePickerKeyboard(sessionManager.listRuntimeCatalog(), tokens, false),
     });
   });
 
@@ -561,7 +557,7 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
   bot.command("workspace", async (ctx) => {
     const { session } = await resolveCurrentSession(ctx);
     const runtimeId = session?.runtimeId ?? config.runtimes.defaultRuntime;
-    const rt = resolveRuntimeInfo(runtimeId, config.runtimes.overrides[runtimeId]);
+    const rt = sessionManager.resolveRuntime(runtimeId);
     const uid = getUserId(ctx);
     const quickWorkspaces = uid
       ? buildQuickWorkspaceEntries(
@@ -635,7 +631,7 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
   bot.command("auth", async (ctx) => {
     const session = await requireCurrentSession(ctx);
     if (!session) return;
-    const avail = checkRuntimeAvailability(session.runtimeId, config);
+    const avail = sessionManager.listRuntimeCatalog().find((r) => r.id === session.runtimeId);
     const view = sessionManager.getRuntimeView(session.id)!;
     const authMethods = view.capabilities.authMethods ?? [];
     const kb = new InlineKeyboard();

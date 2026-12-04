@@ -320,7 +320,13 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
                     <SelectItem key={rt.id} value={rt.id}>
                       {rt.name} ({rt.id})
                       {rt.supportTier === "experimental" ? " [实验]" : ""}
-                      {rt.commandFound ? "" : " ⚠️"}
+                      {rt.availability === "blocked"
+                        ? " 🚫"
+                        : rt.availability === "needs_auth"
+                          ? " 🔐"
+                          : rt.commandFound
+                            ? ""
+                            : " ⚠️"}
                     </SelectItem>
                   ))}
                 </SelectContent>

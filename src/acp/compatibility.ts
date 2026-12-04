@@ -9,6 +9,7 @@ import {
   parsePromptCapabilities,
   parseResumeSessionSupported,
   pickAllowOptionId,
+  probeRuntimeQuota,
   supportsCodeMode,
   type AcpAgentCapabilities,
   type AcpAgentQuota,
@@ -23,7 +24,13 @@ import {
   type AppError,
   type Result,
 } from "@yitom/acp-client";
+import {
+  formatAcpErrorWithGuidance,
+  formatConfigOptionCurrentLabel,
+} from "../shared/acp-format";
 import { isCodexNativeRuntime, runtimeSupportsQuota } from "./runtime-catalog";
+
+export { formatAcpErrorWithGuidance, formatConfigOptionCurrentLabel };
 
 export interface RuntimeCapabilities {
   runtimeId: string;
@@ -82,15 +89,6 @@ export function findModeConfigOption(options: AcpConfigOption[]): AcpConfigOptio
     options.find((o) => o.category?.toLowerCase() === "mode") ??
     options.find((o) => MODE_ID_REGEX.test(o.configId))
   );
-}
-
-export function formatConfigOptionCurrentLabel(option: AcpConfigOption | undefined): string {
-  if (!option || option.currentValue === undefined || option.currentValue === null) {
-    return "—";
-  }
-  const raw = String(option.currentValue);
-  const matched = option.options?.find((o) => o.value === raw);
-  return matched?.name || raw;
 }
 
 export function extractSessionMeta(rawConfigOptions: unknown): NormalizedSessionMeta {
@@ -329,29 +327,42 @@ export async function logoutCompat(client: AcpClient): Promise<Result<void, AppE
 }
 
 /**
- * Quota probing across runtimes via `AcpClient.getQuota()` (and plugin fallback).
+ * Quota probing across runtimes via `AcpClient.getQuota()` (and `probeRuntimeQuota` fallback when disconnected).
  */
 export async function probeQuotaCompat(
-  client: AcpClient,
+  client: Pick<AcpClient, "getQuota"> | null | undefined,
   runtimeId: string,
   sessionId?: string,
+  options?: { force?: boolean; env?: NodeJS.ProcessEnv; signal?: AbortSignal },
 ): Promise<AcpAgentQuota | null> {
-  if (typeof client.getQuota === "function") {
+  if (client && typeof client.getQuota === "function") {
     try {
-      return await client.getQuota(sessionId);
+      const arg: Parameters<AcpClient["getQuota"]>[0] =
+        options?.force || options?.env || options?.signal
+          ? {
+              ...(sessionId ? { sessionId } : {}),
+              ...(options.force ? { force: true } : {}),
+              ...(options.env ? { env: options.env } : {}),
+              ...(options.signal ? { signal: options.signal } : {}),
+            }
+          : sessionId;
+      return await client.getQuota(arg);
     } catch {
-      // fall through to plugin probe on unexpected client error
+      // fall through to standalone runtime probe on unexpected client error
     }
   }
 
   try {
-    const plugin = DEFAULT_RUNTIME_REGISTRY.resolve(runtimeId);
-    const probed = await plugin.quota?.probeQuota({ sessionId });
-    if (probed) return probed;
+    return await probeRuntimeQuota(runtimeId, {
+      runtimeId,
+      ...(sessionId ? { sessionId } : {}),
+      ...(options?.force ? { force: true } : {}),
+      ...(options?.env ? { env: options.env } : {}),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
   } catch {
-    // ignore runtime probe failure
+    return null;
   }
-  return null;
 }
 
 export function coerceConfigValue(
@@ -374,6 +385,8 @@ export async function setConfigOptionCompat(
   dialectOptions?: {
     runtimeId?: string;
     families?: AcpModelVariantFamilies;
+    sessionModes?: AcpSessionModes;
+    preferSetModeForModeOption?: boolean;
   },
 ): Promise<{
   ok: boolean;
@@ -426,13 +439,42 @@ export async function setConfigOptionCompat(
 
   const target = parsed.find((o) => o.configId === effectiveConfigId);
   const coerced = coerceConfigValue(target, effectiveRawValue);
+  const isModeOption = target?.category === "mode" || effectiveConfigId === "mode";
+  const maybeSetMode = (handle as AcpSessionHandle & {
+    setMode?: (modeId: string) => Promise<Result<unknown, AppError>>;
+  }).setMode;
+
+  const applyModeUpdate = (modeId: string): AcpConfigOption[] => {
+    const updated = parsed.map((opt) =>
+      opt.configId === effectiveConfigId ? { ...opt, currentValue: modeId } : opt,
+    );
+    if (dialectOptions?.sessionModes) {
+      return mergeSessionModesIntoConfigOptions(updated, {
+        ...dialectOptions.sessionModes,
+        currentModeId: modeId,
+      });
+    }
+    return updated;
+  };
+
+  // Native transports (CodexAppServerTransport / ClaudeStreamJsonTransport) expose `modes` separately
+  // and silently NO-OP `configId === "mode"` in `session/set_config_option`, so route via `setMode` first.
+  if (isModeOption && dialectOptions?.preferSetModeForModeOption && typeof maybeSetMode === "function") {
+    const modeRes = await maybeSetMode.call(handle, String(coerced));
+    if (modeRes.ok) {
+      return { ok: true, updatedOptions: applyModeUpdate(String(coerced)) };
+    }
+    if (modeRes.error.code !== "ACP_UNSUPPORTED" && modeRes.error.rpcCode !== -32601) {
+      return {
+        ok: false,
+        error: modeRes.error.message,
+        updatedOptions: parsed,
+      };
+    }
+  }
 
   const res = await handle.setConfigOption(effectiveConfigId, coerced);
   if (!res.ok) {
-    const isModeOption = target?.category === "mode" || effectiveConfigId === "mode";
-    const maybeSetMode = (handle as AcpSessionHandle & {
-      setMode?: (modeId: string) => Promise<Result<unknown, AppError>>;
-    }).setMode;
     if (
       (res.error.code === "ACP_UNSUPPORTED" || res.error.rpcCode === -32601) &&
       isModeOption &&
@@ -440,10 +482,7 @@ export async function setConfigOptionCompat(
     ) {
       const modeRes = await maybeSetMode.call(handle, String(coerced));
       if (modeRes.ok) {
-        const updated = parsed.map((opt) =>
-          opt.configId === effectiveConfigId ? { ...opt, currentValue: String(coerced) } : opt,
-        );
-        return { ok: true, updatedOptions: updated };
+        return { ok: true, updatedOptions: applyModeUpdate(String(coerced)) };
       }
     }
     return {
@@ -457,7 +496,10 @@ export async function setConfigOptionCompat(
   if (respObj && Array.isArray(respObj.configOptions)) {
     return {
       ok: true,
-      updatedOptions: parseAcpConfigOptions(respObj.configOptions),
+      updatedOptions: mergeSessionModesIntoConfigOptions(
+        respObj.configOptions,
+        dialectOptions?.sessionModes,
+      ),
     };
   }
 
@@ -465,7 +507,10 @@ export async function setConfigOptionCompat(
   const updated = parsed.map((opt) =>
     opt.configId === effectiveConfigId ? { ...opt, currentValue: coerced } : opt,
   );
-  return { ok: true, updatedOptions: updated };
+  return {
+    ok: true,
+    updatedOptions: mergeSessionModesIntoConfigOptions(updated, dialectOptions?.sessionModes),
+  };
 }
 
 /** Pick an allow option ID from an ACP `session/request_permission` payload. */
@@ -525,24 +570,4 @@ export function extractTextFromContent(content: unknown): string {
     if (rec.content !== undefined) return extractTextFromContent(rec.content);
   }
   return "";
-}
-
-const NEXT_ACTION_HINTS: Partial<Record<NonNullable<AppError["nextAction"]>, string>> = {
-  authenticate: "请执行 /auth 重新认证后重试",
-  check_runtime: "请检查对应运行时 CLI 安装、登录状态或配置",
-  check_mcp: "请检查该运行时配置的 MCP 服务状态",
-  check_session: "请检查当前会话状态或尝试重连",
-  open_new_session: "原会话无法继续，可发送 /new 开启新会话",
-  connect: "会话尚未连接，请重连后重试",
-  wait: "服务暂时繁忙，请稍后重试",
-};
-
-/**
- * Append concise actionable guidance from `@yitom/acp-client@^0.3.1` structured `AppError.nextAction`.
- */
-export function formatAcpErrorWithGuidance(error: AppError): string {
-  const base = error.message?.trim() || error.code;
-  const hint = error.nextAction ? NEXT_ACTION_HINTS[error.nextAction] : undefined;
-  if (!hint || base.includes(hint)) return base;
-  return `${base}（${hint}）`;
 }

@@ -195,6 +195,15 @@ describe("Hexagonal Architecture dependency boundaries", () => {
     ]);
   });
 
+  test("src/telegram/* remains decoupled from src/acp/*, src/server/*, src/bootstrap/*, and hono", () => {
+    assertNoForbiddenImports("telegram", [
+      "hono",
+      "src/acp",
+      "src/server",
+      "src/bootstrap",
+    ]);
+  });
+
   test("src/application/* contains zero references to config.telegram or t.me/ links", () => {
     const appFiles = collectTsFiles(join(SRC_ROOT, "application"));
     expect(appFiles.length).toBeGreaterThan(0);
