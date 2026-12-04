@@ -1928,17 +1928,29 @@ export class SessionManager {
     }
   }
 
+  private readonly localSessionsCache = new Map<
+    string,
+    {
+      expiresAt: number;
+      items: RawLocalRuntimeSessionItem[];
+      status: LocalRuntimeDiscoveryStatusDto;
+    }
+  >();
+
   async listLocalSessions(options: {
     runtimeId?: string;
     cwd?: string;
     cwds?: string[];
     limitPerRuntime?: number;
+    forceRefresh?: boolean;
   } = {}): Promise<ListLocalSessionsPortResult> {
     const targetRuntimeIds = options.runtimeId
       ? [options.runtimeId]
       : [...new Set(this.config.runtimes.enabled)];
     const limitPerRuntime = Math.min(Math.max(options.limitPerRuntime ?? 30, 1), 100);
-    const probeTimeoutMs = Math.min(this.config.session.requestTimeoutMs, 15_000);
+    const isSingleRuntime = targetRuntimeIds.length === 1;
+    const probeTimeoutMs = isSingleRuntime ? 10_000 : 6_000;
+    const CACHE_TTL_MS = 30_000;
 
     const probeOneRuntime = async (
       runtimeId: string,
@@ -1953,6 +1965,14 @@ export class SessionManager {
           items: [],
           status: { runtimeId, runtimeName, status: "unavailable", count: 0, error: "未知运行时" },
         };
+      }
+
+      const cacheKey = `${runtimeId}|${options.cwd ?? "__all__"}`;
+      if (!options.forceRefresh) {
+        const cached = this.localSessionsCache.get(cacheKey);
+        if (cached && Date.now() < cached.expiresAt) {
+          return { items: cached.items, status: cached.status };
+        }
       }
 
       // Reuse an existing connected client for this runtime when available (zero-spawn fast path),
@@ -1986,141 +2006,186 @@ export class SessionManager {
       }
 
       let tempClient: AcpClientLike | null = null;
-      try {
-        let client = reusableClient;
-        if (!client) {
-          const override = this.config.runtimes.overrides[runtimeId];
-          const probeCwd =
-            options.cwd ?? options.cwds?.[0] ?? this.config.workspaces.defaultWorkspace;
-          tempClient = this.clientFactory({
-            runtime: runtimeInfo,
-            workspaceRoot: probeCwd,
-            processScopeKey: `tele_bot:list:${runtimeId}:${crypto.randomUUID().slice(0, 8)}`,
-            dataDir: this.config.session.dataDir,
-            clientInfo: { name: "tele_bot", version: "0.1.0" },
-            proxy: override?.proxy,
-            env: acpClientEnvWithGatewaySecretsRemoved(override?.env, process.env),
-            requestTimeoutMs: probeTimeoutMs,
-          });
-          const connectRes = await tempClient.connect();
-          if (!connectRes.ok) {
-            return {
-              items: [],
-              status: {
-                runtimeId,
-                runtimeName,
-                status: "error",
-                count: 0,
-                error: connectRes.error.message,
-              },
-            };
-          }
-          client = tempClient;
-        }
-
-        if (typeof client.listSessions !== "function") {
-          return {
-            items: [],
-            status: { runtimeId, runtimeName, status: "unsupported", count: 0 },
-          };
-        }
-
-        const deduped = new Map<string, RawLocalRuntimeSessionItem>();
-        const collectPage = (page: AcpSessionPage, fallbackCwd: string) => {
-          for (const s of page.sessions ?? []) {
-            if (!s?.sessionId) continue;
-            if (deduped.has(s.sessionId)) continue;
-            deduped.set(s.sessionId, {
-              runtimeId,
-              runtimeName,
-              acpSessionId: s.sessionId,
-              cwd: s.cwd || fallbackCwd,
-              title: s.title ?? null,
-              updatedAt: s.updatedAt ?? null,
+      let timedOut = false;
+      const runProbe = async (): Promise<{
+        items: RawLocalRuntimeSessionItem[];
+        status: LocalRuntimeDiscoveryStatusDto;
+      }> => {
+        try {
+          let client = reusableClient;
+          if (!client) {
+            const override = this.config.runtimes.overrides[runtimeId];
+            const probeCwd =
+              options.cwd ?? options.cwds?.[0] ?? this.config.workspaces.defaultWorkspace;
+            tempClient = this.clientFactory({
+              runtime: runtimeInfo,
+              workspaceRoot: probeCwd,
+              processScopeKey: `tele_bot:list:${runtimeId}:${crypto.randomUUID().slice(0, 8)}`,
+              dataDir: this.config.session.dataDir,
+              clientInfo: { name: "tele_bot", version: "0.1.0" },
+              proxy: override?.proxy,
+              env: acpClientEnvWithGatewaySecretsRemoved(override?.env, process.env),
+              requestTimeoutMs: probeTimeoutMs,
             });
+            const connectRes = await tempClient.connect();
+            if (timedOut) {
+              return {
+                items: [],
+                status: { runtimeId, runtimeName, status: "error", count: 0, error: "探测超时" },
+              };
+            }
+            if (!connectRes.ok) {
+              return {
+                items: [],
+                status: {
+                  runtimeId,
+                  runtimeName,
+                  status: "error",
+                  count: 0,
+                  error: connectRes.error.message,
+                },
+              };
+            }
+            client = tempClient;
           }
-        };
 
-        const queryCwds = options.cwd
-          ? [options.cwd]
-          : [...new Set((options.cwds ?? []).filter(Boolean))].slice(0, 6);
-
-        if (options.cwd) {
-          const listed = await client.listSessions({ cwd: options.cwd });
-          if (!listed.ok) {
-            const unsupported = listed.error.code === "ACP_UNSUPPORTED";
-            return {
-              items: [],
-              status: {
-                runtimeId,
-                runtimeName,
-                status: unsupported ? "unsupported" : "error",
-                count: 0,
-                ...(unsupported ? {} : { error: listed.error.message }),
-              },
-            };
-          }
-          collectPage(listed.value, options.cwd);
-        } else {
-          // Global "all recent" scope: try unfiltered session/list first (Antigravity / Codex support it).
-          const globalRes = await client.listSessions({});
-          if (globalRes.ok) {
-            collectPage(globalRes.value, this.config.workspaces.defaultWorkspace);
-          } else if (globalRes.error.code === "ACP_UNSUPPORTED") {
+          if (typeof client.listSessions !== "function") {
             return {
               items: [],
               status: { runtimeId, runtimeName, status: "unsupported", count: 0 },
             };
           }
 
-          // For runtimes partitioned per-cwd (like Claude) or if unfiltered returned sparse results,
-          // also aggregate across known recent/configured workspaces on the same client.
-          if (deduped.size === 0 && queryCwds.length > 0) {
-            let lastErr: string | undefined = globalRes.ok ? undefined : globalRes.error.message;
-            let anyOk = globalRes.ok;
-            for (const dir of queryCwds) {
-              const res = await client.listSessions({ cwd: dir });
-              if (res.ok) {
-                anyOk = true;
-                collectPage(res.value, dir);
-              } else if (res.error.code === "ACP_UNSUPPORTED") {
-                return {
-                  items: [],
-                  status: { runtimeId, runtimeName, status: "unsupported", count: 0 },
-                };
-              } else {
-                lastErr = res.error.message;
-              }
+          const deduped = new Map<string, RawLocalRuntimeSessionItem>();
+          const collectPage = (page: AcpSessionPage, fallbackCwd: string) => {
+            for (const s of page.sessions ?? []) {
+              if (!s?.sessionId) continue;
+              if (deduped.has(s.sessionId)) continue;
+              deduped.set(s.sessionId, {
+                runtimeId,
+                runtimeName,
+                acpSessionId: s.sessionId,
+                cwd: s.cwd || fallbackCwd,
+                title: s.title ?? null,
+                updatedAt: s.updatedAt ?? null,
+              });
             }
-            if (!anyOk && lastErr) {
+          };
+
+          const queryCwds = options.cwd
+            ? [options.cwd]
+            : [...new Set((options.cwds ?? []).filter(Boolean))].slice(0, 6);
+
+          if (options.cwd) {
+            const listed = await client.listSessions({ cwd: options.cwd });
+            if (!listed.ok) {
+              const unsupported = listed.error.code === "ACP_UNSUPPORTED";
               return {
                 items: [],
-                status: { runtimeId, runtimeName, status: "error", count: 0, error: lastErr },
+                status: {
+                  runtimeId,
+                  runtimeName,
+                  status: unsupported ? "unsupported" : "error",
+                  count: 0,
+                  ...(unsupported ? {} : { error: listed.error.message }),
+                },
               };
             }
+            collectPage(listed.value, options.cwd);
+          } else {
+            const globalRes = await client.listSessions({});
+            if (globalRes.ok) {
+              collectPage(globalRes.value, this.config.workspaces.defaultWorkspace);
+            } else if (globalRes.error.code === "ACP_UNSUPPORTED") {
+              return {
+                items: [],
+                status: { runtimeId, runtimeName, status: "unsupported", count: 0 },
+              };
+            }
+
+            if (deduped.size === 0 && queryCwds.length > 0) {
+              let lastErr: string | undefined = globalRes.ok ? undefined : globalRes.error.message;
+              let anyOk = globalRes.ok;
+              for (const dir of queryCwds) {
+                if (timedOut) break;
+                const res = await client.listSessions({ cwd: dir });
+                if (res.ok) {
+                  anyOk = true;
+                  collectPage(res.value, dir);
+                } else if (res.error.code === "ACP_UNSUPPORTED") {
+                  return {
+                    items: [],
+                    status: { runtimeId, runtimeName, status: "unsupported", count: 0 },
+                  };
+                } else {
+                  lastErr = res.error.message;
+                }
+              }
+              if (!anyOk && lastErr) {
+                return {
+                  items: [],
+                  status: { runtimeId, runtimeName, status: "error", count: 0, error: lastErr },
+                };
+              }
+            }
+          }
+
+          const items = [...deduped.values()].slice(0, limitPerRuntime);
+          const result = {
+            items,
+            status: { runtimeId, runtimeName, status: "ok" as const, count: items.length },
+          };
+          this.localSessionsCache.set(cacheKey, {
+            expiresAt: Date.now() + CACHE_TTL_MS,
+            ...result,
+          });
+          return result;
+        } catch (err) {
+          return {
+            items: [],
+            status: {
+              runtimeId,
+              runtimeName,
+              status: "error",
+              count: 0,
+              error: err instanceof Error ? err.message : String(err),
+            },
+          };
+        } finally {
+          if (tempClient) {
+            await tempClient.disconnect("listSessions complete").catch(() => undefined);
           }
         }
+      };
 
-        const items = [...deduped.values()].slice(0, limitPerRuntime);
-        return {
-          items,
-          status: { runtimeId, runtimeName, status: "ok", count: items.length },
-        };
-      } catch (err) {
-        return {
-          items: [],
-          status: {
-            runtimeId,
-            runtimeName,
-            status: "error",
-            count: 0,
-            error: err instanceof Error ? err.message : String(err),
-          },
-        };
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const timeoutPromise = new Promise<{
+        items: RawLocalRuntimeSessionItem[];
+        status: LocalRuntimeDiscoveryStatusDto;
+      }>((resolve) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          if (tempClient) {
+            void tempClient.disconnect("listSessions timeout").catch(() => undefined);
+          }
+          resolve({
+            items: [],
+            status: {
+              runtimeId,
+              runtimeName,
+              status: "error",
+              count: 0,
+              error: `探测超时 (${Math.round(probeTimeoutMs / 1000)}s)`,
+            },
+          });
+        }, probeTimeoutMs);
+        timer.unref?.();
+      });
+
+      try {
+        return await Promise.race([runProbe(), timeoutPromise]);
       } finally {
-        if (tempClient) {
-          await tempClient.disconnect("listSessions complete").catch(() => undefined);
-        }
+        if (timer) clearTimeout(timer);
       }
     };
 

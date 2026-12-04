@@ -196,6 +196,7 @@ export interface AgentRuntimePort {
     cwd?: string;
     cwds?: string[];
     limitPerRuntime?: number;
+    forceRefresh?: boolean;
   }): Promise<ListLocalSessionsPortResult>;
   listRuntimeCatalog(): RuntimeEntryDto[];
   resolveRuntime(runtimeId: string): RuntimeBasicInfo | null;

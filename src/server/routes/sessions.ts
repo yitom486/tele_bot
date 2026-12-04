@@ -120,10 +120,12 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     const scope = rawScope === "all" ? "all" : "workspace";
     const workspacePath = c.req.query("workspacePath")?.trim() || undefined;
     const runtimeId = c.req.query("runtimeId")?.trim() || undefined;
+    const forceRefresh = c.req.query("refresh") === "1";
     const data = await sessionUseCases.listLocalSessions(user.principalId, {
       scope,
       workspacePath,
       runtimeId,
+      forceRefresh,
     });
     return c.json(data);
   });

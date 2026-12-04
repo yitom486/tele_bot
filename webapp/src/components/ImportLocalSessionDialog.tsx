@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
   Clock,
@@ -18,7 +18,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
@@ -50,6 +49,7 @@ export interface ImportLocalSessionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentWorkspacePath?: string;
+  defaultRuntimeId?: string;
   runtimes: RuntimeEntry[];
   isImporting: boolean;
   importError?: string | null;
@@ -61,6 +61,7 @@ export function ImportLocalSessionDialog({
   open,
   onOpenChange,
   currentWorkspacePath,
+  defaultRuntimeId,
   runtimes,
   isImporting,
   importError,
@@ -70,9 +71,16 @@ export function ImportLocalSessionDialog({
   const [scope, setScope] = useState<LocalSessionScope>(
     currentWorkspacePath ? "workspace" : "all",
   );
-  const [runtimeFilter, setRuntimeFilter] = useState<string>("__all__");
+  const [runtimeFilter, setRuntimeFilter] = useState<string>(defaultRuntimeId || "__all__");
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [searchText, setSearchText] = useState("");
   const [importingKey, setImportingKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setRuntimeFilter((prev) => (prev ? prev : defaultRuntimeId || "__all__"));
+    }
+  }, [open, defaultRuntimeId]);
 
   const enabledRuntimes = useMemo(
     () => runtimes.filter((r) => r.enabled),
@@ -84,6 +92,7 @@ export function ImportLocalSessionDialog({
     scope,
     workspacePath: currentWorkspacePath,
     runtimeId: runtimeFilter === "__all__" ? undefined : runtimeFilter,
+    refreshNonce,
   });
 
   const filteredItems = useMemo(() => {
@@ -113,21 +122,21 @@ export function ImportLocalSessionDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[85dvh] flex flex-col">
-        <DialogHeader>
+      <DialogContent className="max-w-lg h-[82dvh] max-h-[88dvh] flex flex-col overflow-hidden">
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2 text-base">
             <Download className="size-4 text-primary" />
             <span>轻导入本地会话</span>
           </DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-2.5 flex-1 min-h-0 flex flex-col">
-          <p className="text-[11px] text-muted-foreground leading-relaxed">
-            仅绑定本地会话 ID，不抢占桌面端写锁；导入后发消息时才按需恢复上下文。
+        <div className="space-y-2.5 flex-1 min-h-0 flex flex-col overflow-hidden">
+          <p className="shrink-0 text-[11px] text-muted-foreground leading-relaxed">
+            仅绑定本地会话 ID，不抢占桌面端写锁；默认只扫当前运行时（极速），可按需切换「全部运行时」。
           </p>
 
           {/* Scope switcher + runtime filter + refresh */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="shrink-0 flex flex-wrap items-center gap-1.5">
             <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
               <Button
                 type="button"
@@ -189,7 +198,7 @@ export function ImportLocalSessionDialog({
               title="重新扫描本地会话"
               onClick={() => {
                 haptic("light");
-                void query.refetch();
+                setRefreshNonce((n) => n + 1);
               }}
             >
               <RefreshCw className={`size-3.5 ${query.isFetching ? "animate-spin" : ""}`} />
@@ -197,7 +206,7 @@ export function ImportLocalSessionDialog({
           </div>
 
           {/* Search input */}
-          <div className="relative">
+          <div className="shrink-0 relative">
             <Search className="size-3.5 absolute left-2.5 top-2.5 text-muted-foreground" />
             <Input
               className="pl-8 h-8 text-xs"
@@ -209,7 +218,7 @@ export function ImportLocalSessionDialog({
 
           {/* Runtime discovery status strip */}
           {query.data && query.data.runtimes.length > 0 && (
-            <div className="flex flex-wrap gap-1">
+            <div className="shrink-0 flex flex-wrap gap-1">
               {query.data.runtimes.map((rt) => (
                 <Badge
                   key={rt.runtimeId}
@@ -240,8 +249,8 @@ export function ImportLocalSessionDialog({
             </div>
           )}
 
-          {/* Session results */}
-          <ScrollArea className="flex-1 min-h-[200px] max-h-[48dvh] pr-1">
+          {/* Session results — native touch-friendly scroll container */}
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y pr-1">
             {query.isLoading ? (
               <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
                 <Loader2 className="size-4 animate-spin text-primary" />
@@ -343,7 +352,7 @@ export function ImportLocalSessionDialog({
                 })}
               </div>
             )}
-          </ScrollArea>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

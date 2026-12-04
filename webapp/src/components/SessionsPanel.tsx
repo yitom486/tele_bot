@@ -614,6 +614,13 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
             (s) => s.id === selectedSessionId,
           )?.workspaceRoot ?? workspaces?.defaultWorkspace
         }
+        defaultRuntimeId={
+          (sessionsQuery.data ?? bootstrap.data?.sessions ?? []).find(
+            (s) => s.id === selectedSessionId,
+          )?.runtimeId ??
+          runtimes.find((r) => r.isDefault)?.id ??
+          runtimes[0]?.id
+        }
         runtimes={runtimes}
         isImporting={importLocalSession.isPending}
         importError={importLocalSession.error?.message ?? null}

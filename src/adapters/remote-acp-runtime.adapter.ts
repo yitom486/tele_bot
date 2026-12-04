@@ -403,6 +403,7 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
     cwd?: string;
     cwds?: string[];
     limitPerRuntime?: number;
+    forceRefresh?: boolean;
   }): Promise<ListLocalSessionsPortResult> {
     return this.call<ListLocalSessionsPortResult>(
       "listLocalSessions",

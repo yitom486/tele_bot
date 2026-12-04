@@ -118,10 +118,12 @@ export const api = {
     scope: LocalSessionScope;
     workspacePath?: string;
     runtimeId?: string;
+    refresh?: boolean;
   }) => {
     const qs = new URLSearchParams({ scope: params.scope });
     if (params.workspacePath) qs.set("workspacePath", params.workspacePath);
     if (params.runtimeId) qs.set("runtimeId", params.runtimeId);
+    if (params.refresh) qs.set("refresh", "1");
     return apiFetch<ListLocalSessionsResponse>(`/api/sessions/local?${qs.toString()}`);
   },
   importLocalSession: (payload: {

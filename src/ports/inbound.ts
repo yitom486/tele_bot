@@ -178,6 +178,7 @@ export interface SessionUseCases {
       scope?: LocalSessionScopeDto;
       workspacePath?: string;
       runtimeId?: string;
+      forceRefresh?: boolean;
     },
   ): Promise<ListLocalSessionsResponseDto>;
   importLocalSession(params: ImportLocalSessionParams): Promise<ImportLocalSessionResult>;

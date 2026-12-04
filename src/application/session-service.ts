@@ -536,6 +536,7 @@ export class SessionService implements SessionUseCases {
       scope?: LocalSessionScopeDto;
       workspacePath?: string;
       runtimeId?: string;
+      forceRefresh?: boolean;
     } = {},
   ): Promise<ListLocalSessionsResponseDto> {
     const { config, repo, runtime, workspace } = this.deps;
@@ -594,6 +595,7 @@ export class SessionService implements SessionUseCases {
       cwd: scope === "workspace" ? resolvedWorkspacePath ?? undefined : undefined,
       cwds: scope === "all" ? candidateCwds : undefined,
       limitPerRuntime: 30,
+      forceRefresh: Boolean(options.forceRefresh),
     });
 
     const now = Date.now();

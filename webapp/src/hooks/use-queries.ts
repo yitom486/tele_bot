@@ -397,6 +397,7 @@ export function useLocalSessions(params: {
   scope: "workspace" | "all";
   workspacePath?: string;
   runtimeId?: string;
+  refreshNonce?: number;
 }) {
   return useQuery({
     queryKey: [
@@ -404,14 +405,16 @@ export function useLocalSessions(params: {
       params.scope,
       params.scope === "workspace" ? params.workspacePath ?? "" : "",
       params.runtimeId ?? "",
+      params.refreshNonce ?? 0,
     ],
     queryFn: () =>
       api.listLocalSessions({
         scope: params.scope,
         workspacePath: params.scope === "workspace" ? params.workspacePath : undefined,
         runtimeId: params.runtimeId || undefined,
+        refresh: Boolean(params.refreshNonce && params.refreshNonce > 0),
       }),
     enabled: params.enabled,
-    staleTime: 10_000,
+    staleTime: 25_000,
   });
 }

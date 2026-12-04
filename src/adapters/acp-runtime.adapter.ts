@@ -27,6 +27,7 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
     cwd?: string;
     cwds?: string[];
     limitPerRuntime?: number;
+    forceRefresh?: boolean;
   }): Promise<ListLocalSessionsPortResult> {
     return this.sessionManager.listLocalSessions(options);
   }

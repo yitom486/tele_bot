@@ -578,6 +578,7 @@ export class AcpWorkerServer {
             cwds: Array.isArray(p.cwds) ? (p.cwds as string[]) : undefined,
             limitPerRuntime:
               typeof p.limitPerRuntime === "number" ? p.limitPerRuntime : undefined,
+            forceRefresh: Boolean(p.forceRefresh),
           });
           break;
         case "getRuntimeView":
