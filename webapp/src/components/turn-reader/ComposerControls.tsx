@@ -14,6 +14,7 @@ import {
 import { QueueStrip } from "@/components/turn-reader/QueueStrip";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
 import { SlashCommandMenu } from "@/components/turn-reader/SlashCommandMenu";
+import { TeleBotToolCard } from "@/components/turn-reader/TeleBotToolCard";
 import { toCreateAttachment } from "@/lib/attachment-adapter";
 import { haptic } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -393,6 +394,7 @@ export const StableComposerTop: FC = () => (
 export const THREAD_COMPONENTS = {
   Welcome: TeleBotWelcome,
   Indicator: StableLiveTurnIndicator,
+  ToolFallback: TeleBotToolCard,
   ComposerExtra: StableComposerExtra,
   ComposerTop: StableComposerTop,
   ComposerBusyActions: StableComposerBusyActions,

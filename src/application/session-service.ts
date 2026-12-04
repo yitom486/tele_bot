@@ -73,14 +73,23 @@ export function compactTurnForBootstrap(
 
   let changed = false;
   const compacted = (parsed as ToolTraceItemDto[]).map((item) => {
-    if (item && typeof item.detail === "string" && item.detail.length > maxToolDetailChars) {
+    if (!item) return item;
+    let next = item;
+    if (typeof item.detail === "string" && item.detail.length > maxToolDetailChars) {
       changed = true;
-      return {
-        ...item,
+      next = {
+        ...next,
         detail: `${item.detail.slice(0, maxToolDetailChars)}\n… (已折叠，完整内容请查看回合详情)`,
       };
     }
-    return item;
+    if (typeof item.diffPreview === "string" && item.diffPreview.length > maxToolDetailChars) {
+      changed = true;
+      next = {
+        ...next,
+        diffPreview: `${item.diffPreview.slice(0, maxToolDetailChars)}\n… (diff 已截断)`,
+      };
+    }
+    return next;
   });
 
   return changed ? { ...turn, toolsJson: JSON.stringify(compacted) } : turn;

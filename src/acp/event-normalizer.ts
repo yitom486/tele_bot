@@ -133,6 +133,167 @@ function formatNormalizedRawOutput(rawOutput: unknown): string | undefined {
   }
 }
 
+const MAX_DIFF_PREVIEW_CHARS = 2400;
+const MAX_DIFF_SIDE_LINES = 24;
+
+function buildCompactDiffPreview(oldText?: string, newText?: string): string | undefined {
+  if (typeof oldText !== "string" && typeof newText !== "string") return undefined;
+  const oldLines = typeof oldText === "string" && oldText.length > 0 ? oldText.split("\n") : [];
+  const newLines = typeof newText === "string" && newText.length > 0 ? newText.split("\n") : [];
+  if (oldLines.length === 0 && newLines.length === 0) return undefined;
+
+  // Trim shared prefix/suffix lines so edits highlight only the changed hunk
+  let prefix = 0;
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const removed = oldLines.slice(prefix, oldLines.length - suffix);
+  const added = newLines.slice(prefix, newLines.length - suffix);
+  if (removed.length === 0 && added.length === 0) return undefined;
+
+  const out: string[] = [];
+  if (prefix > 0) {
+    out.push(`@@ -${prefix + 1},${removed.length} +${prefix + 1},${added.length} @@`);
+  }
+  for (const line of removed.slice(0, MAX_DIFF_SIDE_LINES)) {
+    out.push(`-${line}`);
+  }
+  if (removed.length > MAX_DIFF_SIDE_LINES) {
+    out.push(`… (-${removed.length - MAX_DIFF_SIDE_LINES} more lines)`);
+  }
+  for (const line of added.slice(0, MAX_DIFF_SIDE_LINES)) {
+    out.push(`+${line}`);
+  }
+  if (added.length > MAX_DIFF_SIDE_LINES) {
+    out.push(`… (+${added.length - MAX_DIFF_SIDE_LINES} more lines)`);
+  }
+
+  const joined = out.join("\n").trim();
+  return joined ? joined.slice(0, MAX_DIFF_PREVIEW_CHARS) : undefined;
+}
+
+function firstStringField(rec: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
+interface ExtractedToolMeta {
+  command?: string;
+  exitCode?: number;
+  filePath?: string;
+  diffPreview?: string;
+}
+
+function extractToolMeta(update: Record<string, unknown>): ExtractedToolMeta {
+  let command: string | undefined;
+  let exitCode: number | undefined;
+  let filePath: string | undefined;
+  let diffPreview: string | undefined;
+
+  if (Array.isArray(update.content)) {
+    for (const block of update.content) {
+      if (!block || typeof block !== "object") continue;
+      const b = block as Record<string, unknown>;
+      if (b.type === "diff") {
+        if (!filePath && typeof b.path === "string" && b.path.trim()) {
+          filePath = b.path.trim();
+        }
+        if (!diffPreview) {
+          diffPreview =
+            typeof b.diff === "string" && b.diff.trim()
+              ? b.diff.trim().slice(0, MAX_DIFF_PREVIEW_CHARS)
+              : buildCompactDiffPreview(
+                  typeof b.oldText === "string" ? b.oldText : undefined,
+                  typeof b.newText === "string" ? b.newText : undefined,
+                );
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(update.locations) && !filePath) {
+    for (const loc of update.locations) {
+      if (loc && typeof loc === "object") {
+        const p = firstStringField(loc as Record<string, unknown>, ["path", "filePath", "uri"]);
+        if (p) {
+          filePath = p.replace(/^file:\/\//, "");
+          break;
+        }
+      }
+    }
+  }
+
+  if (update.rawInput && typeof update.rawInput === "object" && !Array.isArray(update.rawInput)) {
+    const inp = update.rawInput as Record<string, unknown>;
+    command = firstStringField(inp, ["command", "CommandLine", "cmd"]);
+    if (!filePath) {
+      filePath = firstStringField(inp, [
+        "path",
+        "Path",
+        "filePath",
+        "file_path",
+        "TargetFile",
+        "target_file",
+      ]);
+    }
+    if (!diffPreview) {
+      const oldText = firstStringField(inp, [
+        "old_string",
+        "oldText",
+        "oldString",
+        "Target",
+        "TargetContent",
+      ]);
+      const newText = firstStringField(inp, [
+        "new_string",
+        "newText",
+        "newString",
+        "Replacement",
+        "ReplacementContent",
+      ]);
+      if (oldText !== undefined || newText !== undefined) {
+        diffPreview = buildCompactDiffPreview(oldText, newText);
+      } else if (typeof inp.patch === "string" && inp.patch.trim()) {
+        diffPreview = inp.patch.trim().slice(0, MAX_DIFF_PREVIEW_CHARS);
+      }
+    }
+  }
+
+  if (update.rawOutput && typeof update.rawOutput === "object" && !Array.isArray(update.rawOutput)) {
+    const out = update.rawOutput as Record<string, unknown>;
+    if (typeof out.exitCode === "number") exitCode = out.exitCode;
+    else if (typeof out.exit_code === "number") exitCode = out.exit_code;
+    if (!diffPreview && typeof out.diff === "string" && out.diff.trim()) {
+      diffPreview = out.diff.trim().slice(0, MAX_DIFF_PREVIEW_CHARS);
+    }
+  }
+
+  return {
+    ...(command ? { command: command.slice(0, 400) } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(filePath ? { filePath: filePath.slice(0, 400) } : {}),
+    ...(diffPreview ? { diffPreview } : {}),
+  };
+}
+
 function extractToolDetail(update: Record<string, unknown>): string | undefined {
   const parts: string[] = [];
   if (Array.isArray(update.content)) {
@@ -196,6 +357,7 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
       const rawTitle = typeof u.title === "string" ? u.title : "Tool Call";
       const { title, overflowDetail } = compactToolTitle(rawTitle);
       const detail = extractToolDetail(u) ?? overflowDetail;
+      const meta = extractToolMeta(u);
       return {
         type: "tool_call",
         sessionId,
@@ -204,6 +366,7 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
         kind: typeof u.kind === "string" ? u.kind : undefined,
         status: typeof u.status === "string" ? u.status : "pending",
         ...(detail ? { detail } : {}),
+        ...meta,
         rawInput: u.rawInput,
       };
     }
@@ -212,6 +375,7 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
       const toolCallId = typeof u.toolCallId === "string" ? u.toolCallId : String(u.id ?? "");
       const compacted = typeof u.title === "string" ? compactToolTitle(u.title) : null;
       const detailDelta = extractRawOutputDelta(u);
+      const meta = extractToolMeta(u);
       return {
         type: "tool_call_update",
         sessionId,
@@ -222,6 +386,7 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
         ...(detailDelta
           ? { detailDelta }
           : { detail: extractToolDetail(u) ?? compacted?.overflowDetail }),
+        ...meta,
       };
     }
 

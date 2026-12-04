@@ -325,6 +325,10 @@ export type NormalizedAgentEvent =
       kind?: string;
       status: string;
       detail?: string;
+      command?: string;
+      exitCode?: number;
+      filePath?: string;
+      diffPreview?: string;
       rawInput?: unknown;
     }
   | {
@@ -336,6 +340,10 @@ export type NormalizedAgentEvent =
       status?: string;
       detail?: string;
       detailDelta?: string;
+      command?: string;
+      exitCode?: number;
+      filePath?: string;
+      diffPreview?: string;
     }
   | {
       type: "plan_update";

@@ -393,6 +393,12 @@ export interface WorkspaceGitDiffDto {
   truncated: boolean;
 }
 
+export interface PlanEntryDto {
+  content: string;
+  status: string;
+  priority?: string;
+}
+
 export interface ToolTraceItemDto {
   id: string;
   title: string;
@@ -400,6 +406,10 @@ export interface ToolTraceItemDto {
   status: string;
   approvalNote?: string;
   detail?: string;
+  command?: string;
+  exitCode?: number;
+  filePath?: string;
+  diffPreview?: string;
 }
 
 export interface LiveStreamDeltaDto {
@@ -419,6 +429,7 @@ export interface LiveStreamDeltaDto {
   toolCount: number;
   /** Omitted on compact incremental text/thought frames when tools have not changed. */
   tools?: ToolTraceItemDto[];
+  plan?: PlanEntryDto[];
   answerLength: number;
   answerMarkdown: string;
   answerDelta?: string;

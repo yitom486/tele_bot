@@ -92,7 +92,29 @@ function areToolTracesEqual(
       x.title !== y.title ||
       x.kind !== y.kind ||
       x.approvalNote !== y.approvalNote ||
-      x.detail !== y.detail
+      x.detail !== y.detail ||
+      x.command !== y.command ||
+      x.exitCode !== y.exitCode ||
+      x.filePath !== y.filePath ||
+      x.diffPreview !== y.diffPreview
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function arePlansEqual(
+  a?: LiveStreamDeltaDto["plan"],
+  b?: LiveStreamDeltaDto["plan"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].content !== b[i].content ||
+      a[i].status !== b[i].status ||
+      a[i].priority !== b[i].priority
     ) {
       return false;
     }
@@ -298,6 +320,8 @@ export class AppHttpServer {
 
           const includeTools =
             !canSendIncremental || !areToolTracesEqual(prevEntry?.delta.tools, ev.payload.tools);
+          const includePlan =
+            !canSendIncremental || !arePlansEqual(prevEntry?.delta.plan, ev.payload.plan);
 
           const wirePayload: LiveStreamDeltaDto = canSendIncremental
             ? {
@@ -313,6 +337,7 @@ export class AppHttpServer {
                 thoughtDelta,
                 toolCount: ev.payload.toolCount,
                 ...(includeTools ? { tools: ev.payload.tools } : {}),
+                ...(includePlan && ev.payload.plan ? { plan: ev.payload.plan } : {}),
                 answerLength: ev.payload.answerLength,
                 answerMarkdown: "",
                 answerDelta,

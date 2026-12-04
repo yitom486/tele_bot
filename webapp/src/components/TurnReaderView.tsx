@@ -12,6 +12,7 @@ import {
   ComposerDraftBridge,
   THREAD_COMPONENTS,
 } from "@/components/turn-reader/ComposerControls";
+import { LivePlanCard } from "@/components/turn-reader/LivePlanCard";
 import { PermissionApprovalBanner } from "@/components/turn-reader/PermissionApprovalBanner";
 import {
   QuickComposerContext,
@@ -726,6 +727,9 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
             });
         }}
       />
+
+      {/* Compact collapsible live plan checklist */}
+      <LivePlanCard plan={liveStream?.plan} />
 
       {/* assistant-ui Thread */}
       <Card className="flex-1 min-h-0 overflow-hidden py-0">
