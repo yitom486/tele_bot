@@ -145,7 +145,7 @@ describe("SessionManager isolation & approval routing", () => {
     expect(spawnedOptions[0].workspaceRoot).toBe("/tmp/ws1");
     expect(spawnedOptions[1].workspaceRoot).toBe("/tmp/ws2");
     expect(spawnedOptions[0].requestTimeoutMs).toBe(120_000);
-    expect(spawnedOptions[0].promptIdleTimeoutMs).toBe(300_000);
+    expect(spawnedOptions[0].promptIdleTimeoutMs).toBe(1_800_000);
     expect(spawnedOptions[0].promptMaxDurationMs).toBe(0);
 
     await manager.disposeAll();
@@ -244,7 +244,7 @@ describe("SessionManager isolation & approval routing", () => {
     expect(repo.getSessionById(s.id)?.agentTitle).toBe("帮我重构一下 路由模块");
 
     await manager.sendPrompt(s.id, "test", undefined, { onEvent: () => undefined });
-    expect(receivedPromptOptions).toEqual({ idleTimeoutMs: 300_000, maxDurationMs: 0 });
+    expect(receivedPromptOptions).toEqual({ idleTimeoutMs: 1_800_000, maxDurationMs: 0 });
     let view = manager.getRuntimeView(s.id)!;
     expect(view.record.agentTitle).toBe("Agent 命名标题");
     expect(view.contextUsage).toEqual({ used: 12400, size: 1000000 });

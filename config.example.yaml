@@ -129,7 +129,7 @@ session:
   # Control-plane RPC timeout (ms)
   requestTimeoutMs: 120000
   # Activity-resettable prompt idle timeout (ms; resets on any ACP event/FS/terminal activity, pauses on approval prompts; 0 disables)
-  promptIdleTimeoutMs: 300000
+  promptIdleTimeoutMs: 1800000
   # Optional hard total prompt duration ceiling (ms; 0 = unlimited)
   promptMaxDurationMs: 0
   dataDir: "./data"

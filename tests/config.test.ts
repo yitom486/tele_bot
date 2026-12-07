@@ -20,7 +20,7 @@ describe("config schema & loader", () => {
     });
     expect(cfg.session.defaultApprovalMode).toBe("auto_all");
     expect(cfg.session.requestTimeoutMs).toBe(120_000);
-    expect(cfg.session.promptIdleTimeoutMs).toBe(300_000);
+    expect(cfg.session.promptIdleTimeoutMs).toBe(1_800_000);
     expect(cfg.session.promptMaxDurationMs).toBe(0);
     expect(cfg.session.showThinkingDefault).toBe(false);
     expect(cfg.session.showToolsDefault).toBe(false);
