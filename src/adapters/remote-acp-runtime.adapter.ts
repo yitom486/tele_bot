@@ -29,6 +29,7 @@ import type {
 import {
   encodeWireMessage,
   NdjsonDecoder,
+  SocketWriteQueue,
   type WorkerHelloResponse,
   type WorkerPendingPermissionDto,
   type WorkerPushEvent,
@@ -86,6 +87,7 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
   private disposed = false;
   private hasConnectedOnce = false;
   private readonly decoder = new NdjsonDecoder();
+  private readonly writeQueue = new SocketWriteQueue();
   private readonly pendingRpc = new Map<string, PendingRpcCall>();
   private readonly snapshots = new Map<string, SessionRuntimeSnapshot>();
   private readonly turnSubs = new Map<string, LocalTurnSubscription>();
@@ -115,6 +117,7 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
         socket: {
           open: () => {
             this.decoder.reset();
+            this.writeQueue.clear();
           },
           data: (_socket, data) => {
             const messages = this.decoder.push(data);
@@ -124,6 +127,13 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
               } else if (msg.type === "evt") {
                 this.handlePushEvent(msg);
               }
+            }
+          },
+          drain: (socket) => {
+            try {
+              this.writeQueue.drain(socket);
+            } catch {
+              // handled by close/error
             }
           },
           close: () => {
@@ -172,6 +182,7 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
     const hadSocket = this.socket !== null;
     this.socket = null;
     this.decoder.reset();
+    this.writeQueue.clear();
 
     for (const [id, pending] of this.pendingRpc) {
       this.pendingRpc.delete(id);
@@ -244,7 +255,7 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
       });
 
       try {
-        sock.write(encodeWireMessage({ type: "req", id, method, params }));
+        this.writeQueue.enqueue(sock, encodeWireMessage({ type: "req", id, method, params }));
       } catch (err) {
         this.pendingRpc.delete(id);
         clearTimeout(timer);

@@ -520,4 +520,102 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("handles >1MB base64 images over Unix socket without partial-write truncation or RPC timeout", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tele-bot-worker-bigframe-"));
+    const socketPath = join(tmp, "acp-worker.sock");
+    const dbPath = join(tmp, "data", "tele_bot.sqlite");
+    const config = createTestConfig(tmp, socketPath);
+
+    let emitUpdate: ((params: any) => void) | null = null;
+    let receivedImageBytes = 0;
+    const largeImageBase64 = "A".repeat(1_200_000); // > 5x Linux AF_UNIX SO_SNDBUF (~212 KB)
+    const largeAnswerChunk = "Z".repeat(600_000);
+
+    const acpClientFactory = (opts: any): AcpClientLike => {
+      emitUpdate = opts.callbacks?.onSessionUpdate ?? null;
+      return {
+        isConnected: true,
+        currentStatus: "connected",
+        initializeResponse: {
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: { image: true } },
+        } as any,
+        resourceReport: null,
+        connect: async () => ({
+          ok: true,
+          value: {
+            status: "connected" as const,
+            init: {
+              protocolVersion: 1,
+              agentCapabilities: { promptCapabilities: { image: true } },
+            } as any,
+          },
+        }),
+        createSession: async () =>
+          ({
+            ok: true,
+            value: {
+              sessionId: "acp-big-1",
+              configOptions: [],
+              prompt: async (_text: string, promptOpts?: { images?: Array<{ data: string }> }) => {
+                receivedImageBytes = promptOpts?.images?.[0]?.data.length ?? 0;
+                emitUpdate?.({
+                  sessionId: "acp-big-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: largeAnswerChunk },
+                  },
+                });
+                return { ok: true, value: { stopReason: "end_turn" } };
+              },
+              cancel: async () => ({ ok: true, value: undefined }),
+              setConfigOption: async () => ({ ok: true, value: [] }),
+            },
+          }) as any,
+        getQuota: async () => null,
+        getAvailableCommands: () => [],
+        disconnect: async () => undefined,
+      };
+    };
+
+    const worker = new AcpWorkerServer({ config, socketPath, dbPath, acpClientFactory });
+    await worker.start();
+    const gw = createAppContainer({ config, dbPath });
+
+    try {
+      await gw.start();
+      const created = await gw.sessionService.createIsolatedSession({
+        chatId: 1001,
+        userId: 1001,
+        currentThreadId: 0,
+        isPrivateChat: true,
+        runtimeId: "antigravity-cli",
+        workspacePath: config.workspaces.defaultWorkspace,
+        notifyTelegram: false,
+      });
+      if (!created.ok) throw new Error(created.error);
+      const sessionId = created.record.id;
+
+      const submitted = await gw.turnService.submitPrompt({
+        sessionId,
+        promptText: "Analyze large screenshot",
+        images: [{ mimeType: "image/jpeg", data: largeImageBase64 }],
+      });
+      expect(submitted.status).toBe("started");
+
+      await waitUntil(() => {
+        const turns = gw.turnService.listTurns(sessionId, 10, 0);
+        return !gw.turnService.isSessionTurnRunning(sessionId) && turns[0]?.phase === "done";
+      });
+
+      expect(receivedImageBytes).toBe(largeImageBase64.length);
+      const turns = gw.turnService.listTurns(sessionId, 10, 0);
+      expect(turns[0].answerMarkdown.length).toBe(largeAnswerChunk.length);
+    } finally {
+      await gw.stop().catch(() => undefined);
+      await worker.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

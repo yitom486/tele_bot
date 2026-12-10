@@ -140,6 +140,64 @@ export function encodeWireMessage(msg: WorkerWireMessage): string {
   return `${JSON.stringify(msg)}\n`;
 }
 
+export interface WritableBunSocket {
+  write(data: Uint8Array | Buffer | string, byteOffset?: number, byteLength?: number): number;
+}
+
+/**
+ * Backpressure-aware write buffer for Bun low-level sockets (`Bun.listen` / `Bun.connect`).
+ * Bun's `socket.write()` is non-blocking and returns the exact byte count accepted by the kernel
+ * socket buffer (~212 KB on Linux AF_UNIX); any unwritten remainder MUST be queued and flushed on
+ * `drain(socket)`, otherwise large frames (e.g. >150 KB base64 images) are silently truncated.
+ */
+export class SocketWriteQueue {
+  private chunks: Uint8Array[] = [];
+  private offset = 0;
+
+  enqueue(socket: WritableBunSocket, data: Uint8Array | string): void {
+    const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : data;
+    if (bytes.byteLength === 0) return;
+
+    if (this.chunks.length === 0) {
+      const written = socket.write(bytes);
+      if (written >= bytes.byteLength) return;
+      this.chunks.push(written > 0 ? bytes.subarray(written) : bytes);
+      this.offset = 0;
+      return;
+    }
+
+    this.chunks.push(bytes);
+  }
+
+  drain(socket: WritableBunSocket): void {
+    while (this.chunks.length > 0) {
+      const head = this.chunks[0];
+      const slice = this.offset > 0 ? head.subarray(this.offset) : head;
+      const written = socket.write(slice);
+      if (written <= 0) {
+        return;
+      }
+      if (written < slice.byteLength) {
+        this.offset += written;
+        return;
+      }
+      this.chunks.shift();
+      this.offset = 0;
+    }
+  }
+
+  clear(): void {
+    this.chunks = [];
+    this.offset = 0;
+  }
+
+  get pendingBytes(): number {
+    let total = -this.offset;
+    for (const c of this.chunks) total += c.byteLength;
+    return Math.max(0, total);
+  }
+}
+
 /**
  * Incremental UTF-8 newline-delimited JSON decoder safe across arbitrary TCP/Unix chunk boundaries.
  */

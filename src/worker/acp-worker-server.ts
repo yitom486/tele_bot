@@ -21,6 +21,7 @@ import type { ReviewTargetDto, TurnAttachmentDto } from "../shared/contracts";
 import {
   encodeWireMessage,
   NdjsonDecoder,
+  SocketWriteQueue,
   WORKER_PROTOCOL_VERSION,
   type WorkerHelloResponse,
   type WorkerPendingPermissionDto,
@@ -34,6 +35,7 @@ import {
 interface ClientSocketState {
   id: string;
   decoder: NdjsonDecoder;
+  writeQueue: SocketWriteQueue;
   subscribedTurns: Set<string>;
 }
 
@@ -156,6 +158,7 @@ export class AcpWorkerServer {
           socket.data = {
             id: crypto.randomUUID(),
             decoder: new NdjsonDecoder(),
+            writeQueue: new SocketWriteQueue(),
             subscribedTurns: new Set(),
           };
           this.clients.add(socket);
@@ -168,11 +171,20 @@ export class AcpWorkerServer {
             }
           }
         },
+        drain: (socket) => {
+          try {
+            socket.data?.writeQueue.drain(socket);
+          } catch {
+            // socket closing
+          }
+        },
         close: (socket) => {
+          socket.data?.writeQueue.clear();
           this.clients.delete(socket);
         },
         error: (socket, err) => {
           console.warn("[acp-worker] client socket error:", err.message);
+          socket.data?.writeQueue.clear();
           this.clients.delete(socket);
         },
       },
@@ -241,7 +253,7 @@ export class AcpWorkerServer {
 
   private send(socket: Socket<ClientSocketState>, msg: WorkerWireMessage): void {
     try {
-      socket.write(encodeWireMessage(msg));
+      socket.data.writeQueue.enqueue(socket, encodeWireMessage(msg));
     } catch {
       // socket already closing; watcher disconnect never affects running turns
     }
@@ -249,10 +261,10 @@ export class AcpWorkerServer {
 
   private broadcast(evt: WorkerPushEvent): void {
     if (this.clients.size === 0) return;
-    const wire = encodeWireMessage(evt);
+    const wire = Buffer.from(encodeWireMessage(evt), "utf8");
     for (const socket of this.clients) {
       try {
-        socket.write(wire);
+        socket.data.writeQueue.enqueue(socket, wire);
       } catch {
         // ignore
       }
@@ -261,11 +273,11 @@ export class AcpWorkerServer {
 
   private broadcastToTurnSubscribers(turnId: string, evt: WorkerPushEvent): void {
     if (this.clients.size === 0) return;
-    const wire = encodeWireMessage(evt);
+    const wire = Buffer.from(encodeWireMessage(evt), "utf8");
     for (const socket of this.clients) {
       if (!socket.data?.subscribedTurns.has(turnId)) continue;
       try {
-        socket.write(wire);
+        socket.data.writeQueue.enqueue(socket, wire);
       } catch {
         // ignore
       }
