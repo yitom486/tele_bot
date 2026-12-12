@@ -59,7 +59,7 @@ function createWorkerTestConfig(opts: {
         ? {
             "antigravity-cli": {
               command: opts.cliCommand,
-              env: opts.extraEnv ?? {},
+              env: { AGY_PATH: opts.cliCommand, ...opts.extraEnv },
             },
           }
         : {},
