@@ -79,6 +79,7 @@ export interface AppHttpServerDeps {
 }
 
 const RtcOfferBodySchema = z.object({
+  pcId: z.string().min(1).max(128).optional(),
   sdp: z.string().min(1),
   type: z.string().min(1),
 });
@@ -317,6 +318,7 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
     const user = c.get("user");
     const ans = await deps.webrtcRelay.createAnswer({
       principalId: user.principalId,
+      pcId: body.pcId,
       sdp: body.sdp,
       type: body.type,
       instance: instanceId,

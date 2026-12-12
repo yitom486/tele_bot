@@ -379,7 +379,7 @@ erDiagram
 
 开启 `webapp.webrtc.enabled: true` 后，`WebRtcRelayAdapter` 会在本机回环拉起 `sidecars/webrtc-relay`（Go `pion/webrtc`），前端通过已鉴权的 `POST /api/rtc/offer` 与 `POST /api/rtc/candidate` 完成 SDP/ICE 交换（网关侧使用每进程随机 `RTC_INTERNAL_SECRET` 与 `principalId` 归属隔离保护回环控制面），并在建立加密 DataChannel 后多路复用 HTTP API 与 `/ws` / `/ws/terminal` WebSocket 隧道。Sidecar 严格限制转发路径白名单为 `/api/*`、`/health`、`/ws` 与 `/ws/terminal`（拒绝 `/webhook` 及路径穿越），并注入 `Origin` 与保留全部鉴权头回源至本机 `127.0.0.1:8788`。
 
-[`webapp/src/lib/connection.ts`](../webapp/src/lib/connection.ts)（配合 [`webapp/src/lib/webrtc-transport.ts`](../webapp/src/lib/webrtc-transport.ts)）统一管理探测、线路偏好、切换阈值和故障冷却，严格遵循 **`lan`（局域网永远最优） > `webrtc` > `tailscale` > `entry`（公网入口）** 优先级：当 `lan` 可达时在自动模式下直接命中并跳过 WebRTC 建连。REST、附件和两个 WebSocket 共享同一选路；连接切换时事件流重新接收 `hello` 快照，终端重新附着原会话的 PTY。只读 `GET` 请求可经公网入口重试一次，写操作、触发连接的请求、上传和终端输入均不重放。Tailscale 的 UDP 直连与中继由 Tailscale 管理，架构图中的公网入口始终保留作为最终兜底。
+[`webapp/src/lib/connection.ts`](../webapp/src/lib/connection.ts)（配合 [`webapp/src/lib/webrtc-transport.ts`](../webapp/src/lib/webrtc-transport.ts)）统一管理探测、线路偏好、切换阈值和故障冷却，局域网优先，其余线路按延迟和切换阈值选择。当 `lan` 可达时在自动模式下直接命中并跳过 WebRTC 建连。常规 API 和两个 WebSocket 可以使用 WebRTC。附件上传和直接下载使用 HTTP。网关通过 `WebRtcRelayPort.createAnswer` 将可选的 `pcId` 传给 Go 服务，校验账号归属后串行重启原连接的 ICE。首次加载、引导和信令保留同源入口。连接切换时事件流重新接收 `hello` 快照，终端重新附着原会话的 PTY。只读 `GET` 请求可经公网入口重试一次，写操作、触发连接的请求、上传和终端输入均不重放。Tailscale 的 UDP 直连与中继由 Tailscale 管理，架构图中的公网入口始终保留作为最终兜底。
 
 由于所有 Agent CLI（`agy`、`opencode`、`codex-acp`）和本地代码仓库均运行在用户本机，`tele_bot` 仅监听本机回环地址 `127.0.0.1:8788` 且不绑定特定隧道服务。你可以根据环境自选 **零 VPS 的 Cloudflare Tunnel（`cloudflared`）**，或 **自建 VPS 上的 `frp` / SSH `-R` + Caddy 动静分离**（静态前端直接由边缘 Caddy 提供预压缩直出，动态 API 与 WebSocket 经回环端口穿透回本机/各节点），同时共用 4 层纵深安全防线：
 

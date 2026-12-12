@@ -25,6 +25,12 @@
         }
     }
 
+    handle /version.json {
+        root * /srv/tele-bot-webapp/{args[1]}
+        header Cache-Control "no-store"
+        file_server
+    }
+
     handle /assets/* {
         root * /srv/tele-bot-webapp/{args[1]}
         @missing_asset not file

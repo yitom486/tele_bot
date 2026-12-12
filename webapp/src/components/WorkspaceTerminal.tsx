@@ -210,7 +210,11 @@ export function WorkspaceTerminal({
 
     const { socket: ws, routeKey } = connection.openSocket("/ws/terminal", params);
     wsRef.current = ws;
-    const handshakeTimer = routeKey ? window.setTimeout(() => connection.failed(routeKey), 6000) : undefined;
+    const handshakeTimer = window.setTimeout(() => {
+      if (disposed || ptyExitedRef.current) return;
+      if (routeKey) connection.failed(routeKey, "终端握手超时");
+      else setReconnectSeq((n) => n + 1);
+    }, routeKey ? 6_000 : 12_000);
     const unsubscribeRoute = connection.subscribe(() => {
       if (!disposed && !ptyExitedRef.current && connection.routeKey() !== routeKey) {
         setReconnectSeq((n) => n + 1);
@@ -273,7 +277,7 @@ export function WorkspaceTerminal({
         setErrorMsg(ev.reason);
       }
       if (!ptyExitedRef.current && ev.code !== 1000) {
-        connection.failed(routeKey);
+        connection.failed(routeKey, "终端连接中断");
         setStatus("connecting");
         if (reconnectTimer === null) {
           reconnectTimer = window.setTimeout(() => {

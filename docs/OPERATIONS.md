@@ -25,7 +25,7 @@
 | `GET` | `/health` | 公开 | 健康检查，返回 `{ ok: true, service: "tele_bot_webapp", hasDist: boolean, draining: boolean, activeTurns: number }` |
 | `POST` | `/webhook/notify` | `X-Webhook-Secret` | 外部主动通知推送（校验 `sessionId` 或 `chatId` + 可选 `threadId`/`title` + `message`） |
 | `GET` | `/api/route-probe` | 仅启用直连或 WebRTC 时公开 | 返回本次运行的随机 `instance`，不含会话或用户信息。禁止缓存 |
-| `POST` | `/api/rtc/offer` | Telegram `initData` | 当 `webapp.webrtc.enabled: true` 时向本机 Go WebRTC Sidecar 提交 SDP Offer 与服务端候选交换 |
+| `POST` | `/api/rtc/offer` | Telegram `initData` | 提交 SDP Offer。首次连接省略 `pcId`，ICE 重启携带原 `pcId`，仅原账号可重新协商 |
 | `POST` | `/api/rtc/candidate` | Telegram `initData` | 当 `webapp.webrtc.enabled: true` 时向已建连的 PeerConnection 增量投递 Trickle ICE 候选 |
 | `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表（含 `homePath` 与智能默认浏览目录 `defaultBrowsePath`）、运行时列表及会话摘要 |
 | `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览工作区根下的子目录（`?path=&hidden=0\|1`，`realpath` 防逃逸 + Git 仓库识别）。`allowedRoots` 非空且至少有一个有效根时只允许浏览这些根；未配置或为空数组时允许浏览 `$HOME`（Mini App 新建会话默认通过 `defaultBrowsePath` 自动定位到 `~/projects` 等项目根目录）；已配置但全部无效时返回 `503`，不会静默回退到家目录 |
@@ -278,10 +278,16 @@ WantedBy=default.target
      webrtc:
        enabled: true
    ```
-3. 重启 `tele-bot.service` 后，网关会自动在 `127.0.0.1:18990` 拉起并托管该 Sidecar（使用独立随机 `RTC_INTERNAL_SECRET` 鉴权信令）；前端按 **局域网 (`lan`) > WebRTC (`webrtc`) > Tailscale (`tailscale`) > 公网入口 (`entry`)** 优先级自动选路，遇到对称型 NAT4 无法穿透时无感回落至 Tailscale 或公网入口。
-4. **代理兼容说明**：当宿主机启用 Clash Fake-IP 时，Sidecar 会自动通过公共 DoH 回退解析 STUN 域名以绕过虚拟网卡黑洞；移动端启用支持 IPv6 TUN 的代理（如 FlClash / Clash Mi）后可在 5G 蜂窝网络下直接完成 IPv6 P2P 打洞，而仅 IPv4 的对称型 NAT4 会在冷却窗口后无感回落至其余可用线路。
+3. 重启 `tele-bot.service` 后，网关会自动在 `127.0.0.1:18990` 拉起并托管该 Sidecar（使用独立随机 `RTC_INTERNAL_SECRET` 鉴权信令）；自动模式优先局域网，其余线路按延迟与切换阈值选择。
+4. **代理兼容说明**：当宿主机启用 Clash Fake-IP 时，Sidecar 会自动通过公共 DoH 回退解析 STUN 域名以绕过虚拟网卡黑洞；移动端启用支持 IPv6 TUN 的代理（如 FlClash / Clash Mi）后可在 5G 蜂窝网络下直接完成 IPv6 P2P 打洞，若无法打洞则回退到可用线路。
+5. WebRTC 断线时先切换线路。自动优选或指定 WebRTC 时，前台按 2、4、8、16、30 秒的间隔重试，最长间隔 30 秒，另计测速和握手时间。恢复网络或回到前台会重新探测。局域网可用时自动模式优先局域网。重连不会重发终端输入或写请求。
+
+6. 前台使用 WebRTC 时每 10 秒检查一次心跳。一次超时后立即复核，两次均超时才按心跳故障回退。ICE 处于 `disconnected` 持续 2 秒后尝试在原连接重启 ICE。明确关闭或重启失败时回退。点顶部网络状态可查看最近心跳、最近事件、重连次数和下次重试时间。
+7. 保留公网 HTTPS 入口。首次加载、`/api/bootstrap`、`/api/rtc/*` 信令和回退仍需要它。附件上传和直接下载使用 HTTP 路线。更新 ICE 协议时先执行 `bun run webrtc:build` 并重载网关，再发布新前端。
 
 ## 4. `tele_bot` 后台守护与更新发布流程
+
+Vite 生产构建将带资源哈希的入口 HTML 摘要同时写入 `index.html` 的 `tele-bot-version` 和静态文件 `/version.json`。两者须随同一构建发布，入口不要长期缓存这两个文件。前端直接从当前站点读取版本，不传登录标识。检查失败不强制刷新。首次启用提醒时，已打开的旧页面需要手动重新加载一次。
 
 ### 4.1 注册用户级守护服务
 

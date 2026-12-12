@@ -140,6 +140,11 @@ export function useRealtimeSocket(): void {
       pongTimer = setTimeout(() => {
         pongTimer = null;
         if (ws === current && !closed) {
+          // A late chat pong alone does not prove that the whole DataChannel failed.
+          if (socketRouteKey === "webrtc") {
+            if (connection.snapshot().recoveringIce) return;
+            void connection.keepAlive();
+          }
           // Half-open zombie socket: force close and immediately reconnect
           setWsConnected(false);
           try {
@@ -149,7 +154,7 @@ export function useRealtimeSocket(): void {
           }
           ws = null;
           scheduleReconnect(200);
-          connection.failed(socketRouteKey);
+          if (socketRouteKey !== "webrtc") connection.failed(socketRouteKey);
         }
       }, timeoutMs);
     };
@@ -172,11 +177,15 @@ export function useRealtimeSocket(): void {
       socketRouteKey = opened.routeKey;
       const socket = opened.socket;
       ws = socket;
-      if (socketRouteKey) {
-        handshakeTimer = setTimeout(() => {
-          if (ws === socket && !closed) connection.failed(socketRouteKey);
-        }, 6000);
-      }
+      handshakeTimer = setTimeout(() => {
+        if (ws !== socket || closed) return;
+        ws = null;
+        clearHeartbeatTimers();
+        setWsConnected(false);
+        socket.close();
+        scheduleReconnect(500);
+        connection.failed(socketRouteKey, "聊天握手超时");
+      }, socketRouteKey ? 6_000 : 12_000);
 
       const sendPresence = (visibleOverride?: boolean) => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;

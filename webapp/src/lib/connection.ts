@@ -16,6 +16,13 @@ interface ConnectionState {
   preference: Preference;
   latency: Latencies;
   probing: boolean;
+  rtcRetryAt?: number;
+  lastPongAt?: number;
+  lastRtcMs?: number;
+  rtcIssue?: string;
+  rtcRetries: number;
+  recoveringIce: boolean;
+  confirmingTimeout: boolean;
 }
 
 export function selectRoute(latency: Latencies, current: Route, preference: Preference): Route {
@@ -49,13 +56,19 @@ export function selectRoute(latency: Latencies, current: Route, preference: Pref
 }
 
 function initialState(): ConnectionState {
-  return { active: "entry", preference: "auto", latency: {}, probing: false };
+  return {
+    active: "entry", preference: "auto", latency: {}, probing: false,
+    rtcRetries: 0, recoveringIce: false, confirmingTimeout: false,
+    lastPongAt: undefined, lastRtcMs: undefined, rtcIssue: undefined,
+  };
 }
 
 export class ConnectionManager {
   private state = initialState();
   private config?: WebRoutingDto;
   private generation = 0;
+  private rtcFailures = 0;
+  private heartbeat?: Promise<number | null>;
   private readonly listeners = new Set<() => void>();
   private readonly cooldown = new Map<Route, number>();
   private webrtcTransport: WebRtcTransportLike | null = null;
@@ -101,13 +114,25 @@ export class ConnectionManager {
     for (const listener of this.listeners) listener();
   }
 
+  private closeRtc() {
+    this.heartbeat = undefined;
+    const previous = this.webrtcTransport;
+    this.webrtcTransport = null;
+    previous?.close();
+  }
+
+  private retryRtcAt() {
+    const delay = Math.min(30_000, 2_000 * 2 ** Math.min(this.rtcFailures++, 4));
+    return Date.now() + delay;
+  }
+
   // Only accept fresh, authenticated same-origin bootstrap data. Never use localStorage or URL params.
   configure(config?: WebRoutingDto) {
     if (this.config?.instance === config?.instance) return;
     this.generation++;
     this.cooldown.clear();
-    this.webrtcTransport?.close();
-    this.webrtcTransport = null;
+    this.rtcFailures = 0;
+    this.closeRtc();
     this.config = config;
     const latency: Latencies = {};
     if (config) {
@@ -126,7 +151,7 @@ export class ConnectionManager {
         latency.webrtc = null;
       }
     }
-    this.update({ ...initialState(), latency });
+    this.update({ ...initialState(), latency, rtcRetryAt: undefined });
   }
 
   prefer(preference: Preference) {
@@ -162,8 +187,71 @@ export class ConnectionManager {
     }
   }
 
-  async probe(manual = false) {
-    if (!this.config || this.state.probing || (!manual && this.state.preference === "entry")) return;
+  private recordPong(ms: number) {
+    this.update({
+      lastPongAt: Date.now(), lastRtcMs: ms, confirmingTimeout: false,
+      ...(this.state.confirmingTimeout ? { rtcIssue: "心跳复核正常，已保留直连" } : {}),
+      latency: { ...this.state.latency, webrtc: ms },
+    });
+  }
+
+  // Share one check between foreground events, route measurements and the idle timer.
+  keepAlive(): Promise<number | null> {
+    if (this.heartbeat) return this.heartbeat;
+    const rtc = this.webrtcTransport;
+    const instance = this.config?.instance;
+    if (!rtc || !instance || this.state.recoveringIce) return Promise.resolve(null);
+    const check = async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const ms = await rtc.ping(instance, 2_500);
+          if (rtc !== this.webrtcTransport || this.state.recoveringIce) return null;
+          this.recordPong(ms);
+          return ms;
+        } catch (error) {
+          if (rtc !== this.webrtcTransport || this.state.recoveringIce) return null;
+          if (!rtc.isOpen() || !(error instanceof Error && error.message === "WebRTC ping timeout")) {
+            this.failed("webrtc", "直连通道不可用");
+            return null;
+          }
+          if (!attempt) this.update({ confirmingTimeout: true });
+        }
+      }
+      this.failed("webrtc", "连续两次心跳超时");
+      return null;
+    };
+    const pending = check().finally(() => {
+      if (this.heartbeat === pending) this.heartbeat = undefined;
+    });
+    this.heartbeat = pending;
+    return pending;
+  }
+
+  private async recoverIce(rtc: WebRtcTransportLike) {
+    if (rtc !== this.webrtcTransport || this.state.recoveringIce) return;
+    if (!rtc.restartIce || !rtc.isOpen()) {
+      this.failed("webrtc", "ICE 连接中断");
+      return;
+    }
+    this.generation++;
+    this.update({ recoveringIce: true, confirmingTimeout: false, probing: false, rtcIssue: "ICE 连接中断" });
+    try {
+      const ms = await rtc.restartIce();
+      if (rtc !== this.webrtcTransport) return;
+      this.recordPong(ms);
+      this.update({ recoveringIce: false, rtcIssue: "ICE 已恢复" });
+    } catch {
+      if (rtc === this.webrtcTransport) this.failed("webrtc", "ICE 重启失败");
+    }
+  }
+
+  resume() {
+    if (this.state.preference === "entry") return;
+    return this.probe(false, true);
+  }
+
+  async probe(manual = false, resumed = false) {
+    if (!this.config || this.state.probing || this.state.recoveringIce || (!manual && this.state.preference === "entry")) return;
     const generation = ++this.generation;
     const { instance } = this.config;
     const latency: Latencies = {};
@@ -180,8 +268,9 @@ export class ConnectionManager {
     );
     if (generation !== this.generation) return;
 
+    let rtcRetryAt = this.state.rtcRetryAt;
     if ("webrtc" in this.state.latency) {
-      const inCooldown = !manual && (this.cooldown.get("webrtc") ?? 0) > Date.now();
+      const inCooldown = !manual && !resumed && (rtcRetryAt ?? 0) > Date.now();
       // When LAN is already reachable in auto mode, avoid unnecessary ICE setup.
       const skipNewWebRtcForLan =
         latency.lan != null &&
@@ -192,32 +281,47 @@ export class ConnectionManager {
       if (inCooldown || skipNewWebRtcForLan) {
         latency.webrtc = null;
       } else {
+        let candidate: WebRtcTransportLike | undefined;
         try {
           if (!this.webrtcTransport || !this.webrtcTransport.isOpen()) {
             const intermediateLatency = { ...this.state.latency, ...latency };
             this.update({
+              rtcRetries: this.state.rtcRetries + (rtcRetryAt ? 1 : 0),
               latency: intermediateLatency,
               active: selectRoute(intermediateLatency, this.state.active, this.state.preference),
             });
             const transport = this.createWebRtcTransport();
+            candidate = transport;
             await transport.connect(
               this.config.webrtc!.iceServers,
               instance,
               this.authHeadersProvider(),
-              () => this.failed("webrtc"),
+              (reason) => {
+                if (this.webrtcTransport !== transport) return;
+                this.failed("webrtc", reason?.startsWith("ICE") ? "ICE 连接失效" : "数据通道关闭");
+              },
+              () => void this.recoverIce(transport),
             );
             if (generation !== this.generation) {
               transport.close();
               return;
             }
-            this.webrtcTransport?.close();
+            this.closeRtc();
             this.webrtcTransport = transport;
           }
-          latency.webrtc = await this.webrtcTransport.ping(instance, 2_500);
+          latency.webrtc = await this.keepAlive();
+          if (generation !== this.generation) return;
+          this.rtcFailures = 0;
+          rtcRetryAt = undefined;
         } catch {
-          this.webrtcTransport?.close();
-          this.webrtcTransport = null;
-          this.cooldown.set("webrtc", Date.now() + 90_000);
+          if (generation !== this.generation) {
+            if (candidate !== this.webrtcTransport) candidate?.close();
+            return;
+          }
+          if (candidate !== this.webrtcTransport) candidate?.close();
+          this.closeRtc();
+          rtcRetryAt = this.retryRtcAt();
+          this.update({ rtcIssue: "直连握手失败", confirmingTimeout: false });
           latency.webrtc = null;
         }
       }
@@ -225,28 +329,33 @@ export class ConnectionManager {
 
     if (generation !== this.generation) return;
     const nextActive = selectRoute(latency, this.state.active, this.state.preference);
-    if (nextActive === "lan" && this.webrtcTransport) {
-      this.webrtcTransport.close();
-      this.webrtcTransport = null;
+    if (nextActive === "lan" && this.state.preference === "auto") {
+      this.closeRtc();
+      rtcRetryAt = undefined;
+      if ("webrtc" in latency) latency.webrtc = null;
     }
     this.update({
+      rtcRetryAt,
       latency,
       probing: false,
       active: nextActive,
     });
   }
 
-  failed(routeKeyOrOrigin: string) {
+  failed(routeKeyOrOrigin: string, reason = "实时连接中断") {
     if (!routeKeyOrOrigin) return;
     if (routeKeyOrOrigin === "webrtc") {
-      if (this.state.active !== "webrtc") return;
+      if (!this.webrtcTransport) return;
       this.generation++;
-      this.webrtcTransport?.close();
-      this.webrtcTransport = null;
-      this.cooldown.set("webrtc", Date.now() + 90_000);
+      this.closeRtc();
       const nextLatency = { ...this.state.latency, webrtc: null };
-      const fallback = selectRoute(nextLatency, "entry", this.state.preference);
-      this.update({ active: fallback, probing: false, latency: nextLatency });
+      const fallback = this.state.active === "webrtc"
+        ? selectRoute(nextLatency, "entry", this.state.preference)
+        : this.state.active;
+      this.update({
+        active: fallback, probing: false, latency: nextLatency, rtcRetryAt: this.retryRtcAt(),
+        rtcIssue: reason, confirmingTimeout: false, recoveringIce: false,
+      });
       return;
     }
 
@@ -276,15 +385,16 @@ export class ConnectionManager {
     }
     const readOnly = (init.method ?? "GET") === "GET" && !path.includes("connect=1");
 
-    if (this.state.active === "webrtc" && this.webrtcTransport?.isOpen()) {
+    const rtc = this.webrtcTransport;
+    if (this.state.active === "webrtc" && rtc?.isOpen()) {
       try {
-        const response = await this.webrtcTransport.fetchApi(path, init);
+        const response = await rtc.fetchApi(path, init);
         if (![502, 503, 504].includes(response.status)) return response;
-        this.failed("webrtc");
+        if (rtc === this.webrtcTransport) this.failed("webrtc", "直连接口请求失败");
         if (!readOnly) return response;
       } catch (err) {
         if (init.signal?.aborted) throw err;
-        this.failed("webrtc");
+        if (rtc === this.webrtcTransport) this.failed("webrtc", "直连接口请求失败");
         if (!readOnly) throw err;
       }
     }

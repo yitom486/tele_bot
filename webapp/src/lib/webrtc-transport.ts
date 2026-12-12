@@ -16,8 +16,10 @@ export interface WebRtcTransportLike {
     iceServers: Array<{ urls: string[] }>,
     instance: string,
     authHeaders: Record<string, string>,
-    onDrop: () => void,
+    onDrop: (reason?: string) => void,
+    onDisconnected?: () => void,
   ): Promise<void>;
+  restartIce?(): Promise<number>;
   ping(instance: string, timeoutMs?: number): Promise<number>;
   fetchApi(path: string, init?: RequestInit): Promise<Response>;
   openSocket(path: "/ws" | "/ws/terminal", params: URLSearchParams): SocketLike;
@@ -184,7 +186,14 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
   private dropped = false;
-  private onDropCb: (() => void) | null = null;
+  private disconnectTimer?: ReturnType<typeof setTimeout>;
+  private onDropCb: ((reason?: string) => void) | null = null;
+  private renegotiate?: () => Promise<number>;
+
+  async restartIce() {
+    if (!this.isOpen() || !this.renegotiate) throw new Error("ICE restart unavailable");
+    return this.renegotiate();
+  }
   private seq = 0;
 
   private readonly pendingPings = new Map<
@@ -221,11 +230,13 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     this.dropped = true;
     const cb = this.onDropCb;
     this.onDropCb = null;
+    cb?.(reason);
     this.cleanupInternal(reason);
-    cb?.();
   }
 
   private cleanupInternal(reason: string): void {
+    clearTimeout(this.disconnectTimer);
+    this.renegotiate = undefined;
     for (const [, p] of this.pendingPings) {
       clearTimeout(p.timer);
       p.reject(new Error(reason));
@@ -341,7 +352,8 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     iceServers: Array<{ urls: string[] }>,
     instance: string,
     authHeaders: Record<string, string>,
-    onDrop: () => void,
+    onDrop: (reason?: string) => void,
+    onDisconnected?: () => void,
   ): Promise<void> {
     this.close();
     if (typeof RTCPeerConnection === "undefined") {
@@ -356,10 +368,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     this.dc = dc;
 
     let serverPcId: string | null = null;
-    let resolveGather!: () => void;
-    const gatherPromise = new Promise<void>((resolve) => {
-      resolveGather = resolve;
-    });
+    let resolveGather = () => {};
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
@@ -380,29 +389,26 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     };
 
     const openPromise = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("WebRTC connect timeout")), 6_000);
-      dc.onopen = () => {
-        clearTimeout(timer);
-        resolve();
+      const fail = (reason: string) => {
+        reject(new Error(reason));
+        if (this.pc === pc) this.handleTransportDrop(reason);
       };
-      dc.onclose = () => {
-        clearTimeout(timer);
-        if (this.dc === dc) {
-          this.handleTransportDrop("DataChannel closed");
-        }
-      };
-      dc.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error("WebRTC DataChannel error"));
-      };
+      dc.onopen = () => resolve();
+      dc.onclose = () => fail("DataChannel closed");
+      dc.onerror = () => fail("DataChannel error");
       pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") {
-          clearTimeout(timer);
-          if (dc.readyState === "open") {
-            if (this.pc === pc) this.handleTransportDrop(`ICE ${pc.iceConnectionState}`);
-          } else {
-            reject(new Error(`ICE ${pc.iceConnectionState}`));
-          }
+        if (this.pc !== pc) return;
+        clearTimeout(this.disconnectTimer);
+        const state = pc.iceConnectionState;
+        if (state === "failed" || state === "closed") {
+          fail(`ICE ${state}`);
+        } else if (state === "disconnected") {
+          // Allow a short radio handoff without abandoning an otherwise healthy peer.
+          this.disconnectTimer = setTimeout(() => {
+            if (pc.iceConnectionState !== "disconnected") return;
+            if (this.renegotiate && onDisconnected) onDisconnected();
+            else fail("ICE disconnected");
+          }, 2_000);
         }
       };
     });
@@ -411,29 +417,53 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       if (this.dc === dc) this.onChannelMessage(ev.data);
     };
 
-    try {
-      const offer = await pc.createOffer();
+    const negotiate = async (signal: AbortSignal, restart: boolean) => {
+      const previousId = serverPcId;
+      serverPcId = null;
+      const gatherPromise = new Promise<void>((resolve) => { resolveGather = resolve; });
+      const offer = await pc.createOffer({ iceRestart: restart });
       await pc.setLocalDescription(offer);
       await Promise.race([
         gatherPromise,
         new Promise<void>((resolve) => setTimeout(resolve, 3_500)),
       ]);
 
+      if (signal.aborted || this.pc !== pc) throw new Error("Negotiation cancelled");
       const localDesc = pc.localDescription ?? offer;
       const offerRes = await fetch("/api/rtc/offer", {
+        signal,
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders },
         redirect: "error",
-        body: JSON.stringify({ sdp: localDesc.sdp, type: localDesc.type }),
+        body: JSON.stringify({ sdp: localDesc.sdp, type: localDesc.type, pcId: previousId ?? undefined }),
       });
       if (!offerRes.ok) {
         throw new Error(`WebRTC /api/rtc/offer HTTP ${offerRes.status}`);
       }
       const ans = (await offerRes.json()) as { pcId: string; sdp: string; type: RTCSdpType };
+      if (restart && ans.pcId !== previousId) throw new Error("ICE restart peer mismatch");
       serverPcId = ans.pcId;
       await pc.setRemoteDescription({ type: ans.type, sdp: ans.sdp });
-      await openPromise;
-      await this.ping(instance, 2_500);
+    };
+    const handshake = async (restart: boolean) => {
+      const abort = new AbortController();
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.all([openPromise, negotiate(abort.signal, restart)]),
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => reject(new Error("WebRTC connect timeout")), 12_000);
+          }),
+        ]);
+        return await this.ping(instance, 2_500);
+      } finally {
+        abort.abort();
+        clearTimeout(deadline);
+      }
+    };
+    try {
+      await handshake(false);
+      this.renegotiate = () => handshake(true);
     } catch (err) {
       this.close();
       throw err;

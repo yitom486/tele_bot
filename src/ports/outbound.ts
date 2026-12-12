@@ -523,6 +523,7 @@ export interface WebRtcRelayPort {
   isReady(): boolean;
   getClientIceServers(): Array<{ urls: string[] }>;
   createAnswer(params: {
+    pcId?: string;
     principalId: PrincipalId;
     sdp: string;
     type: string;

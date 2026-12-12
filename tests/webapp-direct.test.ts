@@ -107,6 +107,13 @@ test("webrtc config works standalone or alongside directOrigins and gates signal
     expect(await offerRes.json()).toEqual({ pcId: "pc-1", sdp: "v=0-answer", type: "answer" });
     expect(offerCalls[0]?.principalId).toBe("telegram:123456789");
 
+    const restart = await h.apiFetch("/api/rtc/offer", {
+      method: "POST",
+      body: JSON.stringify({ pcId: "pc-1", sdp: "v=0-restart", type: "offer" }),
+    });
+    expect(restart.status).toBe(200);
+    expect(offerCalls[1]).toMatchObject({ principalId: "telegram:123456789", pcId: "pc-1" });
+
     const candRes = await h.apiFetch("/api/rtc/candidate", {
       method: "POST",
       body: JSON.stringify({ pcId: "pc-1", candidate: { candidate: "candidate:1" } }),

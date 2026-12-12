@@ -110,6 +110,7 @@ test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, a
   let open = false;
   let connectCount = 0;
   const dropHolder: { fn: (() => void) | null } = { fn: null };
+  let missedPongs = 0;
   let nextHttpStatus = 200;
   let throwOnFetch = false;
   const rtcFetchCalls: string[] = [];
@@ -123,7 +124,13 @@ test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, a
       open = true;
       dropHolder.fn = onDrop;
     },
-    ping: async () => 22,
+    ping: async () => {
+      if (missedPongs > 0) {
+        missedPongs--;
+        throw new Error("WebRTC ping timeout");
+      }
+      return 22;
+    },
     fetchApi: async (path, init) => {
       rtcFetchCalls.push(`${init?.method ?? "GET"} ${path}`);
       if (throwOnFetch) throw new Error("rtc transport broken");
@@ -235,6 +242,31 @@ test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, a
   expect(managerNoLan.snapshot().active).toBe("webrtc");
   dropHolder.fn?.();
   expect(managerNoLan.snapshot().active).toBe("tailscale");
+
+  const retryAt = managerNoLan.snapshot().rtcRetryAt;
+  expect(retryAt).toBeGreaterThan(Date.now());
+  expect(retryAt).toBeLessThanOrEqual(Date.now() + 2_000);
+  const beforeResume = connectCount;
+  await managerNoLan.probe();
+  expect(connectCount).toBe(beforeResume);
+  await managerNoLan.resume();
+  expect(connectCount).toBe(beforeResume + 1);
+  expect(managerNoLan.snapshot().active).toBe("webrtc");
+  expect(managerNoLan.snapshot().rtcRetryAt).toBeUndefined();
+
+  missedPongs = 1;
+  const pulse = managerNoLan.keepAlive();
+  expect(managerNoLan.keepAlive()).toBe(pulse);
+  expect(await pulse).toBe(22);
+  expect(managerNoLan.snapshot().active).toBe("webrtc");
+  expect(managerNoLan.snapshot().confirmingTimeout).toBe(false);
+  expect(managerNoLan.snapshot().lastPongAt).toBeDefined();
+  missedPongs = 2;
+  expect(await managerNoLan.keepAlive()).toBeNull();
+  expect(managerNoLan.snapshot().active).toBe("tailscale");
+  expect(managerNoLan.snapshot().rtcIssue).toBe("连续两次心跳超时");
+  await managerNoLan.resume();
+  expect(managerNoLan.snapshot().active).toBe("webrtc");
 
   // When LAN recovers later, auto probe switches straight back to LAN and closes idle WebRTC
   lanUp = true;

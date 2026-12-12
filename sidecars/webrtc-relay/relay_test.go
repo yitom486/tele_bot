@@ -145,6 +145,19 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 		t.Fatalf("expected non-empty pcId")
 	}
 
+	// Restart offers must not let another principal replace an existing peer.
+	foreign, _ := json.Marshal(offerRequest{PrincipalID: "telegram:9999", PCID: ans.PCID, SDP: clientPC.LocalDescription().SDP, Type: "offer"})
+	reqForeign, _ := http.NewRequest(http.MethodPost, relaySrv.URL+"/offer", bytes.NewReader(foreign))
+	reqForeign.Header.Set("X-Relay-Secret", cfg.InternalSecret)
+	respForeign, err := http.DefaultClient.Do(reqForeign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respForeign.Body.Close()
+	if respForeign.StatusCode != http.StatusNotFound {
+		t.Fatalf("foreign ICE restart status %d", respForeign.StatusCode)
+	}
+
 	// Verify cross-principal /candidate rejection (403)
 	candBody, _ := json.Marshal(candidateRequest{
 		PrincipalID: "telegram:9999",
@@ -171,6 +184,32 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 	case <-dcOpen:
 	case <-time.After(5 * time.Second):
 		t.Fatalf("timeout waiting for DataChannel open")
+	}
+
+	// Renegotiate ICE and continue the rest of this test over the original channel.
+	restart, err := clientPC.CreateOffer(&webrtc.OfferOptions{ICERestart: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatherRestart := webrtc.GatheringCompletePromise(clientPC)
+	if err := clientPC.SetLocalDescription(restart); err != nil {
+		t.Fatal(err)
+	}
+	<-gatherRestart
+	bodyRestart, _ := json.Marshal(offerRequest{PrincipalID: "telegram:1001", PCID: ans.PCID, SDP: clientPC.LocalDescription().SDP, Type: "offer"})
+	reqRestart, _ := http.NewRequest(http.MethodPost, relaySrv.URL+"/offer", bytes.NewReader(bodyRestart))
+	reqRestart.Header.Set("X-Relay-Secret", cfg.InternalSecret)
+	respRestart, err := http.DefaultClient.Do(reqRestart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respRestart.Body.Close()
+	var updated offerResponse
+	if err := json.NewDecoder(respRestart.Body).Decode(&updated); err != nil || updated.PCID != ans.PCID {
+		t.Fatalf("ICE restart status %d, err %v", respRestart.StatusCode, err)
+	}
+	if err := clientPC.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: updated.SDP}); err != nil {
+		t.Fatal(err)
 	}
 
 	sendEnv := func(v any) {

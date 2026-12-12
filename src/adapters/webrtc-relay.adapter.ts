@@ -145,6 +145,7 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
   }
 
   async createAnswer(params: {
+    pcId?: string;
     principalId: PrincipalId;
     sdp: string;
     type: string;
@@ -161,6 +162,7 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
       },
       body: JSON.stringify({
         principalId: params.principalId,
+        pcId: params.pcId,
         sdp: params.sdp,
         type: params.type,
         instance: params.instance ?? this.instanceId,

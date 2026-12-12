@@ -368,6 +368,10 @@ export async function createIntegrationHarness(opts?: {
   writeFileSync(join(distDir, "index.html"), "<!doctype html><html><body>MiniApp</body></html>");
 
   const config: AppConfig = AppConfigSchema.parse({
+    // The fake ACP controller owns quota data. Keep usage probes off the host account.
+    runtimes: {
+      overrides: { "antigravity-cli": { env: { AGY_PATH: join(rootDir, "no-host-agy") } } },
+    },
     telegram: {
       botToken,
       allowedUserIds: [ownerId, ...(opts?.extraAllowedUserIds ?? [])],

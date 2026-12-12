@@ -43,6 +43,7 @@ type relayConfig struct {
 }
 
 type offerRequest struct {
+	PCID        string `json:"pcId,omitempty"`
 	PrincipalID string `json:"principalId"`
 	SDP         string `json:"sdp"`
 	Type        string `json:"type"`
@@ -265,6 +266,7 @@ func toUpstreamWSURL(upstreamHTTP, reqPath string) (string, error) {
 }
 
 type managedPeer struct {
+	negotiation sync.Mutex
 	id          string
 	principalID string
 	pc          *webrtc.PeerConnection
@@ -967,54 +969,72 @@ func buildRelayHandler(cfg relayConfig, registry *peerRegistry, disableFilters b
 			return
 		}
 
-		pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
-		if err != nil {
-			http.Error(w, "NewPeerConnection failed: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		pcID := randomHex(6)
-		instanceID := req.Instance
-		if instanceID == "" {
-			instanceID = cfg.InstanceID
-		}
-		peer := &managedPeer{
-			id:          pcID,
-			principalID: req.PrincipalID,
-			pc:          pc,
-			lastActive:  time.Now(),
-		}
-		registry.add(peer)
-
-		pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
-			if state == webrtc.ICEConnectionStateFailed || state == webrtc.ICEConnectionStateClosed {
-				if removed := registry.remove(pcID); removed != nil {
-					go removed.close()
-				}
-			}
-		})
-
-		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-			if dc.Label() != "tele-bot" {
+		var peer *managedPeer
+		pcID := req.PCID
+		if pcID != "" {
+			peer = registry.get(pcID)
+			if peer == nil || peer.principalID != req.PrincipalID {
+				http.Error(w, "PeerConnection unavailable", http.StatusNotFound)
 				return
 			}
-			session := newDCSession(peer, dc, cfg, instanceID)
-			peer.mu.Lock()
-			prevCleanup := peer.cleanupFn
-			peer.cleanupFn = func() {
-				if prevCleanup != nil {
-					prevCleanup()
-				}
-				session.closeAllUpstreamWS()
+			if !peer.negotiation.TryLock() {
+				http.Error(w, "Negotiation in progress", http.StatusConflict)
+				return
 			}
-			peer.mu.Unlock()
+			peer.touch()
+		} else {
+			pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+			if err != nil {
+				http.Error(w, "NewPeerConnection failed: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
 
-			dc.OnClose(func() {
-				session.closeAllUpstreamWS()
+			pcID = randomHex(6)
+			instanceID := req.Instance
+			if instanceID == "" {
+				instanceID = cfg.InstanceID
+			}
+			peer = &managedPeer{
+				id:          pcID,
+				principalID: req.PrincipalID,
+				pc:          pc,
+				lastActive:  time.Now(),
+			}
+			peer.negotiation.Lock()
+			registry.add(peer)
+
+			pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+				if state == webrtc.ICEConnectionStateFailed || state == webrtc.ICEConnectionStateClosed {
+					if removed := registry.remove(pcID); removed != nil {
+						go removed.close()
+					}
+				}
 			})
-			dc.OnMessage(session.handleMessage)
-		})
 
+			pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+				if dc.Label() != "tele-bot" {
+					return
+				}
+				session := newDCSession(peer, dc, cfg, instanceID)
+				peer.mu.Lock()
+				prevCleanup := peer.cleanupFn
+				peer.cleanupFn = func() {
+					if prevCleanup != nil {
+						prevCleanup()
+					}
+					session.closeAllUpstreamWS()
+				}
+				peer.mu.Unlock()
+
+				dc.OnClose(func() {
+					session.closeAllUpstreamWS()
+				})
+				dc.OnMessage(session.handleMessage)
+			})
+
+		}
+		defer peer.negotiation.Unlock()
+		pc := peer.pc
 		if err := pc.SetRemoteDescription(webrtc.SessionDescription{
 			Type: webrtc.SDPTypeOffer,
 			SDP:  req.SDP,

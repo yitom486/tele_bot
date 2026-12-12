@@ -24,6 +24,7 @@ import { SessionsPanel } from "@/components/SessionsPanel";
 import { TurnReaderView } from "@/components/TurnReaderView";
 import { preloadStreamdownRenderer } from "@/components/assistant-ui/elements/markdown-text";
 import { prefetchSession, useBootstrap, useSessions } from "@/hooks/use-queries";
+import { useAppVersion } from "@/hooks/use-app-version";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
 import {
   closePlatformApp,
@@ -52,6 +53,7 @@ const TabLoadingFallback = () => (
 
 export function App() {
   useRealtimeSocket();
+  const version = useAppVersion();
   const qc = useQueryClient();
 
   const activeTab = useWorkbenchStore((s) => s.activeTab);
@@ -197,6 +199,7 @@ export function App() {
           <div className="text-[11px] text-muted-foreground pt-2">
             请通过对应消息通道入口打开本工作台，或在本地开发模式下附带 <code>?devBypass=1</code>。
           </div>
+          {version.update && <Button onClick={() => window.location.reload()}>刷新到新版本</Button>}
         </Card>
       </div>
     );
@@ -276,7 +279,7 @@ export function App() {
                 <FoldHorizontal className="h-3.5 w-3.5" />
               )}
             </Button>
-            <ConnectionStatus connected={wsConnected} />
+            <ConnectionStatus connected={wsConnected} version={version} />
             {(canFullscreen || canClose) && (
               <div
                 data-slot="window-controls"
@@ -344,6 +347,17 @@ export function App() {
             )}
           </div>
         </header>
+
+        {version.showNotice && (
+          <div role="status" className="flex shrink-0 items-center gap-2 border-b border-primary/20 bg-primary/10 px-3 py-2 text-xs">
+            <div className="min-w-0 flex-1">
+              <span className="font-medium">工作台有新版本</span>
+              <p className="text-muted-foreground">刷新前请保存未发送的内容。</p>
+            </div>
+            <Button size="sm" variant="ghost" className="shrink-0" onClick={version.defer}>稍后</Button>
+            <Button size="sm" className="shrink-0" onClick={() => window.location.reload()}>立即刷新</Button>
+          </div>
+        )}
 
         {/* Floating In-App New Message / Permission Notifications */}
         <InAppNotificationBanner />
