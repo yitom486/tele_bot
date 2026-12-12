@@ -43,6 +43,7 @@ import type {
 } from "@shared/contracts";
 
 const PAGE_SIZE = 30;
+const INITIAL_PROGRESSIVE_TURNS = 8;
 
 const LiveTurnBadge = memo(function LiveTurnBadge({
   phase,
@@ -78,8 +79,15 @@ function createRequestId(): string {
     : `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
+export function TurnReaderView({
+  sessionId,
+  isActive = true,
+}: {
+  sessionId: string | null;
+  isActive?: boolean;
+}) {
   const qc = useQueryClient();
+  const wsConnected = useWorkbenchStore((s) => s.wsConnected);
   const liveStream = useWorkbenchStore((s) => (sessionId ? s.liveStreams[sessionId] : undefined));
   const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
   const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
@@ -120,24 +128,43 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     state: "uploading" | "done" | "error";
     label?: string;
   } | null>(null);
-  const [olderTurns, setOlderTurns] = useState<TurnRecordDto[]>([]);
   const [exhaustedEarlier, setExhaustedEarlier] = useState(false);
+  const [expandedInitialWindow, setExpandedInitialWindow] = useState(false);
   const [scrollToBottomSignal, setScrollToBottomSignal] = useState(0);
   const updateConfigMutateRef = useRef(updateConfig.mutate);
   updateConfigMutateRef.current = updateConfig.mutate;
 
-  // Reset per-session pagination & error state when switching sessions
+  // Reset per-session transient UI state when sessionId changes
   useEffect(() => {
-    setOlderTurns([]);
     setExhaustedEarlier(false);
+    setExpandedInitialWindow(false);
     setSendError(null);
     setUploadStatus(null);
     setIsConnectingCommands(false);
   }, [sessionId]);
 
-  // Sync any pending permissions & queued prompts on session mount / switch (in case WS missed an event)
+  // Progressive first-frame mount: render the latest 8 turns immediately, then reveal full history
+  // on the next frame so long 30-turn Markdown threads never freeze mobile WebView on first paint.
   useEffect(() => {
-    if (!sessionId) return;
+    if (expandedInitialWindow || !isActive) return;
+    let rafId = 0;
+    let timerId = 0;
+    rafId = window.requestAnimationFrame(() => {
+      timerId = window.setTimeout(() => {
+        setExpandedInitialWindow(true);
+      }, 16);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+    };
+  }, [expandedInitialWindow, isActive, sessionId]);
+
+  // Fallback sync for pending permissions & queued prompts ONLY when WebSocket is disconnected.
+  // While WS is connected, `hello` + live `permission_*` / `queue_updated` frames already keep
+  // Zustand authoritative across all sessions with zero redundant HTTP calls on session switch.
+  useEffect(() => {
+    if (!sessionId || !isActive || wsConnected) return;
     const boot = qc.getQueryData<BootstrapResponse>(["bootstrap"]);
     const bootState = qc.getQueryState(["bootstrap"]);
     if (
@@ -169,16 +196,24 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     return () => {
       cancelled = true;
     };
-  }, [sessionId, qc, upsertPendingPermission, reconcileSessionQueuedPrompts]);
+  }, [
+    sessionId,
+    isActive,
+    wsConnected,
+    qc,
+    upsertPendingPermission,
+    reconcileSessionQueuedPrompts,
+  ]);
 
-  useTurnStalenessWatchdog(sessionId, liveStream, clearLiveStream);
+  useTurnStalenessWatchdog(isActive ? sessionId : null, liveStream, clearLiveStream);
 
-  const latestTurns = turnsQuery.data ?? [];
-  const allTurns = useMemo(() => {
-    if (olderTurns.length === 0) return latestTurns;
-    const seen = new Set(latestTurns.map((t) => t.id));
-    return [...latestTurns, ...olderTurns.filter((t) => !seen.has(t.id))];
-  }, [latestTurns, olderTurns]);
+  const allTurns = turnsQuery.data ?? [];
+  const visibleTurns = useMemo(() => {
+    if (expandedInitialWindow || allTurns.length <= INITIAL_PROGRESSIVE_TURNS) {
+      return allTurns;
+    }
+    return allTurns.slice(0, INITIAL_PROGRESSIVE_TURNS);
+  }, [allTurns, expandedInitialWindow]);
 
   const view = stateQuery.data;
 
@@ -224,7 +259,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     if (!sessionId) return [];
     // listTurns returns newest first; render chronological oldest -> newest.
     // Memoized independently of liveStream text deltas so streaming never re-parses historical turns.
-    const ordered = [...allTurns]
+    const ordered = [...visibleTurns]
       .filter((t) => !(liveTurnId && t.id === liveTurnId))
       .reverse();
     const list: ThreadMessageLike[] = [];
@@ -232,7 +267,7 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       list.push(...turnToMessages(t, sessionId));
     }
     return list;
-  }, [sessionId, allTurns, liveTurnId]);
+  }, [sessionId, visibleTurns, liveTurnId]);
 
   const liveMessages = useMemo<ThreadMessageLike[]>(() => {
     if (!sessionId || !liveStream) return [];
@@ -505,12 +540,12 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
     bootstrapData?.initialSessionId === sessionId &&
     typeof bootstrapData.initialHasMoreTurns === "boolean" &&
     !turnsQuery.isFetchedAfterMount &&
-    latestTurns.length <= 8;
+    allTurns.length <= 8;
   const hasEarlier =
     !exhaustedEarlier &&
     (isBootstrapTurnWindow
       ? Boolean(bootstrapData.initialHasMoreTurns)
-      : latestTurns.length >= PAGE_SIZE);
+      : allTurns.length >= PAGE_SIZE);
 
   const onLoadEarlier = useCallback(async () => {
     if (!sessionId) return;
@@ -522,12 +557,15 @@ export function TurnReaderView({ sessionId }: { sessionId: string | null }) {
       setExhaustedEarlier(true);
     }
     if (res.turns.length > 0) {
-      setOlderTurns((prev) => {
-        const seen = new Set(prev.map((t) => t.id));
-        return [...prev, ...res.turns.filter((t) => !seen.has(t.id))];
+      // Persist paginated history directly inside TanStack Query cache so switching away never loses it
+      qc.setQueryData<TurnRecordDto[]>(["session-turns", sessionId], (prev) => {
+        const base = prev ?? [];
+        const seen = new Set(base.map((t) => t.id));
+        const extra = res.turns.filter((t) => !seen.has(t.id));
+        return extra.length > 0 ? [...base, ...extra] : base;
       });
     }
-  }, [sessionId, allTurns.length]);
+  }, [sessionId, allTurns.length, qc]);
 
   const runtime = useExternalStoreRuntime({
     messages,

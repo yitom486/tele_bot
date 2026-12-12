@@ -1,10 +1,28 @@
 import { useRef } from "react";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api } from "@/lib/api";
 import { getPlatformCacheUserKey } from "@/lib/platform";
 import { mergeBootstrapTurns } from "@/lib/realtime-sync";
+import {
+  readCachedSessionState,
+  readCachedSessionTurns,
+  removeCachedSession,
+  writeCachedSessionState,
+  writeCachedSessionTurns,
+} from "@/lib/session-cache";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+import type { TurnRecordDto } from "@shared/contracts";
+
+const SESSION_QUERY_STALE_MS = 5 * 60_000;
+const SESSION_LIST_STALE_MS = 3 * 60_000;
+const SESSION_QUERY_GC_MS = 30 * 60_000;
 
 const BOOT_CACHE_PREFIX = "tele_bot:boot:v1:";
 
@@ -51,13 +69,15 @@ export function useBootstrap(preferredSessionId?: string | null) {
       qc.setQueryData<SessionSummary[]>(["sessions"], res.sessions);
       if (res.initialSessionId && res.initialTurns) {
         const incomingTurns = res.initialTurns;
-        qc.setQueryData<NonNullable<BootstrapResponse["initialTurns"]>>(
+        const merged = qc.setQueryData<NonNullable<BootstrapResponse["initialTurns"]>>(
           ["session-turns", res.initialSessionId],
           (prev) => mergeBootstrapTurns(prev, incomingTurns),
         );
+        if (merged) writeCachedSessionTurns(res.initialSessionId, merged);
       }
       if (res.initialSessionId && res.initialSessionState) {
         qc.setQueryData(["session-state", res.initialSessionId], res.initialSessionState);
+        writeCachedSessionState(res.initialSessionId, res.initialSessionState);
       }
       if (res.initialSessionId && res.initialQueuedPrompts) {
         useWorkbenchStore
@@ -102,7 +122,8 @@ export function useBootstrap(preferredSessionId?: string | null) {
       return cached;
     },
     initialDataUpdatedAt: 0,
-    staleTime: 10_000,
+    staleTime: SESSION_LIST_STALE_MS,
+    gcTime: SESSION_QUERY_GC_MS,
   });
 }
 
@@ -111,25 +132,73 @@ export function useSessions(options?: { enabled?: boolean }) {
     queryKey: ["sessions"],
     queryFn: () => api.listSessions().then((r) => r.sessions),
     enabled: options?.enabled ?? true,
-    staleTime: 10_000,
+    staleTime: SESSION_LIST_STALE_MS,
+    gcTime: SESSION_QUERY_GC_MS,
   });
 }
 
 export function useSessionState(sessionId: string | null, connect = false) {
   return useQuery({
     queryKey: ["session-state", sessionId],
-    queryFn: () => api.getSessionState(sessionId!, connect).then((r) => r.view),
+    queryFn: async () => {
+      const r = await api.getSessionState(sessionId!, connect);
+      writeCachedSessionState(sessionId!, r.view);
+      return r.view;
+    },
+    initialData: () => readCachedSessionState(sessionId)?.state,
+    initialDataUpdatedAt: 0,
     enabled: Boolean(sessionId),
-    staleTime: 10_000,
+    staleTime: SESSION_QUERY_STALE_MS,
+    gcTime: SESSION_QUERY_GC_MS,
   });
 }
 
 export function useSessionTurns(sessionId: string | null) {
+  const qc = useQueryClient();
   return useQuery({
     queryKey: ["session-turns", sessionId],
-    queryFn: () => api.listTurns(sessionId!).then((r) => r.turns),
+    queryFn: async () => {
+      const r = await api.listTurns(sessionId!);
+      const existing = qc.getQueryData<TurnRecordDto[]>(["session-turns", sessionId!]);
+      const merged = mergeBootstrapTurns(existing, r.turns);
+      writeCachedSessionTurns(sessionId!, merged);
+      return merged;
+    },
+    initialData: () => readCachedSessionTurns(sessionId)?.turns,
+    initialDataUpdatedAt: 0,
     enabled: Boolean(sessionId),
-    staleTime: 10_000,
+    staleTime: SESSION_QUERY_STALE_MS,
+    gcTime: SESSION_QUERY_GC_MS,
+  });
+}
+
+/**
+ * Warms both turns and runtime state for a session in TanStack Query cache without
+ * triggering duplicate requests when the session is already warm within `SESSION_QUERY_STALE_MS`.
+ */
+export function prefetchSession(qc: QueryClient, sessionId: string): void {
+  if (!sessionId) return;
+  void qc.prefetchQuery({
+    queryKey: ["session-turns", sessionId],
+    queryFn: async () => {
+      const r = await api.listTurns(sessionId);
+      const existing = qc.getQueryData<TurnRecordDto[]>(["session-turns", sessionId]);
+      const merged = mergeBootstrapTurns(existing, r.turns);
+      writeCachedSessionTurns(sessionId, merged);
+      return merged;
+    },
+    staleTime: SESSION_QUERY_STALE_MS,
+    gcTime: SESSION_QUERY_GC_MS,
+  });
+  void qc.prefetchQuery({
+    queryKey: ["session-state", sessionId],
+    queryFn: async () => {
+      const r = await api.getSessionState(sessionId, false);
+      writeCachedSessionState(sessionId, r.view);
+      return r.view;
+    },
+    staleTime: SESSION_QUERY_STALE_MS,
+    gcTime: SESSION_QUERY_GC_MS,
   });
 }
 
@@ -206,13 +275,20 @@ export function useTogglePinnedWorkspace() {
 export function useSessionMutations(sessionId: string | null) {
   const qc = useQueryClient();
 
-  const invalidateSession = (id?: string) => {
+  const invalidateSession = (
+    id?: string,
+    opts?: { includeTurns?: boolean; includeBootstrap?: boolean },
+  ) => {
     const target = id ?? sessionId;
     void qc.invalidateQueries({ queryKey: ["sessions"] });
-    void qc.invalidateQueries({ queryKey: ["bootstrap"] });
+    if (opts?.includeBootstrap) {
+      void qc.invalidateQueries({ queryKey: ["bootstrap"] });
+    }
     if (target) {
       void qc.invalidateQueries({ queryKey: ["session-state", target] });
-      void qc.invalidateQueries({ queryKey: ["session-turns", target] });
+      if (opts?.includeTurns) {
+        void qc.invalidateQueries({ queryKey: ["session-turns", target] });
+      }
     }
   };
 
@@ -296,7 +372,7 @@ export function useSessionMutations(sessionId: string | null) {
 
   const stopTurn = useMutation({
     mutationFn: () => api.stopTurn(sessionId!),
-    onSuccess: () => invalidateSession(),
+    onSuccess: () => invalidateSession(undefined, { includeTurns: true }),
   });
 
   const sendPrompt = useMutation({
@@ -310,7 +386,6 @@ export function useSessionMutations(sessionId: string | null) {
             whenBusy?: "follow_up" | "steer" | "reject";
           },
     ) => api.sendPrompt(sessionId!, payload),
-    onSuccess: () => invalidateSession(),
   });
 
   const cancelQueuedPrompt = useMutation({
@@ -323,7 +398,6 @@ export function useSessionMutations(sessionId: string | null) {
 
   const steerQueuedPrompt = useMutation({
     mutationFn: (queueId: string) => api.steerQueuedPrompt(sessionId!, queueId),
-    onSuccess: () => invalidateSession(),
   });
 
   const respondPermission = useMutation({
@@ -332,7 +406,6 @@ export function useSessionMutations(sessionId: string | null) {
         optionId: params.optionId,
         cancel: params.cancel,
       }),
-    onSuccess: () => invalidateSession(),
   });
 
   const renameSession = useMutation({
@@ -342,13 +415,28 @@ export function useSessionMutations(sessionId: string | null) {
 
   const setActiveSession = useMutation({
     mutationFn: (id: string) => api.patchSession(id, { setActive: true }),
-    onSuccess: (_res, id) => invalidateSession(id),
+    onSuccess: (_res, id) => {
+      // Optimistically mark the active default session in cache — zero redundant turns/state refetches!
+      qc.setQueryData<SessionSummary[]>(["sessions"], (prev) =>
+        prev ? prev.map((s) => ({ ...s, isActiveDefault: s.id === id })) : prev,
+      );
+      qc.setQueryData<BootstrapResponse>(["bootstrap"], (prev) =>
+        prev
+          ? {
+              ...prev,
+              initialSessionId: id,
+              sessions: prev.sessions.map((s) => ({ ...s, isActiveDefault: s.id === id })),
+            }
+          : prev,
+      );
+    },
   });
 
   const createSession = useMutation({
     mutationFn: (payload: { runtimeId: string; workspacePath: string }) =>
       api.createSession(payload),
-    onSuccess: (res) => invalidateSession(res.session.id),
+    onSuccess: (res) =>
+      invalidateSession(res.session.id, { includeTurns: true, includeBootstrap: true }),
   });
 
   const importLocalSession = useMutation({
@@ -359,14 +447,19 @@ export function useSessionMutations(sessionId: string | null) {
       title?: string | null;
     }) => api.importLocalSession(payload),
     onSuccess: (res) => {
-      invalidateSession(res.session.id);
+      invalidateSession(res.session.id, { includeTurns: true, includeBootstrap: true });
       void qc.invalidateQueries({ queryKey: ["local-sessions"] });
     },
   });
 
   const archiveSession = useMutation({
     mutationFn: (id: string) => api.archiveSession(id),
-    onSuccess: () => invalidateSession(),
+    onSuccess: (_res, id) => {
+      removeCachedSession(id);
+      qc.removeQueries({ queryKey: ["session-turns", id] });
+      qc.removeQueries({ queryKey: ["session-state", id] });
+      invalidateSession(undefined, { includeBootstrap: true });
+    },
   });
 
   return {

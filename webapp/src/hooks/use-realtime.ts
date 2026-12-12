@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { computeReconnectInvalidations } from "@/lib/realtime-sync";
 import { appendAuthQueryParams } from "@/lib/platform";
+import { writeCachedSessionTurns } from "@/lib/session-cache";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
 type WsEvent = WebAppRealtimeEvent;
@@ -224,7 +225,6 @@ export function useRealtimeSocket(): void {
             removePendingPermission(data.token);
           } else if (data.type === "session_updated") {
             void qc.invalidateQueries({ queryKey: ["sessions"] });
-            void qc.invalidateQueries({ queryKey: ["bootstrap"] });
             if (data.sessionId) {
               void qc.invalidateQueries({ queryKey: ["session-state", data.sessionId] });
             }
@@ -242,13 +242,19 @@ export function useRealtimeSocket(): void {
             };
             if (data.turn) {
               const finishedTurn = data.turn;
-              qc.setQueryData<TurnRecordDto[]>(["session-turns", data.sessionId], (prev) => {
-                const list = prev ?? [];
-                if (list.some((t) => t.id === finishedTurn.id)) {
-                  return list.map((t) => (t.id === finishedTurn.id ? finishedTurn : t));
-                }
-                return [finishedTurn, ...list];
-              });
+              const updated = qc.setQueryData<TurnRecordDto[]>(
+                ["session-turns", data.sessionId],
+                (prev) => {
+                  const list = prev ?? [];
+                  if (list.some((t) => t.id === finishedTurn.id)) {
+                    return list.map((t) => (t.id === finishedTurn.id ? finishedTurn : t));
+                  }
+                  return [finishedTurn, ...list];
+                },
+              );
+              if (updated) {
+                writeCachedSessionTurns(data.sessionId, updated);
+              }
               clearLiveStream(data.sessionId, clearGuard);
             } else {
               void qc

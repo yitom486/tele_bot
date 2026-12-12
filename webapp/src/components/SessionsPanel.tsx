@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ChevronRight,
@@ -35,16 +36,22 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  prefetchSession,
   useBootstrap,
   useBrowseWorkspaces,
   useSessionMutations,
   useSessions,
   useTogglePinnedWorkspace,
 } from "@/hooks/use-queries";
-import { ImportLocalSessionDialog } from "@/components/ImportLocalSessionDialog";
 import { haptic } from "@/lib/platform";
 import { buildWorkspaceBreadcrumbs, isInsideAnyRoot } from "@/lib/workspace-browser";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+
+const LazyImportLocalSessionDialog = lazy(() =>
+  import("@/components/ImportLocalSessionDialog").then((m) => ({
+    default: m.ImportLocalSessionDialog,
+  })),
+);
 
 interface QuickWorkspaceChip {
   path: string;
@@ -53,6 +60,7 @@ interface QuickWorkspaceChip {
 }
 
 export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => void }) {
+  const qc = useQueryClient();
   const bootstrap = useBootstrap();
   const sessionsQuery = useSessions({ enabled: bootstrap.isFetchedAfterMount });
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
@@ -229,10 +237,22 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
             return (
               <div
                 key={s.id}
+                onPointerDown={() => {
+                  if (s.id !== selectedSessionId) {
+                    prefetchSession(qc, s.id);
+                  }
+                }}
+                onMouseEnter={() => {
+                  if (s.id !== selectedSessionId) {
+                    prefetchSession(qc, s.id);
+                  }
+                }}
                 onClick={() => {
                   haptic("light");
-                  selectSession(s.id);
-                  setActiveSession.mutate(s.id);
+                  if (s.id !== selectedSessionId) {
+                    selectSession(s.id);
+                    setActiveSession.mutate(s.id);
+                  }
                   onSessionChosen?.();
                 }}
                 className={`rounded-lg border p-3 transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-out active:scale-[0.985] motion-reduce:transition-none cursor-pointer ${
@@ -605,42 +625,46 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
         </DialogContent>
       </Dialog>
 
-      {/* Import Local Session Dialog */}
-      <ImportLocalSessionDialog
-        open={importOpen}
-        onOpenChange={setImportOpen}
-        currentWorkspacePath={
-          (sessionsQuery.data ?? bootstrap.data?.sessions ?? []).find(
-            (s) => s.id === selectedSessionId,
-          )?.workspaceRoot ?? workspaces?.defaultWorkspace
-        }
-        defaultRuntimeId={
-          (sessionsQuery.data ?? bootstrap.data?.sessions ?? []).find(
-            (s) => s.id === selectedSessionId,
-          )?.runtimeId ??
-          runtimes.find((r) => r.isDefault)?.id ??
-          runtimes[0]?.id
-        }
-        runtimes={runtimes}
-        isImporting={importLocalSession.isPending}
-        importError={importLocalSession.error?.message ?? null}
-        onImport={async (item) => {
-          const res = await importLocalSession.mutateAsync({
-            runtimeId: item.runtimeId,
-            acpSessionId: item.acpSessionId,
-            workspacePath: item.cwd,
-            title: item.title,
-          });
-          setImportOpen(false);
-          selectSession(res.session.id);
-          onSessionChosen?.();
-        }}
-        onOpenExisting={(existingId) => {
-          setImportOpen(false);
-          selectSession(existingId);
-          onSessionChosen?.();
-        }}
-      />
+      {/* Import Local Session Dialog (lazy-loaded only when opened) */}
+      {importOpen && (
+        <Suspense fallback={null}>
+          <LazyImportLocalSessionDialog
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            currentWorkspacePath={
+              (sessionsQuery.data ?? bootstrap.data?.sessions ?? []).find(
+                (s) => s.id === selectedSessionId,
+              )?.workspaceRoot ?? workspaces?.defaultWorkspace
+            }
+            defaultRuntimeId={
+              (sessionsQuery.data ?? bootstrap.data?.sessions ?? []).find(
+                (s) => s.id === selectedSessionId,
+              )?.runtimeId ??
+              runtimes.find((r) => r.isDefault)?.id ??
+              runtimes[0]?.id
+            }
+            runtimes={runtimes}
+            isImporting={importLocalSession.isPending}
+            importError={importLocalSession.error?.message ?? null}
+            onImport={async (item) => {
+              const res = await importLocalSession.mutateAsync({
+                runtimeId: item.runtimeId,
+                acpSessionId: item.acpSessionId,
+                workspacePath: item.cwd,
+                title: item.title,
+              });
+              setImportOpen(false);
+              selectSession(res.session.id);
+              onSessionChosen?.();
+            }}
+            onOpenExisting={(existingId) => {
+              setImportOpen(false);
+              selectSession(existingId);
+              onSessionChosen?.();
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Rename Session Dialog */}
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>

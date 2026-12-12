@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   BookOpen,
   FoldHorizontal,
@@ -20,7 +21,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { SessionsPanel } from "@/components/SessionsPanel";
 import { TurnReaderView } from "@/components/TurnReaderView";
 import { preloadStreamdownRenderer } from "@/components/assistant-ui/elements/markdown-text";
-import { useBootstrap, useSessions } from "@/hooks/use-queries";
+import { prefetchSession, useBootstrap, useSessions } from "@/hooks/use-queries";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
 import {
   isPlatformFullscreen,
@@ -28,6 +29,7 @@ import {
   supportsPlatformFullscreen,
   togglePlatformFullscreen,
 } from "@/lib/platform";
+import { pruneLruSessions, touchLruSession } from "@/lib/session-lru";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
 
 const ControlsPanel = lazy(() => import("@/components/ControlsPanel"));
@@ -44,6 +46,7 @@ const TabLoadingFallback = () => (
 
 export function App() {
   useRealtimeSocket();
+  const qc = useQueryClient();
 
   const activeTab = useWorkbenchStore((s) => s.activeTab);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
@@ -53,6 +56,9 @@ export function App() {
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
   const [terminalMounted, setTerminalMounted] = useState(false);
+  const [keepAliveSessionIds, setKeepAliveSessionIds] = useState<string[]>(() =>
+    selectedSessionId ? [selectedSessionId] : [],
+  );
   const [isFullscreen, setIsFullscreen] = useState(() => isPlatformFullscreen());
   const [canFullscreen, setCanFullscreen] = useState(() => supportsPlatformFullscreen());
 
@@ -132,6 +138,40 @@ export function App() {
     bootstrap.isFetchedAfterMount,
     selectSession,
   ]);
+
+  useEffect(() => {
+    if (selectedSessionId) {
+      setKeepAliveSessionIds((prev) => touchLruSession(prev, selectedSessionId));
+    }
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    if (!bootstrap.isFetchedAfterMount || sessions.length === 0) return;
+    const validIds = new Set(sessions.map((s) => s.id));
+    setKeepAliveSessionIds((prev) => pruneLruSessions(prev, validIds));
+  }, [bootstrap.isFetchedAfterMount, sessions]);
+
+  // Idle background warmup: prefetch the top 2 other recent sessions after initial paint settles
+  // so flipping between your main active tasks is instant without blocking cold open.
+  const warmedTopSessionsRef = useRef(false);
+  useEffect(() => {
+    if (warmedTopSessionsRef.current || !bootstrap.isFetchedAfterMount || sessions.length <= 1) {
+      return;
+    }
+    warmedTopSessionsRef.current = true;
+    const candidates = sessions
+      .filter((s) => s.id !== selectedSessionId)
+      .slice(0, 2)
+      .map((s) => s.id);
+    if (candidates.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      for (const sid of candidates) {
+        prefetchSession(qc, sid);
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [bootstrap.isFetchedAfterMount, sessions, selectedSessionId, qc]);
 
   const currentSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
 
@@ -272,15 +312,33 @@ export function App() {
                 <SessionsPanel onSessionChosen={() => setActiveTab("reader")} />
               </div>
             )}
-            <div
-              className={
-                activeTab === "reader"
-                  ? "h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none"
-                  : "hidden"
-              }
-            >
-              <TurnReaderView sessionId={selectedSessionId} />
-            </div>
+            {keepAliveSessionIds.length === 0 ? (
+              <div
+                className={
+                  activeTab === "reader"
+                    ? "h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+                    : "hidden"
+                }
+              >
+                <TurnReaderView sessionId={null} isActive={activeTab === "reader"} />
+              </div>
+            ) : (
+              keepAliveSessionIds.map((sid) => {
+                const isVisible = activeTab === "reader" && sid === selectedSessionId;
+                return (
+                  <div
+                    key={sid}
+                    className={
+                      isVisible
+                        ? "h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+                        : "hidden"
+                    }
+                  >
+                    <TurnReaderView sessionId={sid} isActive={isVisible} />
+                  </div>
+                );
+              })
+            )}
             {terminalMounted && selectedSessionId && (
               <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
                 <Suspense fallback={<TabLoadingFallback />}>
