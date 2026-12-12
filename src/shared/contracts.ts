@@ -203,6 +203,13 @@ export interface RuntimeAuthFlowDto {
   updatedAt: number;
 }
 
+export interface RuntimeAuthStatusDto {
+  loggedIn: boolean;
+  accountLabel?: string;
+  detail?: string;
+  checkedAt: number;
+}
+
 export interface AuthMethodSummaryDto {
   id: string;
   name?: string;

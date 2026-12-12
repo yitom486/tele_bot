@@ -91,6 +91,7 @@ const StartReviewBodySchema = z.object({
 
 const StartRemoteAuthBodySchema = z.object({
   methodId: z.string().trim().min(1).max(120).optional(),
+  logoutFirst: z.boolean().optional(),
 });
 
 const SubmitRemoteAuthCodeBodySchema = z.object({
@@ -524,6 +525,13 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     return c.json({ flow });
   });
 
+  route.get("/sessions/:id/auth/status", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const status = (await sessionUseCases.checkRemoteAuthStatus?.(session.id)) ?? null;
+    return c.json({ status });
+  });
+
   route.post("/sessions/:id/auth/start", async (c) => {
     const user = c.get("user");
     const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
@@ -533,6 +541,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     const body = await parseOptionalJsonBody(c, StartRemoteAuthBodySchema);
     const res = await sessionUseCases.startRemoteAuth(session.id, {
       methodId: body.methodId,
+      logoutFirst: body.logoutFirst,
     });
     if (!res.ok) {
       return c.json({ ok: false, error: res.error }, 400);

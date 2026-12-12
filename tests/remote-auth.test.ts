@@ -3,7 +3,10 @@ import {
   CliRuntimeAuthAdapter,
   extractAuthUrl,
   extractDeviceCode,
+  parseAuthStatusOutput,
+  resolveAuthStatusCommand,
   resolveHeadlessAuthStrategy,
+  resolveLogoutCommand,
   stripAnsi,
   type AuthProcessSpawner,
 } from "../src/adapters/cli-runtime-auth.adapter";
@@ -236,5 +239,71 @@ describe("Universal + specialized remote runtime auth", () => {
     expect(cancelled).toBe(true);
     expect(killed).toBe(true);
     expect(updates.at(-1)?.status).toBe("cancelled");
+  });
+
+  test("parses auth status outputs and executes logoutFirst before starting account switch", async () => {
+    const agyStatus = parseAuthStatusOutput(
+      "antigravity-cli",
+      0,
+      "Signed in as alice@example.com (Google OAuth).",
+    );
+    expect(agyStatus.loggedIn).toBe(true);
+    expect(agyStatus.accountLabel).toBe("alice@example.com");
+
+    const codexStatus = parseAuthStatusOutput("codex-native", 0, "Logged in using ChatGPT");
+    expect(codexStatus.loggedIn).toBe(true);
+    expect(codexStatus.accountLabel).toBe("ChatGPT");
+
+    const loggedOut = parseAuthStatusOutput("antigravity-cli", 1, "Not signed in.");
+    expect(loggedOut.loggedIn).toBe(false);
+
+    expect(resolveLogoutCommand("antigravity-cli", "agy")).toEqual(["agy", "logout"]);
+    expect(resolveLogoutCommand("codex-native", "codex")).toEqual(["codex", "logout"]);
+    expect(resolveAuthStatusCommand("antigravity-cli", "agy")).toEqual([
+      "agy",
+      "login",
+      "--status",
+    ]);
+
+    const spawnedCmds: string[][] = [];
+    const spawner: AuthProcessSpawner = ({ cmd }) => {
+      spawnedCmds.push(cmd);
+      const out = createFakeStream();
+      const err = createFakeStream();
+      if (cmd[1] === "logout") {
+        out.push("Signed out.\n");
+        out.close();
+        err.close();
+        return { stdout: out.stream, stderr: err.stream, stdin: null, exited: Promise.resolve(0), kill: () => undefined };
+      }
+      out.push("https://accounts.google.com/o/oauth2/auth?state=switch\n");
+      return {
+        stdout: out.stream,
+        stderr: err.stream,
+        stdin: { write: () => 1 },
+        exited: new Promise<number>(() => undefined),
+        kill: () => {
+          out.close();
+          err.close();
+        },
+      };
+    };
+
+    const adapter = new CliRuntimeAuthAdapter({ spawner });
+    await adapter.startFlow({
+      sessionId: "sess-switch",
+      runtimeId: "antigravity-cli",
+      runtimeName: "Antigravity",
+      workspaceRoot: process.cwd(),
+      command: "agy",
+      logoutFirst: true,
+      onUpdate: () => undefined,
+    });
+
+    expect(spawnedCmds).toEqual([
+      ["agy", "logout"],
+      ["agy", "login", "--no-browser"],
+    ]);
+    await adapter.cancelFlow("sess-switch");
   });
 });

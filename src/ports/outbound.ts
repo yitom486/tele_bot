@@ -42,6 +42,7 @@ import type {
   QuotaInfoDto,
   ReviewTargetDto,
   RuntimeAuthFlowDto,
+  RuntimeAuthStatusDto,
   RuntimeEntryDto,
   ThreadGoalDto,
   TurnAttachmentDto,
@@ -466,13 +467,34 @@ export interface RuntimeAuthStartContext {
   extraEnv?: Record<string, string>;
   acpAuthMethods?: DomainAuthMethod[];
   preferredMethodId?: string;
+  logoutFirst?: boolean;
   runAcpAuthenticate?: (methodId: string) => Promise<DomainResult<void>>;
+  runAcpLogout?: () => Promise<DomainResult<void>>;
   onUpdate: (flow: RuntimeAuthFlowDto) => void;
   onSucceeded?: () => Promise<void> | void;
 }
 
+export interface RuntimeAuthStatusContext {
+  runtimeId: string;
+  command?: string;
+  workspaceRoot: string;
+  extraEnv?: Record<string, string>;
+}
+
+export interface RuntimeAuthLogoutContext {
+  runtimeId: string;
+  command?: string;
+  workspaceRoot: string;
+  extraEnv?: Record<string, string>;
+  runAcpLogout?: () => Promise<DomainResult<void>>;
+}
+
 export interface RuntimeAuthPort {
   getActiveFlow(sessionId: string): RuntimeAuthFlowDto | null;
+  checkStatus?(ctx: RuntimeAuthStatusContext): Promise<RuntimeAuthStatusDto | null>;
+  logoutCli?(
+    ctx: RuntimeAuthLogoutContext,
+  ): Promise<{ ok: true; detail?: string } | { ok: false; error: string }>;
   startFlow(ctx: RuntimeAuthStartContext): Promise<RuntimeAuthFlowDto>;
   submitCode(
     sessionId: string,

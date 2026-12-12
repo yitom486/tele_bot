@@ -411,7 +411,8 @@ export function useSessionMutations(sessionId: string | null) {
   });
 
   const startRemoteAuth = useMutation({
-    mutationFn: (payload?: { methodId?: string }) => api.startRemoteAuth(sessionId!, payload),
+    mutationFn: (payload?: { methodId?: string; logoutFirst?: boolean }) =>
+      api.startRemoteAuth(sessionId!, payload),
     onSuccess: (res) => {
       useWorkbenchStore.getState().upsertAuthFlow(res.flow);
     },

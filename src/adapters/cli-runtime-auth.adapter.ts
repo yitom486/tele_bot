@@ -1,9 +1,20 @@
 import { randomUUID } from "node:crypto";
-import type { RuntimeAuthPort, RuntimeAuthStartContext } from "../ports/outbound";
-import type { RuntimeAuthFlowDto, RuntimeAuthStrategyKindDto } from "../shared/contracts";
+import type {
+  RuntimeAuthLogoutContext,
+  RuntimeAuthPort,
+  RuntimeAuthStartContext,
+  RuntimeAuthStatusContext,
+} from "../ports/outbound";
+import type {
+  RuntimeAuthFlowDto,
+  RuntimeAuthStatusDto,
+  RuntimeAuthStrategyKindDto,
+} from "../shared/contracts";
 import { acpClientEnvWithGatewaySecretsRemoved } from "../shared/gateway-env";
 
 const DEFAULT_AUTH_TIMEOUT_MS = 15 * 60_000;
+const STATUS_CHECK_TIMEOUT_MS = 6_000;
+const LOGOUT_TIMEOUT_MS = 10_000;
 const MAX_OUTPUT_TAIL_CHARS = 1400;
 
 export interface HeadlessAuthStrategy {
@@ -146,6 +157,93 @@ export function resolveHeadlessAuthStrategy(
   };
 }
 
+/** Resolves the official CLI logout command for a runtime (if any). */
+export function resolveLogoutCommand(
+  runtimeId: string,
+  configuredCommand?: string,
+): string[] | null {
+  const id = runtimeId.trim().toLowerCase();
+  const cmd = configuredCommand?.trim();
+
+  if (id === "antigravity-cli" || id === "agy") {
+    return [cmd || (process.platform === "win32" ? "agy.exe" : "agy"), "logout"];
+  }
+  if (id === "codex-native" || id === "codex-acp" || id === "codex-app-server" || id === "codex") {
+    const bin = cmd && !/codex-acp|npx|bunx/i.test(cmd) ? cmd : "codex";
+    return [bin, "logout"];
+  }
+  if (id === "claude" || id === "claude-native" || id === "claude-sdk") {
+    const bin = cmd && !/claude-agent-acp|npx|bunx/i.test(cmd) ? cmd : "claude";
+    return [bin, "auth", "logout"];
+  }
+  if (id === "cursor-cli" || id === "cursor") {
+    return [cmd || "cursor-agent", "logout"];
+  }
+  return null;
+}
+
+/** Resolves a quick non-interactive CLI auth status probe command (if supported). */
+export function resolveAuthStatusCommand(
+  runtimeId: string,
+  configuredCommand?: string,
+): string[] | null {
+  const id = runtimeId.trim().toLowerCase();
+  const cmd = configuredCommand?.trim();
+
+  if (id === "antigravity-cli" || id === "agy") {
+    return [cmd || (process.platform === "win32" ? "agy.exe" : "agy"), "login", "--status"];
+  }
+  if (id === "codex-native" || id === "codex-acp" || id === "codex-app-server" || id === "codex") {
+    const bin = cmd && !/codex-acp|npx|bunx/i.test(cmd) ? cmd : "codex";
+    return [bin, "login", "status"];
+  }
+  if (id === "claude" || id === "claude-native" || id === "claude-sdk") {
+    const bin = cmd && !/claude-agent-acp|npx|bunx/i.test(cmd) ? cmd : "claude";
+    return [bin, "auth", "status"];
+  }
+  if (id === "cursor-cli" || id === "cursor") {
+    return [cmd || "cursor-agent", "status"];
+  }
+  return null;
+}
+
+/** Parses CLI auth status output into a concise account badge + login state. */
+export function parseAuthStatusOutput(
+  runtimeId: string,
+  exitCode: number,
+  rawOutput: string,
+): RuntimeAuthStatusDto {
+  const cleaned = stripAnsi(rawOutput).trim();
+  const checkedAt = Date.now();
+  const notSignedIn = /not (?:signed|logged) in|no active|unauthenticated|expired/i.test(cleaned);
+  const loggedIn = exitCode === 0 && !notSignedIn;
+
+  // Extract email if present (e.g. "Signed in as user@example.com (Google OAuth).")
+  const emailMatch = cleaned.match(/\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/);
+  let accountLabel: string | undefined = emailMatch?.[1];
+
+  if (!accountLabel && loggedIn) {
+    const signedInAs = cleaned.match(/(?:signed|logged) in(?: as| using)?\s+([^\n(.]+)/i);
+    if (signedInAs?.[1]?.trim()) {
+      accountLabel = signedInAs[1].trim().slice(0, 60);
+    } else if (/codex/i.test(runtimeId) && /logged in/i.test(cleaned)) {
+      accountLabel = "ChatGPT";
+    }
+  }
+
+  const firstMeaningfulLine = cleaned
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l && !/^warning:/i.test(l));
+
+  return {
+    loggedIn,
+    ...(accountLabel ? { accountLabel } : {}),
+    ...(firstMeaningfulLine ? { detail: firstMeaningfulLine.slice(0, 160) } : {}),
+    checkedAt,
+  };
+}
+
 interface SpawnedAuthProcess {
   stdout?: ReadableStream<Uint8Array> | null;
   stderr?: ReadableStream<Uint8Array> | null;
@@ -211,6 +309,130 @@ export class CliRuntimeAuthAdapter implements RuntimeAuthPort {
     return active ? { ...active.dto } : null;
   }
 
+  private async runOneShotCommand(params: {
+    cmd: string[];
+    cwd: string;
+    extraEnv?: Record<string, string>;
+    timeoutMs: number;
+  }): Promise<{ ok: boolean; exitCode: number; output: string }> {
+    const spawner = this.options.spawner ?? DEFAULT_SPAWNER;
+    const childEnv = acpClientEnvWithGatewaySecretsRemoved(
+      {
+        ...(params.extraEnv ?? {}),
+        TERM: "dumb",
+        CI: "1",
+      },
+      process.env,
+    );
+
+    let proc: SpawnedAuthProcess;
+    try {
+      proc = spawner({
+        cmd: params.cmd,
+        cwd: params.cwd || process.cwd(),
+        env: childEnv,
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        exitCode: -1,
+        output: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    let output = "";
+    const readAll = async (stream?: ReadableStream<Uint8Array> | null) => {
+      if (!stream) return;
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) output += decoder.decode(value, { stream: true });
+        }
+        output += decoder.decode();
+      } catch {
+        // ignore
+      } finally {
+        reader.releaseLock();
+      }
+    };
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<number>((resolve) => {
+      timer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        resolve(124);
+      }, params.timeoutMs);
+      timer.unref?.();
+    });
+
+    const pumps = Promise.all([readAll(proc.stdout), readAll(proc.stderr)]);
+    const exitCode = await Promise.race([proc.exited, timeoutPromise]);
+    if (timer) clearTimeout(timer);
+    await Promise.race([pumps, new Promise((r) => setTimeout(r, 150))]).catch(() => undefined);
+    return { ok: exitCode === 0, exitCode, output: stripAnsi(output).trim() };
+  }
+
+  async checkStatus(ctx: RuntimeAuthStatusContext): Promise<RuntimeAuthStatusDto | null> {
+    const cmd = resolveAuthStatusCommand(ctx.runtimeId, ctx.command);
+    if (!cmd) return null;
+    const res = await this.runOneShotCommand({
+      cmd,
+      cwd: ctx.workspaceRoot,
+      extraEnv: ctx.extraEnv,
+      timeoutMs: STATUS_CHECK_TIMEOUT_MS,
+    });
+    if (res.exitCode === -1 || res.exitCode === 124) {
+      return null;
+    }
+    return parseAuthStatusOutput(ctx.runtimeId, res.exitCode, res.output);
+  }
+
+  async logoutCli(
+    ctx: RuntimeAuthLogoutContext,
+  ): Promise<{ ok: true; detail?: string } | { ok: false; error: string }> {
+    let acpLoggedOut = false;
+    if (ctx.runAcpLogout) {
+      const acpRes = await ctx.runAcpLogout().catch(() => ({
+        ok: false as const,
+        error: { code: "LOGOUT_FAILED", message: "ACP logout failed" },
+      }));
+      if (acpRes.ok) {
+        acpLoggedOut = true;
+      }
+    }
+
+    const cmd = resolveLogoutCommand(ctx.runtimeId, ctx.command);
+    if (!cmd) {
+      if (acpLoggedOut) {
+        return { ok: true, detail: "已通过 ACP 注销当前账号" };
+      }
+      return { ok: false, error: "当前运行时未提供非交互式注销命令，请在终端中执行注销。" };
+    }
+
+    const res = await this.runOneShotCommand({
+      cmd,
+      cwd: ctx.workspaceRoot,
+      extraEnv: ctx.extraEnv,
+      timeoutMs: LOGOUT_TIMEOUT_MS,
+    });
+    if (res.ok || acpLoggedOut || /not (?:signed|logged) in|already logged out|no credentials/i.test(res.output)) {
+      return { ok: true, ...(res.output ? { detail: res.output.slice(0, 160) } : {}) };
+    }
+    return {
+      ok: false,
+      error: res.output
+        ? `注销失败 (${res.exitCode})：${res.output.slice(0, 160)}`
+        : `注销命令退出异常 (${res.exitCode})`,
+    };
+  }
+
   private emitUpdate(active: ActiveAuthFlow): void {
     active.dto.updatedAt = Date.now();
     active.onUpdate({ ...active.dto });
@@ -233,6 +455,16 @@ export class CliRuntimeAuthAdapter implements RuntimeAuthPort {
 
   async startFlow(ctx: RuntimeAuthStartContext): Promise<RuntimeAuthFlowDto> {
     await this.cancelFlow(ctx.sessionId);
+
+    if (ctx.logoutFirst) {
+      await this.logoutCli({
+        runtimeId: ctx.runtimeId,
+        command: ctx.command,
+        workspaceRoot: ctx.workspaceRoot,
+        extraEnv: ctx.extraEnv,
+        runAcpLogout: ctx.runAcpLogout,
+      }).catch(() => undefined);
+    }
 
     const now = Date.now();
     const flowId = randomUUID().slice(0, 12);

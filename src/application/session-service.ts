@@ -46,6 +46,7 @@ import type {
   QuotaInfoDto,
   ReviewTargetDto,
   RuntimeAuthFlowDto,
+  RuntimeAuthStatusDto,
   RuntimeEntryDto,
   SessionRuntimeViewDto,
   SessionSummaryDto,
@@ -1116,9 +1117,25 @@ export class SessionService implements SessionUseCases {
     return this.deps.runtimeAuth?.getActiveFlow(sessionId) ?? null;
   }
 
+  async checkRemoteAuthStatus(sessionId: string): Promise<RuntimeAuthStatusDto | null> {
+    if (!this.deps.runtimeAuth?.checkStatus) return null;
+    const session = this.deps.repo.getSessionById(sessionId);
+    if (!session || session.archived) return null;
+    const runtimeEntry = this.deps.runtime
+      .listRuntimeCatalog()
+      .find((entry) => entry.id === session.runtimeId);
+    const override = this.deps.config.runtimes.overrides[session.runtimeId];
+    return this.deps.runtimeAuth.checkStatus({
+      runtimeId: session.runtimeId,
+      command: override?.command ?? runtimeEntry?.command,
+      workspaceRoot: session.workspaceRoot,
+      extraEnv: override?.env,
+    });
+  }
+
   async startRemoteAuth(
     sessionId: string,
-    options?: { methodId?: string },
+    options?: { methodId?: string; logoutFirst?: boolean },
   ): Promise<{ ok: true; flow: RuntimeAuthFlowDto } | { ok: false; error: string }> {
     if (!this.deps.runtimeAuth) {
       return { ok: false, error: "当前实例未启用远程认证服务" };
@@ -1143,12 +1160,17 @@ export class SessionService implements SessionUseCases {
       extraEnv: override?.env,
       acpAuthMethods: view?.capabilities.authMethods,
       preferredMethodId: options?.methodId,
+      logoutFirst: options?.logoutFirst,
       runAcpAuthenticate: (methodId) => this.deps.runtime.authenticate(sessionId, methodId),
+      runAcpLogout: this.deps.runtime.logout
+        ? () => this.deps.runtime.logout!(sessionId)
+        : undefined,
       onUpdate: (updatedFlow) => {
         this.deps.eventBus.emit({ type: "auth.flow_updated", payload: updatedFlow });
       },
       onSucceeded: async () => {
         await this.reconnectSession(sessionId).catch(() => undefined);
+        await this.refreshQuota(sessionId).catch(() => undefined);
       },
     });
     return { ok: true, flow };
@@ -1172,11 +1194,33 @@ export class SessionService implements SessionUseCases {
   async logoutSession(
     sessionId: string,
   ): Promise<{ ok: true; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }> {
-    if (!this.deps.runtime.logout) {
-      return { ok: false, error: "当前运行时不支持原生注销" };
+    const session = this.deps.repo.getSessionById(sessionId);
+    if (!session || session.archived) {
+      return { ok: false, error: "会话不存在或已归档" };
     }
-    const res = await this.deps.runtime.logout(sessionId);
-    if (!res.ok) return { ok: false, error: res.error.message };
+
+    if (this.deps.runtimeAuth?.logoutCli) {
+      const runtimeEntry = this.deps.runtime
+        .listRuntimeCatalog()
+        .find((entry) => entry.id === session.runtimeId);
+      const override = this.deps.config.runtimes.overrides[session.runtimeId];
+      const res = await this.deps.runtimeAuth.logoutCli({
+        runtimeId: session.runtimeId,
+        command: override?.command ?? runtimeEntry?.command,
+        workspaceRoot: session.workspaceRoot,
+        extraEnv: override?.env,
+        runAcpLogout: this.deps.runtime.logout
+          ? () => this.deps.runtime.logout!(sessionId)
+          : undefined,
+      });
+      if (!res.ok) return { ok: false, error: res.error };
+    } else if (this.deps.runtime.logout) {
+      const res = await this.deps.runtime.logout(sessionId);
+      if (!res.ok) return { ok: false, error: res.error.message };
+    } else {
+      return { ok: false, error: "当前运行时不支持远程注销" };
+    }
+
     const view = this.deps.runtime.getRuntimeView(sessionId);
     this.deps.eventBus.emit({ type: "session.updated", sessionId });
     return { ok: true, view };

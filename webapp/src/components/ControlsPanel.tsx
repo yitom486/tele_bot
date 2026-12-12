@@ -124,7 +124,7 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                 }}
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                登录
+                账号
               </Button>
               <Button
                 size="sm"

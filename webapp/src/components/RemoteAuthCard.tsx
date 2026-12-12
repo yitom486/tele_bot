@@ -1,14 +1,17 @@
 import { memo, useEffect, useState } from "react";
 import {
+  ArrowLeftRight,
   Check,
   CheckCircle2,
   Copy,
   ExternalLink,
   KeyRound,
   Loader2,
+  LogOut,
   RefreshCw,
   Send,
   Terminal,
+  UserCheck,
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +22,7 @@ import { api } from "@/lib/api";
 import { haptic, openExternalUrl } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/workbench-store";
-import type { SessionRuntimeViewDto } from "@shared/contracts";
+import type { RuntimeAuthStatusDto, SessionRuntimeViewDto } from "@shared/contracts";
 
 export function isAuthErrorMessage(error?: string | null): boolean {
   if (!error) return false;
@@ -56,19 +59,30 @@ export const RemoteAuthCard = memo(function RemoteAuthCard({
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const setTerminalDraft = useWorkbenchStore((s) => s.setTerminalDraft);
 
-  const { startRemoteAuth, submitRemoteAuthCode, cancelRemoteAuth, reconnect } =
+  const { startRemoteAuth, submitRemoteAuthCode, cancelRemoteAuth, logoutSession, reconnect } =
     useSessionMutations(sessionId);
 
   const [codeInput, setCodeInput] = useState("");
   const [copiedKey, setCopiedKey] = useState<"url" | "code" | "cmd" | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<RuntimeAuthStatusDto | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
 
   const needsAuthHint =
     view?.connectionStatus === "awaiting_auth" || isAuthErrorMessage(view?.lastError);
 
-  // Sync any in-flight backend flow when mounting on an auth-needed or forced view
+  const refreshAuthStatus = () => {
+    setStatusLoading(true);
+    void api
+      .getAuthStatus(sessionId)
+      .then((res) => setAuthStatus(res.status))
+      .catch(() => undefined)
+      .finally(() => setStatusLoading(false));
+  };
+
+  // Sync any in-flight backend flow & probe current signed-in account when card becomes visible
   useEffect(() => {
-    if (!forceVisible && !needsAuthHint) return;
+    if (!forceVisible && !needsAuthHint && !flow) return;
     let cancelled = false;
     void api
       .getAuthFlow(sessionId)
@@ -78,10 +92,26 @@ export const RemoteAuthCard = memo(function RemoteAuthCard({
         }
       })
       .catch(() => undefined);
+    setStatusLoading(true);
+    void api
+      .getAuthStatus(sessionId)
+      .then((res) => {
+        if (!cancelled) setAuthStatus(res.status);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setStatusLoading(false);
+      });
     return () => {
       cancelled = true;
     };
   }, [sessionId, forceVisible, needsAuthHint, upsertAuthFlow]);
+
+  useEffect(() => {
+    if (flow?.status === "succeeded") {
+      refreshAuthStatus();
+    }
+  }, [flow?.status, sessionId]);
 
   useEffect(() => {
     setCodeInput("");
@@ -99,13 +129,33 @@ export const RemoteAuthCard = memo(function RemoteAuthCard({
     window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
   };
 
-  const handleStart = (methodId?: string) => {
+  const handleStart = (opts?: { methodId?: string; logoutFirst?: boolean }) => {
     setLocalError(null);
     haptic("medium");
-    startRemoteAuth.mutate(methodId ? { methodId } : undefined, {
+    startRemoteAuth.mutate(opts, {
       onError: (err) => setLocalError(err instanceof Error ? err.message : "启动远程登录失败"),
     });
   };
+
+  const handleLogout = () => {
+    setLocalError(null);
+    haptic("medium");
+    logoutSession.mutate(undefined, {
+      onSuccess: () => {
+        clearAuthFlow(sessionId);
+        setAuthStatus({ loggedIn: false, checkedAt: Date.now() });
+      },
+      onError: (err) => setLocalError(err instanceof Error ? err.message : "注销账号失败"),
+    });
+  };
+
+  const currentAccountLabel =
+    authStatus?.accountLabel ??
+    view?.quota?.account?.email ??
+    view?.quota?.account?.name ??
+    undefined;
+  const isLoggedIn =
+    authStatus !== null ? authStatus.loggedIn : Boolean(currentAccountLabel && !needsAuthHint);
 
   const handleSubmitCode = () => {
     const trimmed = codeInput.trim();
@@ -212,29 +262,114 @@ export const RemoteAuthCard = memo(function RemoteAuthCard({
         )}
       </div>
 
+      {/* Current signed-in account strip */}
+      {(currentAccountLabel || authStatus !== null || statusLoading) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-background/75 px-2.5 py-1.5 text-[11px]">
+          <span className="flex min-w-0 items-center gap-1.5 text-foreground/90">
+            <UserCheck
+              className={cn(
+                "size-3.5 shrink-0",
+                isLoggedIn ? "text-emerald-500" : "text-muted-foreground",
+              )}
+            />
+            <span className="shrink-0 text-muted-foreground">当前账号：</span>
+            <span className="min-w-0 truncate font-medium">
+              {statusLoading && !currentAccountLabel
+                ? "检测中…"
+                : isLoggedIn
+                  ? currentAccountLabel || "已登录"
+                  : "未登录 / 已注销"}
+            </span>
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-5 shrink-0 px-1.5 text-[10px] text-muted-foreground"
+            disabled={statusLoading}
+            onClick={refreshAuthStatus}
+          >
+            <RefreshCw className={cn("size-2.5", statusLoading && "animate-spin")} />
+            刷新
+          </Button>
+        </div>
+      )}
+
       {/* Initial idle/expired prompt */}
       {!flow && (
         <div className="space-y-2">
           <p className="text-[11px] leading-relaxed text-muted-foreground">
             {needsAuthHint
               ? "检测到当前远端会话登录已失效。你可以直接用当前手机或电脑浏览器替远端主机完成续登，无需访问远端桌面。"
-              : "在当前手机或电脑浏览器中完成授权，自动刷新远端主机上的 Agent 登录凭证并重连会话。"}
+              : isLoggedIn
+                ? "点击「切换账号」将自动先注销远端旧账号，再生成新的登录链接，用另一个账号授权后自动重连并刷新额度。"
+                : "在当前手机或电脑浏览器中完成授权，自动刷新远端主机上的 Agent 登录凭证并重连会话。"}
           </p>
+          {localError && (
+            <div className="rounded border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-[11px] text-destructive break-words">
+              {localError}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              className="h-7 gap-1 px-2.5 text-xs touch-manipulation"
-              disabled={startRemoteAuth.isPending}
-              onClick={() => handleStart()}
-            >
-              {startRemoteAuth.isPending ? (
-                <Loader2 className="size-3 animate-spin" />
-              ) : (
-                <KeyRound className="size-3" />
-              )}
-              开始远程登录
-            </Button>
+            {isLoggedIn ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-7 gap-1 px-2.5 text-xs touch-manipulation"
+                  disabled={startRemoteAuth.isPending || logoutSession.isPending}
+                  onClick={() => handleStart({ logoutFirst: true })}
+                >
+                  {startRemoteAuth.isPending ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : (
+                    <ArrowLeftRight className="size-3" />
+                  )}
+                  切换账号
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 gap-1 px-2.5 text-xs touch-manipulation"
+                  disabled={startRemoteAuth.isPending || logoutSession.isPending}
+                  onClick={() => handleStart()}
+                >
+                  <KeyRound className="size-3" />
+                  重新登录
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 gap-1 px-2.5 text-xs border-destructive/40 text-destructive hover:bg-destructive/10 touch-manipulation"
+                  disabled={startRemoteAuth.isPending || logoutSession.isPending}
+                  onClick={handleLogout}
+                >
+                  {logoutSession.isPending ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : (
+                    <LogOut className="size-3" />
+                  )}
+                  注销
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 gap-1 px-2.5 text-xs touch-manipulation"
+                disabled={startRemoteAuth.isPending}
+                onClick={() => handleStart()}
+              >
+                {startRemoteAuth.isPending ? (
+                  <Loader2 className="size-3 animate-spin" />
+                ) : (
+                  <KeyRound className="size-3" />
+                )}
+                开始远程登录
+              </Button>
+            )}
             {nonTerminalMethods.map((m) => (
               <Button
                 key={m.id}
@@ -243,7 +378,7 @@ export const RemoteAuthCard = memo(function RemoteAuthCard({
                 variant="outline"
                 className="h-7 px-2.5 text-xs touch-manipulation"
                 disabled={startRemoteAuth.isPending}
-                onClick={() => handleStart(m.id)}
+                onClick={() => handleStart({ methodId: m.id })}
               >
                 {m.name || m.id}
               </Button>

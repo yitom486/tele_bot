@@ -17,6 +17,7 @@ import type {
   QuotaWindowDto,
   ReviewTargetDto,
   RuntimeAuthFlowDto,
+  RuntimeAuthStatusDto,
   RuntimeEntryDto,
   SessionRuntimeViewDto,
   SessionSummaryDto,
@@ -356,7 +357,11 @@ export const api = {
     apiFetch<{ flow: RuntimeAuthFlowDto | null }>(
       `/api/sessions/${encodeURIComponent(id)}/auth/flow`,
     ),
-  startRemoteAuth: (id: string, payload?: { methodId?: string }) =>
+  getAuthStatus: (id: string) =>
+    apiFetch<{ status: RuntimeAuthStatusDto | null }>(
+      `/api/sessions/${encodeURIComponent(id)}/auth/status`,
+    ),
+  startRemoteAuth: (id: string, payload?: { methodId?: string; logoutFirst?: boolean }) =>
     apiFetch<{ ok: boolean; flow: RuntimeAuthFlowDto }>(
       `/api/sessions/${encodeURIComponent(id)}/auth/start`,
       {
