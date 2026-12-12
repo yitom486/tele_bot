@@ -44,7 +44,12 @@ import { createWorkspaceRoutes } from "./routes/workspace";
 import { HttpRequestError } from "./validation";
 
 type WsClientData =
-  | { kind: "events"; principalId: PrincipalId }
+  | {
+      kind: "events";
+      principalId: PrincipalId;
+      visible: boolean;
+      activeSessionId: string | null;
+    }
   | {
       kind: "terminal";
       principalId: PrincipalId;
@@ -371,7 +376,12 @@ export class AppHttpServer {
             return Response.json({ ok: false, error: auth.error }, { status: auth.status });
           }
           const upgraded = server.upgrade(req, {
-            data: { kind: "events", principalId: auth.user.principalId },
+            data: {
+              kind: "events",
+              principalId: auth.user.principalId,
+              visible: true,
+              activeSessionId: null,
+            },
           });
           if (upgraded) return undefined;
           return Response.json({ ok: false, error: "WebSocket upgrade failed" }, { status: 400 });
@@ -501,9 +511,20 @@ export class AppHttpServer {
               return;
             }
             try {
-              const parsed = JSON.parse(text) as { type?: string };
+              const parsed = JSON.parse(text) as {
+                type?: string;
+                visible?: unknown;
+                activeSessionId?: unknown;
+              };
               if (parsed?.type === "ping") {
                 ws.send(JSON.stringify({ type: "pong" } satisfies WebAppRealtimeEvent));
+              } else if (parsed?.type === "presence") {
+                if (typeof parsed.visible === "boolean") {
+                  ws.data.visible = parsed.visible;
+                }
+                if (typeof parsed.activeSessionId === "string" || parsed.activeSessionId === null) {
+                  ws.data.activeSessionId = parsed.activeSessionId;
+                }
               }
             } catch {
               // ignore non-JSON frames on events socket
@@ -568,6 +589,16 @@ export class AppHttpServer {
     }
     this.activeStreams.clear();
     this.wsClients.clear();
+  }
+
+  isPrincipalActiveInWebApp(principalId: PrincipalId): boolean {
+    if (!principalId || this.wsClients.size === 0) return false;
+    for (const ws of this.wsClients) {
+      if (ws.data.kind === "events" && ws.data.principalId === principalId && ws.data.visible) {
+        return true;
+      }
+    }
+    return false;
   }
 
   broadcast(event: WebAppRealtimeEvent, targetPrincipalId?: PrincipalId | null): void {

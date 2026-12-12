@@ -5,7 +5,12 @@ import type { PermissionCoordinator } from "../application/permission-coordinato
 import type { AppConfig } from "../config/schema";
 import type { MermaidRenderer } from "../media/mermaid-renderer";
 import type { SessionUseCases, TurnUseCases } from "../ports/inbound";
-import type { AgentRuntimePort, ChannelPluginPort, EventBusPort } from "../ports/outbound";
+import type {
+  AgentRuntimePort,
+  ChannelPluginPort,
+  ClientPresencePort,
+  EventBusPort,
+} from "../ports/outbound";
 import type { BotRepository } from "../storage/repository";
 import { applyBotSettings, applyChatMenuButtonSafe } from "./bot-api-10";
 import { registerBotHandlers } from "./commands/router";
@@ -29,6 +34,7 @@ export interface CreateTelegramChannelPluginOptions {
   permissionCoordinator: PermissionCoordinator;
   eventBus: EventBusPort;
   mermaidRenderer?: MermaidRenderer | null;
+  clientPresence?: ClientPresencePort;
   bot?: Bot;
 }
 
@@ -44,7 +50,12 @@ export function createTelegramChannelPlugin(
 
   const bot = opts.bot ?? new Bot(config.telegram.botToken);
   const turnRegistry = new ActiveTurnRegistry();
-  const permissionUi = new PermissionUiManager(bot.api, config, permissionCoordinator);
+  const permissionUi = new PermissionUiManager(
+    bot.api,
+    config,
+    permissionCoordinator,
+    opts.clientPresence,
+  );
   const panelManager = new PanelManager(bot.api, config, repo, sessionManager);
 
   const presenter = new TelegramChannelAdapter({
@@ -54,6 +65,7 @@ export function createTelegramChannelPlugin(
     permissionUi,
     turnRegistry,
     mermaidRenderer: opts.mermaidRenderer,
+    clientPresence: opts.clientPresence,
     getBotUsername: () => {
       try {
         return bot.botInfo?.username || undefined;

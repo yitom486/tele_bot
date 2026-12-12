@@ -220,6 +220,12 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     terminal: terminalAdapter,
   });
 
+  let httpServerRef: AppHttpServer | null = null;
+  const clientPresence = {
+    isPrincipalActiveInWebApp: (principalId: string) =>
+      httpServerRef?.isPrincipalActiveInWebApp(principalId) ?? false,
+  };
+
   const plugins: ChannelPluginPort[] = [];
   const telegramPlugin =
     config.telegram.enabled || Boolean(options.bot)
@@ -232,6 +238,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
           permissionCoordinator,
           eventBus,
           mermaidRenderer,
+          clientPresence,
           bot: options.bot,
         })
       : undefined;
@@ -280,6 +287,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     channelHttpMounts,
     distDir: options.distDir,
   });
+  httpServerRef = httpServer;
 
   const startHttpOnly = (): number | undefined => {
     httpServer.start();

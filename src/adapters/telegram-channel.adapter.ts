@@ -11,6 +11,7 @@ import { toLegacyNumericId } from "../domain/rules";
 import type { MermaidRenderer } from "../media/mermaid-renderer";
 import type {
   ChannelPresenterPort,
+  ClientPresencePort,
   CreateTurnDeliveryParams,
   PermissionPromptPresenterHandle,
   TurnChannelDeliveryPort,
@@ -32,6 +33,7 @@ export interface TelegramChannelAdapterDeps {
   permissionUi?: PermissionUiManager;
   turnRegistry: ActiveTurnRegistry;
   mermaidRenderer?: MermaidRenderer | null;
+  clientPresence?: ClientPresencePort;
   getBotUsername?: () => string | undefined;
 }
 
@@ -143,6 +145,7 @@ export class TelegramChannelAdapter implements ChannelPresenterPort {
       registry: this.deps.turnRegistry,
       onCancelRequested: params.onCancelRequested,
       mermaidRenderer: this.deps.mermaidRenderer,
+      clientPresence: this.deps.clientPresence,
     });
   }
 
@@ -190,6 +193,9 @@ export class TelegramChannelAdapter implements ChannelPresenterPort {
     const md = `### ${icon} ${heading}\n\n${alert.message}${extra}`;
     const html = `<b>${icon} ${escapeBasicHtml(heading)}</b>\n\n${escapeBasicHtml(alert.message)}`;
 
+    const disableNotification =
+      this.deps.clientPresence?.isPrincipalActiveInWebApp(session.ownerPrincipalId) ?? false;
+
     await sendRichMessageSafe(this.deps.botApi, {
       chatId: session.chatId,
       threadId: session.threadId,
@@ -197,6 +203,7 @@ export class TelegramChannelAdapter implements ChannelPresenterPort {
       fallbackHtml: html,
       fallbackPlain: `${icon} ${heading}\n${alert.message}`,
       preferRich: this.deps.config.telegram.preferRichMessages,
+      disableNotification,
     }).catch(() => undefined);
   }
 

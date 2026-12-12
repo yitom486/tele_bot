@@ -1,5 +1,7 @@
 import {
+  closeTelegramWebApp,
   ensureTelegramWebAppInit,
+  exitTelegramFullscreen,
   getDeepLinkParams as getTelegramDeepLinkParams,
   getTelegramCacheUserKey,
   getTelegramInitData,
@@ -8,7 +10,9 @@ import {
   isInsideTelegramWebApp,
   isTelegramFullscreen,
   mountTelegramBackButton,
+  requestTelegramFullscreen,
   subscribeTelegramFullscreen,
+  supportsTelegramClose,
   supportsTelegramFullscreen,
   toggleTelegramFullscreen,
   triggerPlatformDownload as triggerTelegramOrBrowserDownload,
@@ -108,19 +112,76 @@ export function triggerPlatformDownload(
 }
 
 export function isPlatformFullscreen(): boolean {
-  return isTelegramFullscreen();
+  if (getHostPlatformName() === "telegram") {
+    return isTelegramFullscreen();
+  }
+  return typeof document !== "undefined" && Boolean(document.fullscreenElement);
 }
 
 export function supportsPlatformFullscreen(): boolean {
-  return supportsTelegramFullscreen();
+  if (getHostPlatformName() === "telegram") {
+    return supportsTelegramFullscreen();
+  }
+  return (
+    typeof document !== "undefined" &&
+    Boolean(document.fullscreenEnabled && document.documentElement?.requestFullscreen)
+  );
+}
+
+export function requestPlatformFullscreen(): void {
+  if (getHostPlatformName() === "telegram") {
+    requestTelegramFullscreen();
+    return;
+  }
+  if (typeof document !== "undefined" && !document.fullscreenElement) {
+    void document.documentElement.requestFullscreen?.().catch(() => undefined);
+  }
+}
+
+export function exitPlatformFullscreen(): void {
+  if (getHostPlatformName() === "telegram") {
+    exitTelegramFullscreen();
+    return;
+  }
+  if (typeof document !== "undefined" && document.fullscreenElement) {
+    void document.exitFullscreen?.().catch(() => undefined);
+  }
 }
 
 export function togglePlatformFullscreen(): void {
-  toggleTelegramFullscreen();
+  if (getHostPlatformName() === "telegram") {
+    toggleTelegramFullscreen();
+    return;
+  }
+  if (isPlatformFullscreen()) {
+    exitPlatformFullscreen();
+  } else {
+    requestPlatformFullscreen();
+  }
+}
+
+export function supportsPlatformClose(): boolean {
+  return getHostPlatformName() === "telegram" && supportsTelegramClose();
+}
+
+export function closePlatformApp(): void {
+  if (getHostPlatformName() === "telegram") {
+    closeTelegramWebApp();
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.close();
+  }
 }
 
 export function subscribePlatformFullscreen(listener: (isFullscreen: boolean) => void): () => void {
-  return subscribeTelegramFullscreen(listener);
+  if (getHostPlatformName() === "telegram") {
+    return subscribeTelegramFullscreen(listener);
+  }
+  if (typeof document === "undefined") return () => undefined;
+  const onChange = () => listener(Boolean(document.fullscreenElement));
+  document.addEventListener("fullscreenchange", onChange);
+  return () => document.removeEventListener("fullscreenchange", onChange);
 }
 
 export function mountPlatformBackButton(handler: () => void): () => void {

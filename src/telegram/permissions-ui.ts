@@ -2,7 +2,11 @@ import { InlineKeyboard, type Api, type RawApi } from "grammy";
 import type { PermissionCoordinator } from "../application/permission-coordinator";
 import type { AppConfig } from "../config/schema";
 import type { PermissionPromptPayload, SessionRecord } from "../domain/models";
-import type { PermissionBridgePort, PermissionPromptPresenterHandle } from "../ports/outbound";
+import type {
+  ClientPresencePort,
+  PermissionBridgePort,
+  PermissionPromptPresenterHandle,
+} from "../ports/outbound";
 import type { PendingPermissionDto } from "../shared/contracts";
 import { editRichMessageSafe, sendRichMessageSafe } from "./bot-api-10";
 import { escapeBasicHtml } from "./rich-renderer";
@@ -15,6 +19,7 @@ export class PermissionUiManager implements PermissionBridgePort {
     private readonly api: Api<RawApi>,
     private readonly config: AppConfig,
     private readonly coordinator: PermissionCoordinator,
+    private readonly clientPresence?: ClientPresencePort,
   ) {}
 
   listPendingForSession(sessionId: string): PendingPermissionDto[] {
@@ -100,6 +105,9 @@ export class PermissionUiManager implements PermissionBridgePort {
       prompt.preview ? `<pre>${escapeBasicHtml(prompt.preview)}</pre>` : "",
     ].filter(Boolean);
 
+    const disableNotification =
+      this.clientPresence?.isPrincipalActiveInWebApp(session.ownerPrincipalId) ?? false;
+
     const sent = await sendRichMessageSafe(this.api, {
       chatId: session.chatId,
       threadId: session.threadId,
@@ -107,6 +115,7 @@ export class PermissionUiManager implements PermissionBridgePort {
       fallbackHtml: htmlLines.join("\n"),
       fallbackPlain: `${headingEmoji} ${headingTitle}: ${prompt.title} (${prompt.kind})${warningText ? `\n⚠️ ${warningText}` : ""}\n${prompt.preview ?? ""}`,
       preferRich: this.config.telegram.preferRichMessages,
+      disableNotification,
       replyMarkup: kb,
     });
 

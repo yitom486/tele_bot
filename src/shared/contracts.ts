@@ -548,6 +548,14 @@ export type WebAppRealtimeEvent =
   | { type: "permission_resolved"; token: string; sessionId: string; statusText: string }
   | { type: "pong" };
 
+export type WebAppClientMessage =
+  | { type: "ping" }
+  | {
+      type: "presence";
+      visible: boolean;
+      activeSessionId?: string | null;
+    };
+
 export type MermaidExportFormat = "svg" | "png" | "mmd";
 
 export interface MermaidExportResponseDto {

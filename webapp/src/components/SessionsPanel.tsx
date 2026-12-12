@@ -68,6 +68,8 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
   const sessionSearch = useWorkbenchStore((s) => s.sessionSearch);
   const setSessionSearch = useWorkbenchStore((s) => s.setSessionSearch);
   const liveStreams = useWorkbenchStore((s) => s.liveStreams);
+  const unreadBySession = useWorkbenchStore((s) => s.unreadBySession);
+  const pendingPermissions = useWorkbenchStore((s) => s.pendingPermissions);
 
   const { createSession, importLocalSession, renameSession, setActiveSession, archiveSession } =
     useSessionMutations(selectedSessionId);
@@ -232,6 +234,10 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
           {sessions.map((s) => {
             const active = s.id === selectedSessionId;
             const running = Boolean(liveStreams[s.id]) || s.isTurnRunning;
+            const unreadCount = unreadBySession[s.id] ?? 0;
+            const hasPendingPerm = Object.values(pendingPermissions).some(
+              (p) => p.sessionId === s.id,
+            );
             const wsShort = s.workspaceRoot.split("/").filter(Boolean).pop() ?? s.workspaceRoot;
 
             return (
@@ -274,6 +280,19 @@ export function SessionsPanel({ onSessionChosen }: { onSessionChosen?: () => voi
                         }`}
                       />
                       <span className="font-medium text-xs truncate">{s.displayTitle}</span>
+                      {hasPendingPerm && (
+                        <Badge
+                          variant="outline"
+                          className="h-4 shrink-0 border-amber-500/50 bg-amber-500/15 px-1 text-[9px] text-amber-600 dark:text-amber-300"
+                        >
+                          待审批
+                        </Badge>
+                      )}
+                      {unreadCount > 0 && !active && (
+                        <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold leading-none text-white tabular-nums">
+                          {unreadCount > 9 ? "9+" : unreadCount}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
                       <Badge variant="secondary" className="text-[10px] px-1.5 py-0">

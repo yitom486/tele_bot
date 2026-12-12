@@ -423,11 +423,13 @@ export async function sendDocumentBufferSafe(
     filename: string;
     content: Buffer;
     caption?: string;
+    disableNotification?: boolean;
   },
 ): Promise<boolean> {
   try {
     await api.sendDocument(params.chatId, new InputFile(params.content, params.filename), {
       ...(params.threadId && params.threadId > 0 ? { message_thread_id: params.threadId } : {}),
+      ...(params.disableNotification ? { disable_notification: true } : {}),
       caption: params.caption?.slice(0, 1024),
     });
     return true;
@@ -444,11 +446,13 @@ export async function sendPhotoBufferSafe(
     filename: string;
     content: Buffer;
     caption?: string;
+    disableNotification?: boolean;
   },
 ): Promise<boolean> {
   try {
     await api.sendPhoto(params.chatId, new InputFile(params.content, params.filename), {
       ...(params.threadId && params.threadId > 0 ? { message_thread_id: params.threadId } : {}),
+      ...(params.disableNotification ? { disable_notification: true } : {}),
       caption: params.caption?.slice(0, 1024),
     });
     return true;

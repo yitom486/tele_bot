@@ -445,6 +445,14 @@ export interface PermissionBridgePort {
  */
 export type { SessionMcpAttachment, SessionMcpContext };
 
+export interface ClientPresencePort {
+  /**
+   * Returns true when the given principal currently has a foreground WebApp / Mini App
+   * WebSocket session open, so chat channels (e.g. Telegram) can silence duplicate system notifications.
+   */
+  isPrincipalActiveInWebApp(principalId: PrincipalId): boolean;
+}
+
 export interface McpProviderPort {
   readonly id: string;
   resolveForSession(

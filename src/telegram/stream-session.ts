@@ -8,7 +8,11 @@ import type {
   TurnSnapshot,
 } from "../domain/models";
 import type { MermaidRenderer } from "../media/mermaid-renderer";
-import type { SessionRepositoryPort, TurnChannelDeliveryPort } from "../ports/outbound";
+import type {
+  ClientPresencePort,
+  SessionRepositoryPort,
+  TurnChannelDeliveryPort,
+} from "../ports/outbound";
 import type { LiveStreamDeltaDto, TurnAttachmentDto, TurnOutputImageDto } from "../shared/contracts";
 import {
   sendDocumentBufferSafe,
@@ -82,6 +86,7 @@ export interface TelegramTurnDeliveryDeps {
   registry: ActiveTurnRegistry;
   onCancelRequested: () => Promise<void>;
   mermaidRenderer?: MermaidRenderer | null;
+  clientPresence?: ClientPresencePort;
 }
 
 function toRichTurnSnapshot(snapshot: TurnSnapshot): RichTurnSnapshot {
@@ -300,7 +305,11 @@ export class TelegramTurnDelivery implements TurnChannelDeliveryPort {
     const built = buildFinalRichMessages(richSnapshot, { mermaidMedia, webAppTurnUrl });
 
     const isLongTask = richSnapshot.elapsedSec >= this.deps.config.telegram.longTaskNotifyAfterSec;
-    const disableNotification = this.deps.config.telegram.quietShortReplies && !isLongTask;
+    const webAppActive =
+      this.deps.clientPresence?.isPrincipalActiveInWebApp(this.deps.view.record.ownerPrincipalId) ??
+      false;
+    const disableNotification =
+      webAppActive || (this.deps.config.telegram.quietShortReplies && !isLongTask);
 
     for (let i = 0; i < built.messages.length; i++) {
       await sendRichMessageSafe(this.deps.api, {
@@ -325,6 +334,7 @@ export class TelegramTurnDelivery implements TurnChannelDeliveryPort {
         filename: att.filename,
         content: att.content,
         caption: att.caption,
+        disableNotification,
       });
     }
 
@@ -336,6 +346,7 @@ export class TelegramTurnDelivery implements TurnChannelDeliveryPort {
         threadId: this.deps.threadId,
         filename: `agent-image-${i + 1}.${ext}`,
         content: Buffer.from(img.data, "base64"),
+        disableNotification,
       });
     }
   }

@@ -33,6 +33,7 @@ interface TelegramWebAppApi {
   contentSafeAreaInset?: SafeAreaInset;
   themeParams?: TelegramThemeParams;
   ready?: () => void;
+  close?: () => void;
   expand?: () => void;
   requestFullscreen?: () => void;
   exitFullscreen?: () => void;
@@ -142,6 +143,45 @@ export function toggleTelegramFullscreen(): void {
     } else {
       tg.exitFullscreen?.();
     }
+  } catch {
+    // ignore unsupported host
+  }
+}
+
+export function requestTelegramFullscreen(): void {
+  const tg = getTg();
+  if (!tg) return;
+  saveFullscreenPreference(true);
+  try {
+    if (supportsTelegramFullscreen()) {
+      tg.requestFullscreen?.();
+    } else {
+      tg.expand?.();
+    }
+  } catch {
+    // ignore unsupported host
+  }
+}
+
+export function exitTelegramFullscreen(): void {
+  const tg = getTg();
+  if (!tg) return;
+  saveFullscreenPreference(false);
+  try {
+    tg.exitFullscreen?.();
+  } catch {
+    // ignore unsupported host
+  }
+}
+
+export function supportsTelegramClose(): boolean {
+  const tg = getTg();
+  return Boolean(tg && isInsideTelegramWebApp() && typeof tg.close === "function");
+}
+
+export function closeTelegramWebApp(): void {
+  try {
+    getTg()?.close?.();
   } catch {
     // ignore unsupported host
   }

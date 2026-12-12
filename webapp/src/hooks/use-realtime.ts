@@ -1,9 +1,14 @@
 import { useEffect } from "react";
-import type { LiveStreamDeltaDto, TurnRecordDto, WebAppRealtimeEvent } from "@shared/contracts";
+import type {
+  LiveStreamDeltaDto,
+  TurnRecordDto,
+  WebAppClientMessage,
+  WebAppRealtimeEvent,
+} from "@shared/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, type SessionSummary } from "@/lib/api";
 import { computeReconnectInvalidations } from "@/lib/realtime-sync";
-import { appendAuthQueryParams } from "@/lib/platform";
+import { appendAuthQueryParams, haptic } from "@/lib/platform";
 import { writeCachedSessionTurns } from "@/lib/session-cache";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
@@ -37,6 +42,7 @@ export function useRealtimeSocket(): void {
   const hydrateQueuedPrompts = useWorkbenchStore((s) => s.hydrateQueuedPrompts);
   const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
   const reconcileSessionQueuedPrompts = useWorkbenchStore((s) => s.reconcileSessionQueuedPrompts);
+  const pushInAppNotification = useWorkbenchStore((s) => s.pushInAppNotification);
   const selectTurn = useWorkbenchStore((s) => s.selectTurn);
 
   useEffect(() => {
@@ -159,9 +165,48 @@ export function useRealtimeSocket(): void {
       const socket = new WebSocket(url);
       ws = socket;
 
+      const sendPresence = (visibleOverride?: boolean) => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const visible =
+          visibleOverride ?? (typeof document === "undefined" || document.visibilityState === "visible");
+        const activeSessionId = useWorkbenchStore.getState().selectedSessionId;
+        const msg: WebAppClientMessage = {
+          type: "presence",
+          visible,
+          activeSessionId,
+        };
+        try {
+          ws.send(JSON.stringify(msg));
+        } catch {
+          // ignore closing socket
+        }
+      };
+
+      const resolveSessionTitle = (sessionId: string): string => {
+        const list = qc.getQueryData<SessionSummary[]>(["sessions"]);
+        return list?.find((s) => s.id === sessionId)?.displayTitle ?? "会话";
+      };
+
+      const maybeFireBrowserNotification = (title: string, body: string) => {
+        if (
+          typeof document === "undefined" ||
+          document.visibilityState === "visible" ||
+          typeof Notification === "undefined" ||
+          Notification.permission !== "granted"
+        ) {
+          return;
+        }
+        try {
+          new Notification(title, { body });
+        } catch {
+          // ignore restricted WebView Notification API
+        }
+      };
+
       socket.onopen = () => {
         if (ws !== socket || closed) return;
         setWsConnected(true);
+        sendPresence();
         pingTimer = setInterval(() => {
           sendPing(PONG_TIMEOUT_MS);
         }, PING_INTERVAL_MS);
@@ -221,6 +266,29 @@ export function useRealtimeSocket(): void {
             setSessionQueuedPrompts(data.sessionId, data.items);
           } else if (data.type === "permission_requested") {
             upsertPendingPermission(data.payload);
+            const cur = useWorkbenchStore.getState();
+            const isHidden =
+              typeof document !== "undefined" && document.visibilityState !== "visible";
+            const isLookingAtSession =
+              !isHidden &&
+              cur.activeTab === "reader" &&
+              cur.selectedSessionId === data.payload.sessionId;
+            if (!isLookingAtSession) {
+              const title = resolveSessionTitle(data.payload.sessionId);
+              const kind = data.payload.requestKind === "question" ? "question" : "permission";
+              haptic("medium");
+              pushInAppNotification({
+                id: `perm:${data.payload.token}`,
+                sessionId: data.payload.sessionId,
+                sessionTitle: title,
+                kind,
+                summary: data.payload.title,
+              });
+              maybeFireBrowserNotification(
+                kind === "question" ? `待选择 · ${title}` : `待审批 · ${title}`,
+                data.payload.title,
+              );
+            }
           } else if (data.type === "permission_resolved") {
             removePendingPermission(data.token);
           } else if (data.type === "session_updated") {
@@ -264,8 +332,34 @@ export function useRealtimeSocket(): void {
             void qc.invalidateQueries({ queryKey: ["sessions"] });
             void qc.invalidateQueries({ queryKey: ["session-state", data.sessionId] });
             const cur = useWorkbenchStore.getState();
-            if (cur.selectedSessionId === data.sessionId && cur.activeTab === "reader" && data.turnId) {
+            const isHidden =
+              typeof document !== "undefined" && document.visibilityState !== "visible";
+            const isLookingAtSession =
+              !isHidden && cur.activeTab === "reader" && cur.selectedSessionId === data.sessionId;
+            if (isLookingAtSession && data.turnId) {
               selectTurn(data.turnId);
+            } else if (!isLookingAtSession) {
+              const title = resolveSessionTitle(data.sessionId);
+              const isErr = data.turn?.phase === "error";
+              const rawSummary = isErr
+                ? data.turn?.errorMessage || "执行出错，点击查看详情"
+                : (data.turn?.answerMarkdown || "已完成回复")
+                    .replace(/[#*`>_~[\]()]/g, " ")
+                    .replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 72);
+              haptic(isErr ? "error" : "success");
+              pushInAppNotification({
+                id: `turn:${data.turnId}`,
+                sessionId: data.sessionId,
+                sessionTitle: title,
+                kind: isErr ? "error" : "done",
+                summary: rawSummary || "已完成回复",
+              });
+              maybeFireBrowserNotification(
+                isErr ? `出错 · ${title}` : `新回复 · ${title}`,
+                rawSummary || "已完成回复",
+              );
             }
           }
         } catch {
@@ -306,28 +400,58 @@ export function useRealtimeSocket(): void {
       }
     };
 
+    const broadcastPresence = (visible: boolean) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const activeSessionId = useWorkbenchStore.getState().selectedSessionId;
+      const msg: WebAppClientMessage = { type: "presence", visible, activeSessionId };
+      try {
+        ws.send(JSON.stringify(msg));
+      } catch {
+        // ignore closing socket
+      }
+    };
+
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
         hiddenAt = Date.now();
+        broadcastPresence(false);
       } else if (document.visibilityState === "visible") {
+        broadcastPresence(true);
         handleResumeFromBackground();
       }
     };
 
+    const onPageHide = () => {
+      broadcastPresence(false);
+    };
+
     const onOnline = () => {
       sendPing(FOREGROUND_PONG_TIMEOUT_MS);
+      broadcastPresence(document.visibilityState === "visible");
       refreshSelectedSessionQueue();
     };
+
+    let prevTrackedSessionId = useWorkbenchStore.getState().selectedSessionId;
+    const unsubscribeSessionPresence = useWorkbenchStore.subscribe((state) => {
+      if (state.selectedSessionId !== prevTrackedSessionId) {
+        prevTrackedSessionId = state.selectedSessionId;
+        broadcastPresence(
+          typeof document === "undefined" || document.visibilityState === "visible",
+        );
+      }
+    });
 
     activeProbeFn = sendPing;
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("online", onOnline);
     window.addEventListener("pageshow", handleResumeFromBackground);
+    window.addEventListener("pagehide", onPageHide);
 
     connect();
     return () => {
       closed = true;
       if (activeProbeFn === sendPing) activeProbeFn = null;
+      unsubscribeSessionPresence();
       flushPendingDeltas();
       clearHeartbeatTimers();
       if (retryTimer) {
@@ -337,6 +461,7 @@ export function useRealtimeSocket(): void {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("pageshow", handleResumeFromBackground);
+      window.removeEventListener("pagehide", onPageHide);
       ws?.close();
       ws = null;
     };
@@ -352,6 +477,7 @@ export function useRealtimeSocket(): void {
     hydrateQueuedPrompts,
     setSessionQueuedPrompts,
     reconcileSessionQueuedPrompts,
+    pushInAppNotification,
     selectTurn,
   ]);
 }

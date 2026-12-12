@@ -7,27 +7,34 @@ import {
   Layers,
   Maximize2,
   Minimize2,
+  Minus,
   SlidersHorizontal,
   Terminal,
   UnfoldHorizontal,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { InAppNotificationBanner } from "@/components/InAppNotificationBanner";
 import { SessionsPanel } from "@/components/SessionsPanel";
 import { TurnReaderView } from "@/components/TurnReaderView";
 import { preloadStreamdownRenderer } from "@/components/assistant-ui/elements/markdown-text";
 import { prefetchSession, useBootstrap, useSessions } from "@/hooks/use-queries";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
 import {
+  closePlatformApp,
+  exitPlatformFullscreen,
+  haptic,
   isPlatformFullscreen,
+  requestPlatformFullscreen,
   subscribePlatformFullscreen,
+  supportsPlatformClose,
   supportsPlatformFullscreen,
-  togglePlatformFullscreen,
 } from "@/lib/platform";
 import { pruneLruSessions, touchLruSession } from "@/lib/session-lru";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
@@ -55,19 +62,24 @@ export function App() {
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
+  const unreadBySession = useWorkbenchStore((s) => s.unreadBySession);
+  const pendingPermissions = useWorkbenchStore((s) => s.pendingPermissions);
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [keepAliveSessionIds, setKeepAliveSessionIds] = useState<string[]>(() =>
     selectedSessionId ? [selectedSessionId] : [],
   );
   const [isFullscreen, setIsFullscreen] = useState(() => isPlatformFullscreen());
   const [canFullscreen, setCanFullscreen] = useState(() => supportsPlatformFullscreen());
+  const [canClose, setCanClose] = useState(() => supportsPlatformClose());
 
   useEffect(() => {
     setIsFullscreen(isPlatformFullscreen());
     setCanFullscreen(supportsPlatformFullscreen());
+    setCanClose(supportsPlatformClose());
     return subscribePlatformFullscreen((fs) => {
       setIsFullscreen(fs);
       setCanFullscreen(supportsPlatformFullscreen());
+      setCanClose(supportsPlatformClose());
     });
   }, []);
 
@@ -174,6 +186,8 @@ export function App() {
   }, [bootstrap.isFetchedAfterMount, sessions, selectedSessionId, qc]);
 
   const currentSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
+  const totalUnreadCount = Object.values(unreadBySession).reduce((acc, n) => acc + n, 0);
+  const totalPendingPermissions = Object.keys(pendingPermissions).length;
 
   if (bootstrap.isError) {
     return (
@@ -263,21 +277,6 @@ export function App() {
                 <FoldHorizontal className="h-3.5 w-3.5" />
               )}
             </Button>
-            {canFullscreen && (
-              <Button
-                size="icon"
-                variant="ghost"
-                className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                title={isFullscreen ? "退出全屏" : "全屏展开工作台"}
-                onClick={() => togglePlatformFullscreen()}
-              >
-                {isFullscreen ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                )}
-              </Button>
-            )}
             <Badge
               variant="outline"
               className={`text-[10px] ${
@@ -289,8 +288,76 @@ export function App() {
               {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
               {wsConnected ? "实时" : "重连中"}
             </Badge>
+            {(canFullscreen || canClose) && (
+              <div
+                data-slot="window-controls"
+                className="flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5"
+              >
+                {canFullscreen && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-6 w-6 text-muted-foreground hover:text-foreground disabled:opacity-35"
+                    disabled={!isFullscreen}
+                    title={
+                      isFullscreen
+                        ? "收起为小窗（退出全屏）"
+                        : "当前已是小窗（Telegram 不开放最小化 API，可使用顶栏 ⌄ 收起）"
+                    }
+                    aria-label="收起为小窗"
+                    onClick={() => {
+                      haptic("light");
+                      exitPlatformFullscreen();
+                    }}
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+                {canFullscreen && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                    title={isFullscreen ? "还原窗口" : "最大化全屏"}
+                    aria-label={isFullscreen ? "还原窗口" : "最大化全屏"}
+                    onClick={() => {
+                      haptic("light");
+                      if (isFullscreen) {
+                        exitPlatformFullscreen();
+                      } else {
+                        requestPlatformFullscreen();
+                      }
+                    }}
+                  >
+                    {isFullscreen ? (
+                      <Minimize2 className="h-3.5 w-3.5" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                )}
+                {canClose && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-6 w-6 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                    title="关闭工作台（后台任务继续运行）"
+                    aria-label="关闭工作台"
+                    onClick={() => {
+                      haptic("medium");
+                      closePlatformApp();
+                    }}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         </header>
+
+        {/* Floating In-App New Message / Permission Notifications */}
+        <InAppNotificationBanner />
 
         {/* Main Responsive Body */}
         <div
@@ -382,19 +449,33 @@ export function App() {
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
+            const showSessionsBadge =
+              item.id === "sessions" && (totalUnreadCount > 0 || totalPendingPermissions > 0);
+            const badgeCount = totalUnreadCount + totalPendingPermissions;
             return (
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center py-2 text-[11px] leading-tight gap-0.5 cursor-pointer transition-[color,transform] duration-150 ease-out active:scale-95 motion-reduce:transition-none ${
+                className={`relative flex flex-col items-center justify-center py-2 text-[11px] leading-tight gap-0.5 cursor-pointer transition-[color,transform] duration-150 ease-out active:scale-95 motion-reduce:transition-none ${
                   active ? "text-primary font-semibold" : "text-muted-foreground"
                 }`}
               >
-                <Icon
-                  className={`h-4 w-4 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none ${
-                    active ? "scale-110" : "scale-100"
-                  }`}
-                />
+                <span className="relative inline-flex">
+                  <Icon
+                    className={`h-4 w-4 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none ${
+                      active ? "scale-110" : "scale-100"
+                    }`}
+                  />
+                  {showSessionsBadge && (
+                    <span
+                      className={`absolute -top-1.5 -right-2.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold leading-none text-white ${
+                        totalPendingPermissions > 0 ? "bg-amber-500" : "bg-rose-500"
+                      }`}
+                    >
+                      {badgeCount > 9 ? "9+" : badgeCount}
+                    </span>
+                  )}
+                </span>
                 <span>{item.label}</span>
               </button>
             );

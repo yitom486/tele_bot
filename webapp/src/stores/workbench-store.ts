@@ -142,6 +142,19 @@ export type WorkbenchLayoutWidth = "comfortable" | "full";
 
 export type LiveStreamState = LiveStreamDeltaDto;
 
+export type InAppNotificationKind = "done" | "error" | "permission" | "question";
+
+export interface InAppNotificationItem {
+  id: string;
+  sessionId: string;
+  sessionTitle: string;
+  kind: InAppNotificationKind;
+  summary: string;
+  createdAt: number;
+}
+
+const MAX_IN_APP_NOTIFICATIONS = 4;
+
 interface WorkbenchStore {
   activeTab: WorkbenchTab;
   layoutWidth: WorkbenchLayoutWidth;
@@ -155,6 +168,8 @@ interface WorkbenchStore {
   pendingPermissions: Record<string, PendingPermissionDto>;
   queuedPrompts: Record<string, QueuedPromptDto[]>;
   queueRevisions: Record<string, number>;
+  unreadBySession: Record<string, number>;
+  inAppNotifications: InAppNotificationItem[];
   composerDrafts: Record<string, string>;
   composerAttachments: Record<string, TurnAttachmentDto[]>;
   terminalDrafts: Record<string, string>;
@@ -187,6 +202,11 @@ interface WorkbenchStore {
     items: QueuedPromptDto[],
     expectedRevision: number,
   ) => void;
+  pushInAppNotification: (
+    item: Omit<InAppNotificationItem, "id" | "createdAt"> & { id?: string; incrementUnread?: boolean },
+  ) => void;
+  dismissInAppNotification: (id: string) => void;
+  markSessionRead: (sessionId: string) => void;
   setComposerDraft: (sessionId: string, text: string) => void;
   clearComposerDraft: (sessionId: string) => void;
   addComposerAttachment: (sessionId: string, attachment: TurnAttachmentDto) => void;
@@ -215,21 +235,46 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       pendingPermissions: {},
       queuedPrompts: {},
       queueRevisions: {},
+      unreadBySession: {},
+      inAppNotifications: [],
       composerDrafts: {},
       composerAttachments: {},
       terminalDrafts: {},
       cachedCommandsByRuntime: {},
       pendingComposerDraft: null,
 
-      setActiveTab: (activeTab) => set({ activeTab }),
+      setActiveTab: (activeTab) =>
+        set((s) => {
+          if (activeTab === "reader" && s.selectedSessionId) {
+            const sid = s.selectedSessionId;
+            const hasUnread = Boolean(s.unreadBySession[sid]);
+            const filtered = s.inAppNotifications.filter((n) => n.sessionId !== sid);
+            if (hasUnread || filtered.length !== s.inAppNotifications.length) {
+              const nextUnread = { ...s.unreadBySession };
+              delete nextUnread[sid];
+              return { activeTab, unreadBySession: nextUnread, inAppNotifications: filtered };
+            }
+          }
+          return { activeTab };
+        }),
       setLayoutWidth: (layoutWidth) => set({ layoutWidth }),
       selectSession: (selectedSessionId) =>
-        set((s) => ({
-          selectedSessionId,
-          selectedTurnId: s.selectedSessionId === selectedSessionId ? s.selectedTurnId : null,
-          currentDir: s.selectedSessionId === selectedSessionId ? s.currentDir : "",
-          openFilePath: s.selectedSessionId === selectedSessionId ? s.openFilePath : null,
-        })),
+        set((s) => {
+          const nextUnread = { ...s.unreadBySession };
+          let nextNotifs = s.inAppNotifications;
+          if (selectedSessionId) {
+            delete nextUnread[selectedSessionId];
+            nextNotifs = s.inAppNotifications.filter((n) => n.sessionId !== selectedSessionId);
+          }
+          return {
+            selectedSessionId,
+            selectedTurnId: s.selectedSessionId === selectedSessionId ? s.selectedTurnId : null,
+            currentDir: s.selectedSessionId === selectedSessionId ? s.currentDir : "",
+            openFilePath: s.selectedSessionId === selectedSessionId ? s.openFilePath : null,
+            unreadBySession: nextUnread,
+            inAppNotifications: nextNotifs,
+          };
+        }),
       selectTurn: (selectedTurnId) => set({ selectedTurnId }),
       setCurrentDir: (currentDir) => set({ currentDir }),
       setOpenFilePath: (openFilePath) => set({ openFilePath }),
@@ -459,6 +504,40 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           };
         }),
       setPendingComposerDraft: (pendingComposerDraft) => set({ pendingComposerDraft }),
+      pushInAppNotification: ({ id, incrementUnread = true, ...rest }) =>
+        set((s) => {
+          const entry: InAppNotificationItem = {
+            ...rest,
+            id: id ?? `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            createdAt: Date.now(),
+          };
+          const deduped = s.inAppNotifications.filter((n) => n.id !== entry.id);
+          const nextNotifs = [entry, ...deduped].slice(0, MAX_IN_APP_NOTIFICATIONS);
+          const nextUnread = incrementUnread
+            ? {
+                ...s.unreadBySession,
+                [entry.sessionId]: (s.unreadBySession[entry.sessionId] ?? 0) + 1,
+              }
+            : s.unreadBySession;
+          return {
+            inAppNotifications: nextNotifs,
+            unreadBySession: nextUnread,
+          };
+        }),
+      dismissInAppNotification: (id) =>
+        set((s) => ({
+          inAppNotifications: s.inAppNotifications.filter((n) => n.id !== id),
+        })),
+      markSessionRead: (sessionId) =>
+        set((s) => {
+          if (!s.unreadBySession[sessionId]) return s;
+          const nextUnread = { ...s.unreadBySession };
+          delete nextUnread[sessionId];
+          return {
+            unreadBySession: nextUnread,
+            inAppNotifications: s.inAppNotifications.filter((n) => n.sessionId !== sessionId),
+          };
+        }),
     }),
     {
       name: "tele_bot:drafts:v1",
