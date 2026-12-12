@@ -410,6 +410,34 @@ export function useSessionMutations(sessionId: string | null) {
       }),
   });
 
+  const startRemoteAuth = useMutation({
+    mutationFn: (payload?: { methodId?: string }) => api.startRemoteAuth(sessionId!, payload),
+    onSuccess: (res) => {
+      useWorkbenchStore.getState().upsertAuthFlow(res.flow);
+    },
+  });
+
+  const submitRemoteAuthCode = useMutation({
+    mutationFn: (code: string) => api.submitRemoteAuthCode(sessionId!, code),
+    onSuccess: (res) => {
+      useWorkbenchStore.getState().upsertAuthFlow(res.flow);
+    },
+  });
+
+  const cancelRemoteAuth = useMutation({
+    mutationFn: () => api.cancelRemoteAuth(sessionId!),
+    onSuccess: () => {
+      if (sessionId) {
+        useWorkbenchStore.getState().clearAuthFlow(sessionId);
+      }
+    },
+  });
+
+  const logoutSession = useMutation({
+    mutationFn: () => api.logoutSession(sessionId!),
+    onSuccess: () => invalidateSession(),
+  });
+
   const renameSession = useMutation({
     mutationFn: (customTitle: string | null) => api.patchSession(sessionId!, { customTitle }),
     onSuccess: () => invalidateSession(),
@@ -479,6 +507,10 @@ export function useSessionMutations(sessionId: string | null) {
     clearQueuedPrompts,
     steerQueuedPrompt,
     respondPermission,
+    startRemoteAuth,
+    submitRemoteAuthCode,
+    cancelRemoteAuth,
+    logoutSession,
     renameSession,
     setActiveSession,
     createSession,

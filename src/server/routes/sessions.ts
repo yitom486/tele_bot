@@ -89,6 +89,14 @@ const StartReviewBodySchema = z.object({
   target: ReviewTargetSchema.optional(),
 });
 
+const StartRemoteAuthBodySchema = z.object({
+  methodId: z.string().trim().min(1).max(120).optional(),
+});
+
+const SubmitRemoteAuthCodeBodySchema = z.object({
+  code: z.string().trim().min(1).max(4096),
+});
+
 const ElicitationFieldValueSchema = z.union([
   z.string(),
   z.number().finite(),
@@ -507,6 +515,63 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
       return c.json({ ok: false, error: res.error }, res.status);
     }
     return c.json({ ok: true, statusText: res.statusText });
+  });
+
+  route.get("/sessions/:id/auth/flow", (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const flow = sessionUseCases.getAuthFlow?.(session.id) ?? null;
+    return c.json({ flow });
+  });
+
+  route.post("/sessions/:id/auth/start", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    if (!sessionUseCases.startRemoteAuth) {
+      return c.json({ ok: false, error: "Remote auth unavailable" }, 503);
+    }
+    const body = await parseOptionalJsonBody(c, StartRemoteAuthBodySchema);
+    const res = await sessionUseCases.startRemoteAuth(session.id, {
+      methodId: body.methodId,
+    });
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({ ok: true, flow: res.flow });
+  });
+
+  route.post("/sessions/:id/auth/code", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    if (!sessionUseCases.submitRemoteAuthCode) {
+      return c.json({ ok: false, error: "Remote auth unavailable" }, 503);
+    }
+    const body = await parseJsonBody(c, SubmitRemoteAuthCodeBodySchema);
+    const res = await sessionUseCases.submitRemoteAuthCode(session.id, body.code);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({ ok: true, flow: res.flow });
+  });
+
+  route.post("/sessions/:id/auth/cancel", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const cancelled = (await sessionUseCases.cancelRemoteAuth?.(session.id)) ?? false;
+    return c.json({ ok: true, cancelled });
+  });
+
+  route.post("/sessions/:id/logout", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    if (!sessionUseCases.logoutSession) {
+      return c.json({ ok: false, error: "Logout unavailable" }, 503);
+    }
+    const res = await sessionUseCases.logoutSession(session.id);
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({ ok: true, view: res.view });
   });
 
   return route;

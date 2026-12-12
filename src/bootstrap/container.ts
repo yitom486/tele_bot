@@ -4,6 +4,7 @@ import type { Bot } from "grammy";
 import { SessionManager, type AcpClientFactory } from "../acp/session-manager";
 import { AcpRuntimeAdapter } from "../adapters/acp-runtime.adapter";
 import { BunTerminalAdapter } from "../adapters/bun-terminal.adapter";
+import { CliRuntimeAuthAdapter } from "../adapters/cli-runtime-auth.adapter";
 import { CodemodeMcpProvider } from "../adapters/codemode-mcp.adapter";
 import { DevBypassWebAuthProvider } from "../adapters/dev-bypass-web-auth.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
@@ -169,6 +170,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   }
   const workspaceAdapter = new LocalWorkspaceFsAdapter(config);
   const terminalAdapter = new BunTerminalAdapter();
+  const runtimeAuthAdapter = new CliRuntimeAuthAdapter();
 
   const notificationService = new NotificationService({
     config,
@@ -181,6 +183,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     config,
     repo,
     runtime: runtimeAdapter,
+    runtimeAuth: runtimeAuthAdapter,
     workspace: workspaceAdapter,
     channels: channelRegistry,
     terminal: terminalAdapter,
@@ -298,6 +301,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     turnService.flushActiveTurns();
     notificationBus.stopWebhook();
     httpServer.stop();
+    runtimeAuthAdapter.disposeAll();
     terminalAdapter.disposeAll();
     eventBus.clear();
     await mermaidRenderer?.dispose().catch(() => undefined);

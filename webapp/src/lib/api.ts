@@ -16,6 +16,7 @@ import type {
   QuotaInfoDto,
   QuotaWindowDto,
   ReviewTargetDto,
+  RuntimeAuthFlowDto,
   RuntimeEntryDto,
   SessionRuntimeViewDto,
   SessionSummaryDto,
@@ -350,6 +351,36 @@ export const api = {
         method: "POST",
         body: JSON.stringify(payload),
       },
+    ),
+  getAuthFlow: (id: string) =>
+    apiFetch<{ flow: RuntimeAuthFlowDto | null }>(
+      `/api/sessions/${encodeURIComponent(id)}/auth/flow`,
+    ),
+  startRemoteAuth: (id: string, payload?: { methodId?: string }) =>
+    apiFetch<{ ok: boolean; flow: RuntimeAuthFlowDto }>(
+      `/api/sessions/${encodeURIComponent(id)}/auth/start`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload ?? {}),
+      },
+    ),
+  submitRemoteAuthCode: (id: string, code: string) =>
+    apiFetch<{ ok: boolean; flow: RuntimeAuthFlowDto }>(
+      `/api/sessions/${encodeURIComponent(id)}/auth/code`,
+      {
+        method: "POST",
+        body: JSON.stringify({ code }),
+      },
+    ),
+  cancelRemoteAuth: (id: string) =>
+    apiFetch<{ ok: boolean; cancelled: boolean }>(
+      `/api/sessions/${encodeURIComponent(id)}/auth/cancel`,
+      { method: "POST" },
+    ),
+  logoutSession: (id: string) =>
+    apiFetch<{ ok: boolean; view: SessionRuntimeView | null }>(
+      `/api/sessions/${encodeURIComponent(id)}/logout`,
+      { method: "POST" },
     ),
   listTurns: (id: string, options?: { limit?: number; offset?: number }) => {
     const params = new URLSearchParams();

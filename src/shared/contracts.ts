@@ -168,6 +168,48 @@ export type ReviewTargetDto =
   | { type: "commit"; sha: string; title?: string | null }
   | { type: "custom"; instructions: string };
 
+export type RuntimeAuthStrategyKindDto =
+  | "acp_native"
+  | "oauth_code_paste"
+  | "device_code"
+  | "cli_interactive"
+  | "unsupported";
+
+export type RuntimeAuthFlowStatusDto =
+  | "idle"
+  | "starting"
+  | "awaiting_url_code"
+  | "awaiting_device_code"
+  | "awaiting_acp"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface RuntimeAuthFlowDto {
+  flowId: string;
+  sessionId: string;
+  runtimeId: string;
+  runtimeName: string;
+  strategy: RuntimeAuthStrategyKindDto;
+  status: RuntimeAuthFlowStatusDto;
+  authUrl?: string;
+  deviceCode?: string;
+  needsCodeInput?: boolean;
+  instruction?: string;
+  outputTail?: string;
+  fallbackCommand?: string;
+  error?: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface AuthMethodSummaryDto {
+  id: string;
+  name?: string;
+  type?: string;
+  description?: string | null;
+}
+
 export type RuntimeSupportTierDto = "tier1-verified" | "tier2-contract" | "experimental";
 
 export type RuntimeAvailabilityDto =
@@ -333,6 +375,7 @@ export interface SessionRuntimeViewDto {
     supportsFork?: boolean;
     supportsThreadGoal?: boolean;
     supportsCodeReview?: boolean;
+    authMethods?: AuthMethodSummaryDto[];
   };
   configOptions: AcpConfigOptionDto[];
   meta: {
@@ -605,6 +648,7 @@ export type WebAppRealtimeEvent =
   | { type: "queue_updated"; sessionId: string; items: QueuedPromptDto[] }
   | { type: "permission_requested"; payload: PendingPermissionDto }
   | { type: "permission_resolved"; token: string; sessionId: string; statusText: string }
+  | { type: "auth_flow_updated"; payload: RuntimeAuthFlowDto }
   | { type: "pong" };
 
 export type WebAppClientMessage =

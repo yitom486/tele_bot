@@ -5,6 +5,7 @@ import type {
   LiveStreamDeltaDto,
   PendingPermissionDto,
   QueuedPromptDto,
+  RuntimeAuthFlowDto,
   TurnAttachmentDto,
   TurnSegmentDto,
 } from "@shared/contracts";
@@ -170,6 +171,7 @@ interface WorkbenchStore {
   wsConnected: boolean;
   liveStreams: Record<string, LiveStreamState>;
   pendingPermissions: Record<string, PendingPermissionDto>;
+  authFlows: Record<string, RuntimeAuthFlowDto>;
   queuedPrompts: Record<string, QueuedPromptDto[]>;
   queueRevisions: Record<string, number>;
   unreadBySession: Record<string, number>;
@@ -198,6 +200,8 @@ interface WorkbenchStore {
   hydratePendingPermissions: (items: PendingPermissionDto[]) => void;
   upsertPendingPermission: (item: PendingPermissionDto) => void;
   removePendingPermission: (token: string) => void;
+  upsertAuthFlow: (flow: RuntimeAuthFlowDto) => void;
+  clearAuthFlow: (sessionId: string) => void;
   hydrateQueuedPrompts: (items: QueuedPromptDto[]) => void;
   setSessionQueuedPrompts: (sessionId: string, items: QueuedPromptDto[]) => void;
   upsertQueuedPrompt: (sessionId: string, item: QueuedPromptDto) => void;
@@ -237,6 +241,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       wsConnected: false,
       liveStreams: {},
       pendingPermissions: {},
+      authFlows: {},
       queuedPrompts: {},
       queueRevisions: {},
       unreadBySession: {},
@@ -541,6 +546,17 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
             unreadBySession: nextUnread,
             inAppNotifications: s.inAppNotifications.filter((n) => n.sessionId !== sessionId),
           };
+        }),
+      upsertAuthFlow: (flow) =>
+        set((s) => ({
+          authFlows: { ...s.authFlows, [flow.sessionId]: flow },
+        })),
+      clearAuthFlow: (sessionId) =>
+        set((s) => {
+          if (!(sessionId in s.authFlows)) return s;
+          const next = { ...s.authFlows };
+          delete next[sessionId];
+          return { authFlows: next };
         }),
     }),
     {

@@ -23,6 +23,7 @@ import type {
   QueuedPromptDto,
   QuotaInfoDto,
   ReviewTargetDto,
+  RuntimeAuthFlowDto,
   RuntimeEntryDto,
   SessionSummaryDto,
   ThreadGoalDto,
@@ -252,6 +253,19 @@ export interface SessionUseCases {
   ): Promise<
     { ok: true; view: SessionRuntimeSnapshot | null; detail?: unknown } | { ok: false; error: string }
   >;
+  getAuthFlow?(sessionId: string): RuntimeAuthFlowDto | null;
+  startRemoteAuth?(
+    sessionId: string,
+    options?: { methodId?: string },
+  ): Promise<{ ok: true; flow: RuntimeAuthFlowDto } | { ok: false; error: string }>;
+  submitRemoteAuthCode?(
+    sessionId: string,
+    code: string,
+  ): Promise<{ ok: true; flow: RuntimeAuthFlowDto } | { ok: false; error: string }>;
+  cancelRemoteAuth?(sessionId: string): Promise<boolean>;
+  logoutSession?(
+    sessionId: string,
+  ): Promise<{ ok: true; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }>;
   archiveSession(sessionId: string): Promise<SessionRecord | null>;
 }
 

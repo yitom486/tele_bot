@@ -43,6 +43,7 @@ export function useRealtimeSocket(): void {
   const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
   const reconcileSessionQueuedPrompts = useWorkbenchStore((s) => s.reconcileSessionQueuedPrompts);
   const pushInAppNotification = useWorkbenchStore((s) => s.pushInAppNotification);
+  const upsertAuthFlow = useWorkbenchStore((s) => s.upsertAuthFlow);
   const selectTurn = useWorkbenchStore((s) => s.selectTurn);
 
   useEffect(() => {
@@ -291,6 +292,12 @@ export function useRealtimeSocket(): void {
             }
           } else if (data.type === "permission_resolved") {
             removePendingPermission(data.token);
+          } else if (data.type === "auth_flow_updated") {
+            upsertAuthFlow(data.payload);
+            if (data.payload.status === "succeeded") {
+              void qc.invalidateQueries({ queryKey: ["sessions"] });
+              void qc.invalidateQueries({ queryKey: ["session-state", data.payload.sessionId] });
+            }
           } else if (data.type === "session_updated") {
             void qc.invalidateQueries({ queryKey: ["sessions"] });
             if (data.sessionId) {

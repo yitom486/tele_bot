@@ -15,6 +15,7 @@ import {
 import { LivePlanCard } from "@/components/turn-reader/LivePlanCard";
 import { PermissionApprovalBanner } from "@/components/turn-reader/PermissionApprovalBanner";
 import { ProposedPlanBanner } from "@/components/turn-reader/ProposedPlanBanner";
+import { RemoteAuthCard } from "@/components/RemoteAuthCard";
 import {
   QuickComposerContext,
   type QuickComposerContextValue,
@@ -968,6 +969,9 @@ export function TurnReaderView({
           </Button>
         </div>
       )}
+
+      {/* Auto-surfaced Remote Auth card when expired or auth flow is active */}
+      <RemoteAuthCard sessionId={sessionId} view={view} />
 
       {/* Inline Tool Permission Approval Cards */}
       <PermissionApprovalBanner

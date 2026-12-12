@@ -163,6 +163,11 @@ function mapAppEventToWs(event: AppEvent): WebAppRealtimeEvent {
         sessionId: event.sessionId,
         statusText: event.statusText,
       };
+    case "auth.flow_updated":
+      return {
+        type: "auth_flow_updated",
+        payload: event.payload,
+      };
   }
 }
 
@@ -303,7 +308,9 @@ export class AppHttpServer {
     if (!this.unsubscribeBus) {
       this.unsubscribeBus = this.deps.eventBus.on((ev) => {
         const sessionId =
-          ev.type === "turn.delta" || ev.type === "permission.requested"
+          ev.type === "turn.delta" ||
+          ev.type === "permission.requested" ||
+          ev.type === "auth.flow_updated"
             ? ev.payload.sessionId
             : ev.sessionId;
         const ownerPrincipalId = this.resolveSessionOwner(sessionId);

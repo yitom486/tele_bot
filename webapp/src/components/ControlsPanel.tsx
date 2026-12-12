@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   FileSearch,
   GitFork,
+  KeyRound,
   Minimize2,
   RefreshCw,
   RotateCcw,
@@ -11,6 +12,7 @@ import {
   Target,
   Zap,
 } from "lucide-react";
+import { RemoteAuthCard } from "@/components/RemoteAuthCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -44,6 +46,7 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
   const stateQuery = useSessionState(sessionId, false);
   const view = stateQuery.data;
   const [goalDraft, setGoalDraft] = useState("");
+  const [authPanelOpen, setAuthPanelOpen] = useState(false);
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const {
     updateConfig,
@@ -115,6 +118,17 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
               <Button
                 size="sm"
                 variant="outline"
+                onClick={() => {
+                  haptic("light");
+                  setAuthPanelOpen((prev) => !prev);
+                }}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                登录
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
                 disabled={reconnect.isPending}
                 onClick={() => {
                   haptic("medium");
@@ -126,14 +140,22 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
               </Button>
             </div>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground space-y-1">
-            <div className="truncate">工作区：{view.record.workspaceRoot}</div>
-            {view.capabilities.agentName && (
-              <div>
-                Agent：{view.capabilities.agentName} {view.capabilities.agentVersion ?? ""}
-              </div>
-            )}
-            {view.lastError && <div className="text-destructive">错误：{view.lastError}</div>}
+          <CardContent className="text-xs text-muted-foreground space-y-2">
+            <div className="space-y-1">
+              <div className="truncate">工作区：{view.record.workspaceRoot}</div>
+              {view.capabilities.agentName && (
+                <div>
+                  Agent：{view.capabilities.agentName} {view.capabilities.agentVersion ?? ""}
+                </div>
+              )}
+              {view.lastError && <div className="text-destructive">错误：{view.lastError}</div>}
+            </div>
+            <RemoteAuthCard
+              sessionId={sessionId}
+              view={view}
+              forceVisible={authPanelOpen}
+              onClose={() => setAuthPanelOpen(false)}
+            />
           </CardContent>
         </Card>
 

@@ -7,6 +7,7 @@ import type {
   ChannelTarget,
   CodeModeSetting,
   CreateSessionInput,
+  DomainAuthMethod,
   DomainResult,
   EnqueuePendingPromptInput,
   EventLogRecord,
@@ -40,6 +41,7 @@ import type {
   QueuedPromptDto,
   QuotaInfoDto,
   ReviewTargetDto,
+  RuntimeAuthFlowDto,
   RuntimeEntryDto,
   ThreadGoalDto,
   TurnAttachmentDto,
@@ -56,7 +58,8 @@ export type AppEvent =
   | { type: "turn.finished"; turnId: string; sessionId: string; turn?: TurnRecord | null }
   | { type: "queue.updated"; sessionId: string; items: QueuedPromptDto[] }
   | { type: "permission.requested"; payload: PendingPermissionDto }
-  | { type: "permission.resolved"; token: string; sessionId: string; statusText: string };
+  | { type: "permission.resolved"; token: string; sessionId: string; statusText: string }
+  | { type: "auth.flow_updated"; payload: RuntimeAuthFlowDto };
 
 export type AppEventListener = (event: AppEvent) => void;
 
@@ -452,6 +455,31 @@ export interface ClientPresencePort {
    * WebSocket session open, so chat channels (e.g. Telegram) can silence duplicate system notifications.
    */
   isPrincipalActiveInWebApp(principalId: PrincipalId): boolean;
+}
+
+export interface RuntimeAuthStartContext {
+  sessionId: string;
+  runtimeId: string;
+  runtimeName: string;
+  workspaceRoot: string;
+  command?: string;
+  extraEnv?: Record<string, string>;
+  acpAuthMethods?: DomainAuthMethod[];
+  preferredMethodId?: string;
+  runAcpAuthenticate?: (methodId: string) => Promise<DomainResult<void>>;
+  onUpdate: (flow: RuntimeAuthFlowDto) => void;
+  onSucceeded?: () => Promise<void> | void;
+}
+
+export interface RuntimeAuthPort {
+  getActiveFlow(sessionId: string): RuntimeAuthFlowDto | null;
+  startFlow(ctx: RuntimeAuthStartContext): Promise<RuntimeAuthFlowDto>;
+  submitCode(
+    sessionId: string,
+    code: string,
+  ): Promise<{ ok: true; flow: RuntimeAuthFlowDto } | { ok: false; error: string }>;
+  cancelFlow(sessionId: string): Promise<boolean>;
+  disposeAll(): void;
 }
 
 export interface McpProviderPort {

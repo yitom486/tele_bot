@@ -31,6 +31,7 @@ import type {
   AgentRuntimePort,
   ChannelRegistryPort,
   EventBusPort,
+  RuntimeAuthPort,
   SessionRepositoryPort,
   TerminalPort,
   WorkspaceFsPort,
@@ -44,6 +45,7 @@ import type {
   QueuedPromptDto,
   QuotaInfoDto,
   ReviewTargetDto,
+  RuntimeAuthFlowDto,
   RuntimeEntryDto,
   SessionRuntimeViewDto,
   SessionSummaryDto,
@@ -143,6 +145,9 @@ function toSessionRuntimeViewDto(view: SessionRuntimeSnapshot): SessionRuntimeVi
       ...(view.capabilities.supportsFork ? { supportsFork: true } : {}),
       ...(view.capabilities.supportsThreadGoal ? { supportsThreadGoal: true } : {}),
       ...(view.capabilities.supportsCodeReview ? { supportsCodeReview: true } : {}),
+      ...(view.capabilities.authMethods?.length
+        ? { authMethods: view.capabilities.authMethods.map((m) => ({ ...m })) }
+        : {}),
     },
     configOptions: view.configOptions,
     meta: view.meta,
@@ -160,6 +165,7 @@ export interface SessionServiceDeps {
   config: AppConfig;
   repo: SessionRepositoryPort;
   runtime: AgentRuntimePort;
+  runtimeAuth?: RuntimeAuthPort;
   workspace: WorkspaceFsPort;
   channels?: ChannelRegistryPort;
   terminal?: TerminalPort;
@@ -1106,8 +1112,79 @@ export class SessionService implements SessionUseCases {
     return { ok: true, view, detail: res.value };
   }
 
+  getAuthFlow(sessionId: string): RuntimeAuthFlowDto | null {
+    return this.deps.runtimeAuth?.getActiveFlow(sessionId) ?? null;
+  }
+
+  async startRemoteAuth(
+    sessionId: string,
+    options?: { methodId?: string },
+  ): Promise<{ ok: true; flow: RuntimeAuthFlowDto } | { ok: false; error: string }> {
+    if (!this.deps.runtimeAuth) {
+      return { ok: false, error: "当前实例未启用远程认证服务" };
+    }
+    const session = this.deps.repo.getSessionById(sessionId);
+    if (!session || session.archived) {
+      return { ok: false, error: "会话不存在或已归档" };
+    }
+    const view = this.deps.runtime.getRuntimeView(sessionId);
+    const runtimeEntry = this.deps.runtime
+      .listRuntimeCatalog()
+      .find((entry) => entry.id === session.runtimeId);
+    const runtimeInfo = this.deps.runtime.resolveRuntime(session.runtimeId);
+    const override = this.deps.config.runtimes.overrides[session.runtimeId];
+
+    const flow = await this.deps.runtimeAuth.startFlow({
+      sessionId,
+      runtimeId: session.runtimeId,
+      runtimeName: view?.runtimeName ?? runtimeInfo?.name ?? session.runtimeId,
+      workspaceRoot: session.workspaceRoot,
+      command: override?.command ?? runtimeEntry?.command,
+      extraEnv: override?.env,
+      acpAuthMethods: view?.capabilities.authMethods,
+      preferredMethodId: options?.methodId,
+      runAcpAuthenticate: (methodId) => this.deps.runtime.authenticate(sessionId, methodId),
+      onUpdate: (updatedFlow) => {
+        this.deps.eventBus.emit({ type: "auth.flow_updated", payload: updatedFlow });
+      },
+      onSucceeded: async () => {
+        await this.reconnectSession(sessionId).catch(() => undefined);
+      },
+    });
+    return { ok: true, flow };
+  }
+
+  async submitRemoteAuthCode(
+    sessionId: string,
+    code: string,
+  ): Promise<{ ok: true; flow: RuntimeAuthFlowDto } | { ok: false; error: string }> {
+    if (!this.deps.runtimeAuth) {
+      return { ok: false, error: "当前实例未启用远程认证服务" };
+    }
+    return this.deps.runtimeAuth.submitCode(sessionId, code);
+  }
+
+  async cancelRemoteAuth(sessionId: string): Promise<boolean> {
+    if (!this.deps.runtimeAuth) return false;
+    return this.deps.runtimeAuth.cancelFlow(sessionId);
+  }
+
+  async logoutSession(
+    sessionId: string,
+  ): Promise<{ ok: true; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }> {
+    if (!this.deps.runtime.logout) {
+      return { ok: false, error: "当前运行时不支持原生注销" };
+    }
+    const res = await this.deps.runtime.logout(sessionId);
+    if (!res.ok) return { ok: false, error: res.error.message };
+    const view = this.deps.runtime.getRuntimeView(sessionId);
+    this.deps.eventBus.emit({ type: "session.updated", sessionId });
+    return { ok: true, view };
+  }
+
   async archiveSession(sessionId: string): Promise<SessionRecord | null> {
     const session = this.deps.repo.getSessionById(sessionId);
+    await this.deps.runtimeAuth?.cancelFlow(sessionId).catch(() => undefined);
     this.deps.repo.clearPendingPrompts(sessionId);
     this.deps.terminal?.disposeSession(sessionId);
     await this.deps.runtime.archiveSession(sessionId);
