@@ -28,6 +28,7 @@
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
   - 前端按需分包与极速首屏加载（`index.html` 内联早期并行预取 `/api/bootstrap` 重叠 JS 加载与网络等待；`StreamdownRenderer` 本体及代码高亮/KaTeX/Mermaid 插件、控制台、工作区与 PTY 终端全部懒加载），支持**按会话 Zustand `persist` 输入草稿持久化（刷新/退出/崩溃重开不丢字）**、**忙碌态直接输入并一键「排队 / 插队」及可视化队列条**、**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
+  - **可选直连**。配置 `webapp.directOrigins` 后，点顶部网络状态即可查看公网、局域网、Tailscale 的 HTTP 往返耗时，选择首选线路或自动优选。直连不可用时回到原入口。详见[接入与回退步骤](./docs/OPERATIONS.md#direct-routes)。
   - 移动端可按住右侧目录条沿刻度滑动查看问题摘要，松手跳到对应消息。回合进行时，状态徽标在本地刷新计时。
   - 工作区 Markdown 文件用 TanStack Markdown 预览，可切换源码并打开文档中的工作区文件链接。源码与 Git Diff 支持语法高亮；文件预览可用关闭按钮、Esc 或 Telegram 返回键退出。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
@@ -124,6 +125,16 @@ bun run dev
 启动后在 Telegram 私聊向机器人发送 `/start` 或 `/new` 即可创建隔离话题会话并唤起控制面板。
 
 ---
+
+### 在 Mini App 登录或切换 Antigravity 账号
+
+在 Antigravity 会话中打开「控制台 → 账号」弹窗（需要认证时自动弹出），选择「使用 Google 登录」或「切换账号」。切换会先注销远端 CLI 账号，可能影响共用该凭证的其他会话。
+
+卡片会在远端执行 `agy login --no-browser` 并显示 Google 登录链接。请在当前手机或电脑浏览器打开链接完成授权；授权页会显示授权码，或停留在含 `code=…` 的回调地址。回到卡片点「读取剪贴板并提交」，或手动粘贴授权码/完整回调 URL，提交后远端会换取凭证并自动重连。远端主机无需桌面环境，浏览器也不会回调到远端 `localhost`。
+
+卡片中的「ACP / CLI 账号」来自 `agy acp` / CLI 实际使用的凭证，而不是 Antigravity 桌面端或 TUI 的独立登录。Antigravity TUI、IDE 与 CLI 可能使用不同的凭证存储，因此 TUI 显示已登录并不代表 ACP 已切换。若你在 TUI 登录了新账号但卡片仍显示旧账号，请点卡片「切换账号」，按上面的浏览器流程重新登录；外部登录完成后可点「重连并检测」让 ACP 重新读取凭证并刷新额度。
+
+手动登录时务必使用 `agy login --no-browser`。直接执行 `agy login` 会让浏览器回调 `http://localhost:<port>`；如果浏览器不在远端主机上，页面会显示 `ERR_CONNECTION_REFUSED`，授权码无法送达远端。终端顶部可直接「复制本屏」，输出网址后可点「复制链接」复制最近的完整网址。选中文字后用 Ctrl+C、⌘C 或「复制选区」。没有选区时 Ctrl+C 仍会中断命令。触屏设备可用「提取本屏文字」长按复制。请勿分享授权链接或授权码。
 
 ## ⚙️ 配置说明（`.env` 与 `config.yaml`）
 

@@ -548,9 +548,13 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           };
         }),
       upsertAuthFlow: (flow) =>
-        set((s) => ({
-          authFlows: { ...s.authFlows, [flow.sessionId]: flow },
-        })),
+        set((s) => {
+          // A delayed HTTP response can arrive after a newer WebSocket update.
+          const current = s.authFlows[flow.sessionId];
+          if (current && (current.startedAt > flow.startedAt ||
+            (current.flowId === flow.flowId && current.updatedAt >= flow.updatedAt))) return s;
+          return { authFlows: { ...s.authFlows, [flow.sessionId]: flow } };
+        }),
       clearAuthFlow: (sessionId) =>
         set((s) => {
           if (!(sessionId in s.authFlows)) return s;

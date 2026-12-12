@@ -190,6 +190,8 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
   const distDir = deps.distDir ?? resolve(process.cwd(), "webapp", "dist");
   const app = new Hono<AppHonoEnv>();
   const webAuth = resolveWebAuthService(deps);
+  const { directOrigins, publicUrl } = deps.config.webapp;
+  const routing = directOrigins ? { origins: directOrigins, instance: randomUUID() } : undefined;
 
   app.use("*", compress());
 
@@ -247,8 +249,34 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
     app.all(`${cleanBase}/*`, (c) => mount.fetch(c.req.raw));
   }
 
+  if (routing) {
+    const entry = new URL(publicUrl).origin;
+    app.use("/api/*", async (c, next) => {
+      const origin = c.req.header("Origin");
+      if (origin && origin !== entry) return c.body(null, 403);
+      c.header("Vary", "Origin", { append: true });
+      if (origin === entry) {
+        c.header("Access-Control-Allow-Origin", entry);
+        if (c.req.method === "OPTIONS") {
+          c.header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE");
+          c.header("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data");
+          c.header("Access-Control-Max-Age", "600");
+          if (c.req.header("Access-Control-Request-Private-Network") === "true") {
+            c.header("Access-Control-Allow-Private-Network", "true");
+          }
+          return c.body(null, 204);
+        }
+      }
+      await next();
+    });
+    // No credentials or session information needed to detect a misrouted reverse proxy.
+    app.get("/api/route-probe", (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json({ instance: routing.instance });
+    });
+  }
   app.use("/api/*", createWebAuthMiddleware(webAuth));
-  app.route("/api", createBootstrapRoutes(deps.sessionUseCases, deps.permissionUseCases));
+  app.route("/api", createBootstrapRoutes(deps.sessionUseCases, deps.permissionUseCases, routing));
   app.route(
     "/api",
     createSessionRoutes({
@@ -394,6 +422,10 @@ export class AppHttpServer {
       idleTimeout: 120,
       fetch: (req, server) => {
         const url = new URL(req.url);
+        if (cfg.directOrigins && (url.pathname === "/ws" || url.pathname === "/ws/terminal")) {
+          const origin = req.headers.get("Origin");
+          if (origin && origin !== new URL(cfg.publicUrl).origin) return new Response(null, { status: 403 });
+        }
         if (url.pathname === "/ws") {
           const auth = this.webAuth.authenticateRequest(req);
           if (!auth.ok) {

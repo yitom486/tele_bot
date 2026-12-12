@@ -1,0 +1,17 @@
+# Bind only the LAN interface. Use split DNS and a certificate trusted by the WebView.
+{
+    auto_https disable_redirects
+}
+
+https://workbench-lan.example.com:18443 {
+    bind 192.168.1.20
+    tls /etc/caddy/lan-fullchain.pem /etc/caddy/lan-key.pem
+
+    @workbench path /api/* /ws /ws/terminal
+    handle @workbench {
+        reverse_proxy 127.0.0.1:8788 {
+            flush_interval -1
+        }
+    }
+    respond 404
+}

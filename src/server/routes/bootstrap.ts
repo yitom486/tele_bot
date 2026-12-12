@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import type { PermissionUseCases, SessionUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
+import type { WebRoutingDto } from "../../shared/contracts";
 
 export function createBootstrapRoutes(
   sessionUseCases: SessionUseCases,
   permissionUseCases?: PermissionUseCases,
+  routing?: WebRoutingDto,
 ): Hono<AppHonoEnv> {
   const route = new Hono<AppHonoEnv>();
 
@@ -12,8 +14,10 @@ export function createBootstrapRoutes(
     const user = c.get("user");
     const sessionId = c.req.query("sessionId")?.trim() || undefined;
     const data = sessionUseCases.getBootstrapData(user, { sessionId });
+    c.header("Cache-Control", "private, no-store");
     return c.json({
       ...data,
+      ...(routing ? { routing } : {}),
       ...(data.initialSessionId
         ? {
             initialPendingPermissions:

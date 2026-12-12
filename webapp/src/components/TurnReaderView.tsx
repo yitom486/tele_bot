@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AssistantRuntimeProvider,
@@ -27,6 +27,7 @@ import { useSessionMutations, useSessionState, useSessionTurns } from "@/hooks/u
 import { probeRealtimeConnection } from "@/hooks/use-realtime";
 import { useTurnStalenessWatchdog } from "@/hooks/use-turn-staleness-watchdog";
 import { api, type BootstrapResponse } from "@/lib/api";
+import { connection } from "@/lib/connection";
 import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
 import {
   extractPendingQuestion,
@@ -325,6 +326,8 @@ export function TurnReaderView({
   );
 
   const liveTurnId = liveStream?.turnId;
+  // Rebuild attachment URLs when the network changes, including on fallback.
+  const attachmentOrigin = useSyncExternalStore(connection.subscribe, connection.origin);
 
   const historicalMessages = useMemo<ThreadMessageLike[]>(() => {
     if (!sessionId) return [];
@@ -338,7 +341,7 @@ export function TurnReaderView({
       list.push(...turnToMessages(t, sessionId));
     }
     return list;
-  }, [sessionId, visibleTurns, liveTurnId]);
+  }, [sessionId, visibleTurns, liveTurnId, attachmentOrigin]);
 
   const liveMessages = useMemo<ThreadMessageLike[]>(() => {
     if (!sessionId || !liveStream) return [];
@@ -370,7 +373,7 @@ export function TurnReaderView({
       }),
     });
     return list;
-  }, [sessionId, liveStream]);
+  }, [sessionId, liveStream, attachmentOrigin]);
 
   const messages = useMemo<ThreadMessageLike[]>(
     () => (liveMessages.length === 0 ? historicalMessages : [...historicalMessages, ...liveMessages]),

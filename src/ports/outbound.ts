@@ -262,6 +262,7 @@ export interface AgentRuntimePort {
   refreshQuota(sessionId: string): Promise<QuotaInfoDto | null>;
   authenticate(sessionId: string, methodId: string): Promise<DomainResult<void>>;
   logout?(sessionId: string): Promise<DomainResult<void>>;
+  invalidateRuntimeAuth?(runtimeId: string, options?: { reason?: string }): Promise<string[]>;
   reconnectSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>>;
   archiveSession(sessionId: string): Promise<void>;
   startHealthLoop(): void;

@@ -15,6 +15,27 @@ const EXACT_GATEWAY_SECRET_KEYS = [
 
 const GATEWAY_SECRET_PREFIXES = ["TELE_BOT_"] as const;
 
+/** Forces Antigravity CLI & ACP to use deterministic file token storage instead of OS keyring. */
+export const ANTIGRAVITY_FORCE_FILE_TOKEN_ENV_KEY = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
+export function isAntigravityRuntimeId(runtimeId: string): boolean {
+  return /^(antigravity-cli|agy)$/i.test(runtimeId.trim());
+}
+
+/**
+ * Injects runtime-level auth storage normalization env vars (without overwriting explicit user overrides).
+ */
+export function withUnifiedRuntimeAuthEnv(
+  runtimeId: string,
+  env?: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = { ...(env ?? {}) };
+  if (isAntigravityRuntimeId(runtimeId) && out[ANTIGRAVITY_FORCE_FILE_TOKEN_ENV_KEY] === undefined) {
+    out[ANTIGRAVITY_FORCE_FILE_TOKEN_ENV_KEY] = "1";
+  }
+  return out;
+}
+
 /** Runtime/CLI credentials that must never be classified as gateway secrets. */
 const PRESERVED_RUNTIME_KEY_PATTERN =
   /^(OPENAI|ANTHROPIC|CURSOR|GOOGLE|GEMINI|DEEPSEEK|XAI|CLAUDE|COPILOT|AZURE_OPENAI)_/i;

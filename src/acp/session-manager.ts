@@ -57,8 +57,11 @@ import type {
 } from "../shared/contracts";
 import {
   acpClientEnvWithGatewaySecretsRemoved,
+  isAntigravityRuntimeId,
   isGatewaySecretEnvKey,
   listGatewaySecretKeys,
+  omitGatewaySecretEnv,
+  withUnifiedRuntimeAuthEnv,
 } from "../shared/gateway-env";
 import { provisionIsolatedCodexHome } from "./codex-code-mode";
 import {
@@ -195,6 +198,7 @@ interface ManagedSession {
   mcpAttachments: SessionMcpAttachment[];
   connectLock: Promise<Result<SessionRuntimeView, AppError>> | null;
   intentionalDisconnect: boolean;
+  awaitingAuth: boolean;
 }
 
 const INTENTIONAL_DISCONNECT_REASONS =
@@ -310,6 +314,7 @@ export class SessionManager {
         mcpAttachments: [],
         connectLock: null,
         intentionalDisconnect: false,
+        awaitingAuth: false,
       };
       this.managed.set(record.id, entry);
     } else {
@@ -350,7 +355,12 @@ export class SessionManager {
     return {
       record: dbRecord,
       runtimeName: runtimeInfo?.name ?? dbRecord.runtimeId,
-      connectionStatus: entry.client ? entry.client.currentStatus : "idle",
+      connectionStatus:
+        entry.awaitingAuth && !entry.handle
+          ? "awaiting_auth"
+          : entry.client
+            ? entry.client.currentStatus
+            : "idle",
       isTurnRunning: entry.activeTurnSink !== null,
       capabilities,
       configOptions: entry.configOptions,
@@ -460,6 +470,7 @@ export class SessionManager {
     const mergedExtraEnv = extraCodexEnv
       ? { ...(override?.env ?? {}), ...extraCodexEnv }
       : override?.env;
+    const runtimeExtraEnv = withUnifiedRuntimeAuthEnv(record.runtimeId, mergedExtraEnv);
 
     const client = this.clientFactory({
       runtime: runtimeInfo,
@@ -469,7 +480,7 @@ export class SessionManager {
       dataDir: this.config.session.dataDir,
       clientInfo: { name: "tele_bot", version: "0.1.0" },
       proxy: override?.proxy,
-      env: acpClientEnvWithGatewaySecretsRemoved(mergedExtraEnv, process.env),
+      env: acpClientEnvWithGatewaySecretsRemoved(runtimeExtraEnv, process.env),
       terminalEnv: {
         policy: override?.terminalEnv?.policy ?? "inherit",
         ...(override?.terminalEnv?.allowedEnvKeys?.length
@@ -587,17 +598,28 @@ export class SessionManager {
           configOptions: [],
         });
         entry.capabilities = preCaps;
+        entry.quota = null;
+        entry.awaitingAuth = true;
+        entry.intentionalDisconnect = true;
+        await client.disconnect("auth required").catch(() => undefined);
+        await this.disposeSessionMcpAttachments(entry);
+        entry.client = null;
+        entry.handle = null;
         void this.listener.onAsyncAlert?.({
           sessionId: record.id,
           kind: "auth_required",
           message: formattedError,
           authMethods: preCaps.authMethods,
         });
+        void this.listener.onConfigOrMetaChanged?.(record.id);
+      } else {
+        entry.awaitingAuth = false;
       }
       return { ok: false, error: sessionRes.error };
     }
 
     const handle = sessionRes.value;
+    entry.awaitingAuth = false;
     const openReport = handle.openReport;
     entry.handle = handle;
     entry.lastRestoreMethod = handle.restoreMethod;
@@ -642,11 +664,15 @@ export class SessionManager {
     // Best-effort non-blocking quota check with short grace window (never slow down session open)
     const INITIAL_QUOTA_WAIT_MS = 350;
     let initialQuotaTimer: ReturnType<typeof setTimeout> | null = null;
+    const initialQuotaEnv: NodeJS.ProcessEnv = {
+      ...omitGatewaySecretEnv(process.env),
+      ...runtimeExtraEnv,
+    };
     const initialQuotaPromise = probeQuotaCompat(
       client as AcpClient,
       record.runtimeId,
       handle.sessionId,
-      { env: override?.env },
+      { env: initialQuotaEnv },
     ).catch(() => null);
 
     const quota = await Promise.race([
@@ -1741,13 +1767,26 @@ export class SessionManager {
     }
 
     const override = this.config.runtimes.overrides[dbRecord.runtimeId];
+    const quotaEnv: NodeJS.ProcessEnv = {
+      ...omitGatewaySecretEnv(process.env),
+      ...withUnifiedRuntimeAuthEnv(dbRecord.runtimeId, override?.env),
+    };
     const task = (async () => {
       const q = await probeQuotaCompat(
         entry.client as AcpClient | null,
         dbRecord.runtimeId,
         entry.handle?.sessionId,
-        { force: true, env: override?.env },
+        { force: true, env: quotaEnv },
       );
+      if (!q) {
+        console.warn(
+          `[acp] quota probe returned null runtime=${dbRecord.runtimeId} connected=${Boolean(entry.client?.isConnected)}`,
+        );
+      } else if (q.status === "unavailable" || q.status === "unauthorized") {
+        console.warn(
+          `[acp] quota ${q.status} runtime=${dbRecord.runtimeId}: ${q.message ?? "no message"}`,
+        );
+      }
       if (q) {
         entry.quota = q;
         if (entry.capabilities && !entry.capabilities.supportsQuota) {
@@ -1812,6 +1851,39 @@ export class SessionManager {
       entry.handle = null;
     }
     return this.openOrRestoreSession(sessionId);
+  }
+
+  listManagedSnapshots(): SessionRuntimeView[] {
+    const snapshots: SessionRuntimeView[] = [];
+    for (const sessionId of this.managed.keys()) {
+      const view = this.getRuntimeView(sessionId);
+      if (view) snapshots.push(view);
+    }
+    return snapshots;
+  }
+
+  async invalidateRuntimeAuth(
+    runtimeId: string,
+    options?: { reason?: string },
+  ): Promise<string[]> {
+    const affected: string[] = [];
+    const targetIsAgy = isAntigravityRuntimeId(runtimeId);
+    for (const [sessionId, entry] of this.managed) {
+      const matches =
+        entry.record.runtimeId === runtimeId ||
+        (targetIsAgy && isAntigravityRuntimeId(entry.record.runtimeId));
+      if (!matches) continue;
+
+      entry.quota = null;
+      entry.awaitingAuth = false;
+      if (!entry.activeTurnSink) {
+        entry.lastError = undefined;
+        await this.disconnectSession(sessionId, options?.reason ?? "auth changed");
+      }
+      void this.listener.onConfigOrMetaChanged?.(sessionId);
+      affected.push(sessionId);
+    }
+    return affected;
   }
 
   private async disposeSessionMcpAttachments(entry: ManagedSession): Promise<void> {
@@ -2066,6 +2138,7 @@ export class SessionManager {
             const override = this.config.runtimes.overrides[runtimeId];
             const probeCwd =
               options.cwd ?? options.cwds?.[0] ?? this.config.workspaces.defaultWorkspace;
+            const probeRuntimeEnv = withUnifiedRuntimeAuthEnv(runtimeId, override?.env);
             tempClient = this.clientFactory({
               runtime: runtimeInfo,
               workspaceRoot: probeCwd,
@@ -2073,7 +2146,7 @@ export class SessionManager {
               dataDir: this.config.session.dataDir,
               clientInfo: { name: "tele_bot", version: "0.1.0" },
               proxy: override?.proxy,
-              env: acpClientEnvWithGatewaySecretsRemoved(override?.env, process.env),
+              env: acpClientEnvWithGatewaySecretsRemoved(probeRuntimeEnv, process.env),
               requestTimeoutMs: probeTimeoutMs,
             });
             const connectRes = await tempClient.connect();

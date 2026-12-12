@@ -12,6 +12,7 @@ RestartSec=1
 TimeoutStopSec=30
 KillSignal=SIGTERM
 Environment=PATH=%h/.bun/bin:%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 
 [Install]
 WantedBy=default.target

@@ -346,7 +346,15 @@ export async function probeQuotaCompat(
               ...(options.signal ? { signal: options.signal } : {}),
             }
           : sessionId;
-      return await client.getQuota(arg);
+      const quota = await client.getQuota(arg);
+      // Some ACP servers advertise quota support but return null instead of
+      // throwing. Only Antigravity is known to do this (1.5.30 returns null
+      // while `agy -p /usage` works). Other runtimes must keep null as a
+      // definitive result so we never unexpectedly execute a local CLI probe.
+      if (quota || !/^(antigravity-cli|agy)$/i.test(runtimeId)) return quota;
+      console.warn(
+        `[acp] ${runtimeId} ACP getQuota returned null; falling back to standalone CLI quota probe`,
+      );
     } catch {
       // fall through to standalone runtime probe on unexpected client error
     }

@@ -5,9 +5,11 @@ import type {
   WebAppClientMessage,
   WebAppRealtimeEvent,
 } from "@shared/contracts";
+import { isAuthRequiredMessage } from "@shared/acp-format";
 import { useQueryClient } from "@tanstack/react-query";
-import { api, type SessionSummary } from "@/lib/api";
+import { api, type SessionRuntimeView, type SessionSummary } from "@/lib/api";
 import { computeReconnectInvalidations } from "@/lib/realtime-sync";
+import { connection } from "@/lib/connection";
 import { appendAuthQueryParams, haptic } from "@/lib/platform";
 import { writeCachedSessionTurns } from "@/lib/session-cache";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -50,6 +52,8 @@ export function useRealtimeSocket(): void {
     let closed = false;
     let hasConnectedOnce = false;
     let ws: WebSocket | null = null;
+    let socketOrigin = "";
+    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let pongTimer: ReturnType<typeof setTimeout> | null = null;
@@ -83,6 +87,7 @@ export function useRealtimeSocket(): void {
     };
 
     const clearHeartbeatTimers = () => {
+      clearTimeout(handshakeTimer);
       if (pingTimer) {
         clearInterval(pingTimer);
         pingTimer = null;
@@ -143,6 +148,7 @@ export function useRealtimeSocket(): void {
           }
           ws = null;
           scheduleReconnect(200);
+          connection.failed(socketOrigin);
         }
       }, timeoutMs);
     };
@@ -158,13 +164,18 @@ export function useRealtimeSocket(): void {
         }
       }
 
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      socketOrigin = connection.origin();
       const params = new URLSearchParams();
       appendAuthQueryParams(params);
 
-      const url = `${proto}//${window.location.host}/ws?${params.toString()}`;
+      const url = connection.socketUrl(socketOrigin, "/ws", params);
       const socket = new WebSocket(url);
       ws = socket;
+      if (socketOrigin) {
+        handshakeTimer = setTimeout(() => {
+          if (ws === socket && !closed) connection.failed(socketOrigin);
+        }, 6000);
+      }
 
       const sendPresence = (visibleOverride?: boolean) => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -220,6 +231,7 @@ export function useRealtimeSocket(): void {
         ws = null;
         if (!closed) {
           scheduleReconnect(2500);
+          connection.failed(socketOrigin);
         }
       };
 
@@ -241,6 +253,7 @@ export function useRealtimeSocket(): void {
             return;
           }
           if (data.type === "hello") {
+            clearTimeout(handshakeTimer);
             flushPendingDeltas();
             const storeSnapshot = useWorkbenchStore.getState();
             const prevLiveStreamSessionIds = Object.keys(storeSnapshot.liveStreams);
@@ -405,6 +418,28 @@ export function useRealtimeSocket(): void {
           void qc.invalidateQueries({ queryKey: ["session-state", sid] });
         }
       }
+
+      // If the active session is awaiting auth (e.g. user just logged in via Tailscale),
+      // trigger an automatic status sync when returning to the Mini App.
+      const activeSid = useWorkbenchStore.getState().selectedSessionId;
+      if (activeSid) {
+        const cachedView = qc.getQueryData<SessionRuntimeView>(["session-state", activeSid]);
+        if (
+          cachedView &&
+          (cachedView.connectionStatus === "awaiting_auth" ||
+            isAuthRequiredMessage(cachedView.lastError))
+        ) {
+          void api
+            .getAuthStatus(activeSid)
+            .then((res) => {
+              if (res.status?.synced) {
+                void qc.invalidateQueries({ queryKey: ["sessions"] });
+                void qc.invalidateQueries({ queryKey: ["session-state", activeSid] });
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
     };
 
     const broadcastPresence = (visible: boolean) => {
@@ -449,6 +484,14 @@ export function useRealtimeSocket(): void {
     });
 
     activeProbeFn = sendPing;
+    const unsubscribeRoute = connection.subscribe(() => {
+      if (closed || socketOrigin === connection.origin()) return;
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = null;
+      flushPendingDeltas();
+      setWsConnected(false);
+      connect();
+    });
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("online", onOnline);
     window.addEventListener("pageshow", handleResumeFromBackground);
@@ -457,6 +500,7 @@ export function useRealtimeSocket(): void {
     connect();
     return () => {
       closed = true;
+      unsubscribeRoute();
       if (activeProbeFn === sendPing) activeProbeFn = null;
       unsubscribeSessionPresence();
       flushPendingDeltas();
@@ -485,6 +529,7 @@ export function useRealtimeSocket(): void {
     setSessionQueuedPrompts,
     reconcileSessionQueuedPrompts,
     pushInAppNotification,
+    upsertAuthFlow,
     selectTurn,
   ]);
 }

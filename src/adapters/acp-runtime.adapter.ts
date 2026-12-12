@@ -179,6 +179,10 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
     return this.sessionManager.logout(sessionId);
   }
 
+  invalidateRuntimeAuth(runtimeId: string, options?: { reason?: string }): Promise<string[]> {
+    return this.sessionManager.invalidateRuntimeAuth(runtimeId, options);
+  }
+
   reconnectSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>> {
     return this.sessionManager.reconnectSession(sessionId);
   }

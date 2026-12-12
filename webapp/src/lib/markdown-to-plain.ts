@@ -122,19 +122,37 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     }
   }
   if (typeof document === "undefined") return false;
+  const textarea = document.createElement("textarea");
+  const focused = document.activeElement;
   try {
-    const textarea = document.createElement("textarea");
     textarea.value = text;
     textarea.setAttribute("readonly", "");
     textarea.style.position = "fixed";
     textarea.style.opacity = "0";
     textarea.style.pointerEvents = "none";
-    document.body.appendChild(textarea);
+    const parent = focused?.closest('[role="dialog"]') ?? document.body;
+    parent.appendChild(textarea);
+    textarea.focus({ preventScroll: true });
     textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
+    return document.execCommand("copy");
   } catch {
     return false;
+  } finally {
+    textarea.remove();
+    if (focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * Reads clipboard text for one-tap OAuth authorization-code relay.
+ * Returns null when the WebView/browser denies clipboard access, so callers
+ * can fall back to a manual long-press paste.
+ */
+export async function readTextFromClipboard(): Promise<string | null> {
+  if (typeof navigator === "undefined" || !navigator.clipboard?.readText) return null;
+  try {
+    return await navigator.clipboard.readText();
+  } catch {
+    return null;
   }
 }

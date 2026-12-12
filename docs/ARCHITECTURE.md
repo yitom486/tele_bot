@@ -369,6 +369,12 @@ erDiagram
 
 ## 8. 多种公网接入拓扑与纵深安全边界
 
+### 可选的直连选路
+
+浏览器始终从公网入口获取页面和带鉴权的 `/api/bootstrap`。启用 `webapp.directOrigins` 后，HTTP 层在响应中加入 `routing`，包含进程实例标识和运维配置的 HTTPS 源。前端只信任新鲜的同源响应，启动缓存不参与选路。每个端点必须反代同一进程。实例标识只用来发现错误回源，身份验证依赖 HTTPS、Telegram 签名和既有的会话归属检查。
+
+`webapp/src/lib/connection.ts` 统一管理探测、线路偏好、切换阈值和故障冷却。REST、附件和两个 WebSocket 使用同一选择。连接改变时事件流重新接收 hello 快照，终端重新附着原会话的 PTY。只读请求可经原入口重试一次，写操作、会触发连接的 GET、上传和终端输入都不重放。Tailscale 的 UDP 直连与中继选择由 Tailscale 管理。架构图中的公网入口始终保留。
+
 由于所有 Agent CLI（`agy`、`opencode`、`codex-acp`）和本地代码仓库均运行在用户本机，`tele_bot` 仅监听本机回环地址 `127.0.0.1:8788` 且不绑定特定隧道服务。你可以根据环境自选 **零 VPS 的 Cloudflare Tunnel（`cloudflared`）**，或 **自建 VPS 上的 `frp` / SSH `-R` + Caddy 动静分离**（静态前端直接由边缘 Caddy 提供预压缩直出，动态 API 与 WebSocket 经回环端口穿透回本机/各节点），同时共用 4 层纵深安全防线：
 
 ```mermaid

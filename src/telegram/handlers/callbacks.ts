@@ -195,19 +195,28 @@ export function registerCallbackHandlers(hctx: TelegramHandlerContext): void {
         }
         case "auth_logout": {
           await ctx.answerCallbackQuery({ text: "正在退出登录..." }).catch(() => undefined);
-          const logoutRes = sessionManager.logout
-            ? await sessionManager.logout(payload.sessionId)
-            : { ok: false as const, error: { code: "UNSUPPORTED", message: "当前运行时不支持退出登录" } };
-          const errMsg = !logoutRes.ok ? formatAcpErrorWithGuidance(logoutRes.error as any) : "";
+          let ok = false;
+          let errMsg = "";
+          if (sessionService.logoutSession) {
+            const res = await sessionService.logoutSession(payload.sessionId);
+            ok = res.ok;
+            if (!res.ok) errMsg = res.error;
+          } else if (sessionManager.logout) {
+            const logoutRes = await sessionManager.logout(payload.sessionId);
+            ok = logoutRes.ok;
+            if (!logoutRes.ok) errMsg = formatAcpErrorWithGuidance(logoutRes.error as any);
+          } else {
+            errMsg = "当前运行时不支持退出登录";
+          }
           await sendRichMessageSafe(bot.api, {
             chatId,
             threadId,
             richMessage: {
-              markdown: logoutRes.ok
-                ? "✅ 已退出当前 ACP 运行时登录。"
+              markdown: ok
+                ? "✅ 已退出当前 ACP 运行时登录（同运行时空闲会话已同步失效）。"
                 : `❌ 退出登录失败：${errMsg}`,
             },
-            fallbackPlain: logoutRes.ok ? "✅ 已退出当前 ACP 运行时登录。" : `❌ 退出登录失败：${errMsg}`,
+            fallbackPlain: ok ? "✅ 已退出当前 ACP 运行时登录。" : `❌ 退出登录失败：${errMsg}`,
             preferRich: config.telegram.preferRichMessages,
           });
           break;

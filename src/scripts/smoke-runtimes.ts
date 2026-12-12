@@ -1,6 +1,7 @@
 import { ACP_CLIENT_VERSION, probeRuntimeQuota } from "@yitom/acp-client";
 import { checkRuntimeAvailability } from "../acp/runtime-catalog";
 import { AppConfigSchema } from "../config/schema";
+import { withUnifiedRuntimeAuthEnv } from "../shared/gateway-env";
 import { formatQuotaResetTime, formatQuotaStatusLabel } from "../shared/quota-format";
 import { measureControlPanelWidget } from "../telegram/widget-panel";
 
@@ -41,7 +42,7 @@ async function main(): Promise<void> {
   } else {
     console.log("\n=== Quota Probe Check (read-only) ===");
     const quotaResults = await Promise.allSettled(
-      targets.map((id) => probeRuntimeQuota(id)),
+      targets.map((id) => probeRuntimeQuota(id, { env: withUnifiedRuntimeAuthEnv(id, process.env) })),
     );
     targets.forEach((id, idx) => {
       const q = quotaResults[idx];

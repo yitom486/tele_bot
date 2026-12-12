@@ -33,6 +33,7 @@ import type {
   WorkspaceQuickEntryDto,
 } from "@shared/contracts";
 import { consumeEarlyBootstrap } from "./early-bootstrap";
+import { connection } from "./connection";
 import { appendAuthQueryParams, getAuthHeaders } from "./platform";
 
 export type LocalRuntimeSessionItem = LocalRuntimeSessionItemDto;
@@ -71,7 +72,7 @@ export function buildAttachmentUrl(
   appendAuthQueryParams(params);
   if (options?.download) params.set("download", "1");
   const qs = params.toString();
-  return `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}${qs ? `?${qs}` : ""}`;
+  return `${connection.origin()}/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}${qs ? `?${qs}` : ""}`;
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -84,8 +85,11 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set("content-type", "application/json");
   }
 
-  const res = await fetch(path, { ...init, headers });
-  const json = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const res = await connection.fetchApi(path, { ...init, headers });
+  const json = (await res.json().catch(() => {
+    if (res.ok) throw new Error("响应不完整，请检查操作结果后再重试");
+    return {};
+  })) as { error?: string } & T;
   if (!res.ok) {
     throw new Error(json.error || `HTTP ${res.status}`);
   }
@@ -305,7 +309,8 @@ export const api = {
 
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", url);
+      const origin = connection.origin();
+      xhr.open("POST", origin + url);
       xhr.timeout = 90_000;
       for (const [k, v] of Object.entries(getAuthHeaders())) {
         xhr.setRequestHeader(k, v);
@@ -328,12 +333,15 @@ export const api = {
           onProgress?.(100);
           resolve({ ok: true, attachment: parsed.attachment });
         } else {
+          if ([502, 503, 504].includes(xhr.status)) connection.failed(origin);
           reject(new Error(parsed.error || `上传失败 (HTTP ${xhr.status})`));
         }
       };
 
-      xhr.onerror = () => reject(new Error("网络异常，附件上传失败"));
-      xhr.ontimeout = () => reject(new Error("上传超时，请检查网络后重试"));
+      xhr.onerror = xhr.ontimeout = () => {
+        connection.failed(origin);
+        reject(new Error("上传中断，请检查附件状态后再重试"));
+      };
       xhr.send(form);
     });
   },

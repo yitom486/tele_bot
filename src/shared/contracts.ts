@@ -206,7 +206,17 @@ export interface RuntimeAuthFlowDto {
 export interface RuntimeAuthStatusDto {
   loggedIn: boolean;
   accountLabel?: string;
+  /** Account reported by the live ACP session (preferred effective account). */
+  acpAccountLabel?: string;
+  /** Account reported by the standalone CLI status probe. */
+  cliAccountLabel?: string;
   detail?: string;
+  /** True when a transient probe failure reused the last known result. */
+  stale?: boolean;
+  /** True when checking auth status automatically reconnected/invalidated ACP to match CLI credentials. */
+  synced?: boolean;
+  /** Probe failure reason (network/timeout/missing executable). */
+  error?: string;
   checkedAt: number;
 }
 
@@ -444,7 +454,13 @@ export interface WorkspaceBrowseResponseDto {
   truncated: boolean;
 }
 
+export interface WebRoutingDto {
+  instance: string;
+  origins: { lan?: string; tailscale?: string };
+}
+
 export interface BootstrapResponseDto {
+  routing?: WebRoutingDto;
   user: {
     id: number;
     principalId?: string;

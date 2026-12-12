@@ -11,10 +11,9 @@ import {
   SlidersHorizontal,
   Terminal,
   UnfoldHorizontal,
-  Wifi,
-  WifiOff,
   X,
 } from "lucide-react";
+import { ConnectionStatus } from "@/components/ConnectionStatus";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -277,17 +276,7 @@ export function App() {
                 <FoldHorizontal className="h-3.5 w-3.5" />
               )}
             </Button>
-            <Badge
-              variant="outline"
-              className={`text-[10px] ${
-                wsConnected
-                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400"
-                  : "text-muted-foreground"
-              }`}
-            >
-              {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              {wsConnected ? "实时" : "重连中"}
-            </Badge>
+            <ConnectionStatus connected={wsConnected} />
             {(canFullscreen || canClose) && (
               <div
                 data-slot="window-controls"
@@ -410,6 +399,7 @@ export function App() {
               <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
                 <Suspense fallback={<TabLoadingFallback />}>
                   <WorkspaceTerminal
+                    key={selectedSessionId}
                     sessionId={selectedSessionId}
                     isActive={activeTab === "terminal"}
                   />
@@ -424,7 +414,7 @@ export function App() {
             {activeTab === "controls" && (
               <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
                 <Suspense fallback={<TabLoadingFallback />}>
-                  <ControlsPanel sessionId={selectedSessionId} />
+                  <ControlsPanel key={selectedSessionId} sessionId={selectedSessionId} />
                 </Suspense>
               </div>
             )}

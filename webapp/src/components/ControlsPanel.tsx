@@ -12,7 +12,7 @@ import {
   Target,
   Zap,
 } from "lucide-react";
-import { RemoteAuthCard } from "@/components/RemoteAuthCard";
+import { isAuthErrorMessage, RemoteAuthCard } from "@/components/RemoteAuthCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -46,7 +46,8 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
   const stateQuery = useSessionState(sessionId, false);
   const view = stateQuery.data;
   const [goalDraft, setGoalDraft] = useState("");
-  const [authPanelOpen, setAuthPanelOpen] = useState(false);
+  const [authPanelOpen, setAuthPanelOpen] = useState<boolean | null>(null);
+  const authRequired = view?.connectionStatus === "awaiting_auth" || isAuthErrorMessage(view?.lastError);
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const {
     updateConfig,
@@ -120,11 +121,11 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                 variant="outline"
                 onClick={() => {
                   haptic("light");
-                  setAuthPanelOpen((prev) => !prev);
+                  setAuthPanelOpen(true);
                 }}
               >
                 <KeyRound className="h-3.5 w-3.5" />
-                账号
+                {authRequired ? "登录" : "账号"}
               </Button>
               <Button
                 size="sm"
@@ -153,7 +154,9 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
             <RemoteAuthCard
               sessionId={sessionId}
               view={view}
-              forceVisible={authPanelOpen}
+              forceVisible={authPanelOpen === true || /^(antigravity-cli|agy)$/i.test(view.record.runtimeId)}
+              dialogOpen={authPanelOpen ?? authRequired}
+              onOpen={() => setAuthPanelOpen(true)}
               onClose={() => setAuthPanelOpen(false)}
             />
           </CardContent>

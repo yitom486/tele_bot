@@ -154,16 +154,40 @@ export const McpPlatformConfigSchema = z.object({
 });
 export type McpPlatformConfig = z.infer<typeof McpPlatformConfigSchema>;
 
+const HttpsOrigin = z.string().trim().refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && (value === url.origin || value === url.origin + "/");
+  } catch {
+    return false;
+  }
+}, "Expected a canonical HTTPS origin without credentials, path, query or fragment")
+  .transform((value) => new URL(value).origin);
+
 export const WebAppConfigSchema = z.object({
   enabled: z.boolean().default(true),
   host: z.string().default("127.0.0.1"),
   port: z.number().int().min(1).max(65535).default(8788),
   publicUrl: z.string().default(""),
+  directOrigins: z.object({
+    lan: HttpsOrigin.optional(),
+    tailscale: HttpsOrigin.optional(),
+  }).strict().optional(),
   setMenuButton: z.boolean().default(true),
   enableTerminal: z.boolean().default(true),
   allowedPrincipals: z.array(z.string().min(1)).default([]),
   devBypassUserId: z.number().int().positive().optional(),
   devBypassPrincipalId: z.string().min(1).optional(),
+}).superRefine((cfg, ctx) => {
+  if (!cfg.directOrigins) return;
+  const origins = Object.values(cfg.directOrigins).filter(Boolean);
+  const entry = HttpsOrigin.safeParse(cfg.publicUrl);
+  if (!entry.success || !origins.length || new Set([entry.data, ...origins]).size !== origins.length + 1) {
+    ctx.addIssue({ code: "custom", path: ["directOrigins"], message: "Provide distinct HTTPS origins for publicUrl and at least one direct route" });
+  }
+  if (cfg.devBypassPrincipalId || cfg.devBypassUserId) {
+    ctx.addIssue({ code: "custom", path: ["directOrigins"], message: "Disable devBypass before enabling direct routes" });
+  }
 });
 
 export const WebhookConfigSchema = z.object({

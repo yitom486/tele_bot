@@ -29,6 +29,13 @@ const NEXT_ACTION_HINTS: Record<string, string> = {
   wait: "服务暂时繁忙，请稍后重试",
 };
 
+export function isAuthRequiredMessage(error?: string | null): boolean {
+  if (!error) return false;
+  return /unauthorized|authentication required|not authenticated|please (?:log|sign) in|token.*expired|re-?authenticate|需要认证|尚未认证|登录过期|重新登录/i.test(
+    error,
+  );
+}
+
 /**
  * Append concise actionable guidance from structured `AppError.nextAction`.
  */

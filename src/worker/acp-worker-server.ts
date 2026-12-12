@@ -353,6 +353,10 @@ export class AcpWorkerServer {
   private listAllSnapshots(): SessionRuntimeSnapshot[] {
     const snapshots: SessionRuntimeSnapshot[] = [];
     const seen = new Set<string>();
+    for (const snap of this.sessionManager.listManagedSnapshots()) {
+      seen.add(snap.record.id);
+      snapshots.push(snap);
+    }
     for (const turn of this.turns.values()) {
       if (seen.has(turn.sessionId)) continue;
       seen.add(turn.sessionId);
@@ -597,8 +601,9 @@ export class AcpWorkerServer {
           result = this.sessionManager.getRuntimeView(String(p.sessionId));
           break;
         case "openOrRestoreSession": {
-          const res = await this.sessionManager.openOrRestoreSession(String(p.sessionId));
-          if (res.ok) this.emitSnapshotUpdate(String(p.sessionId), res.value);
+          const sid = String(p.sessionId);
+          const res = await this.sessionManager.openOrRestoreSession(sid);
+          this.emitSnapshotUpdate(sid, this.sessionManager.getRuntimeView(sid));
           result = res;
           break;
         }
@@ -738,12 +743,27 @@ export class AcpWorkerServer {
         case "authenticate":
           result = await this.sessionManager.authenticate(String(p.sessionId), String(p.methodId));
           break;
-        case "logout":
-          result = await this.sessionManager.logout(String(p.sessionId));
+        case "logout": {
+          const sid = String(p.sessionId);
+          result = await this.sessionManager.logout(sid);
+          this.emitSnapshotUpdate(sid, this.sessionManager.getRuntimeView(sid));
           break;
+        }
+        case "invalidateRuntimeAuth": {
+          const affected = await this.sessionManager.invalidateRuntimeAuth(
+            String(p.runtimeId),
+            p.options as { reason?: string } | undefined,
+          );
+          for (const sid of affected) {
+            this.emitSnapshotUpdate(sid, this.sessionManager.getRuntimeView(sid));
+          }
+          result = affected;
+          break;
+        }
         case "reconnectSession": {
-          const res = await this.sessionManager.reconnectSession(String(p.sessionId));
-          if (res.ok) this.emitSnapshotUpdate(String(p.sessionId), res.value);
+          const sid = String(p.sessionId);
+          const res = await this.sessionManager.reconnectSession(sid);
+          this.emitSnapshotUpdate(sid, this.sessionManager.getRuntimeView(sid));
           result = res;
           break;
         }

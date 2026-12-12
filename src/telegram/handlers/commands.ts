@@ -1,6 +1,7 @@
 import { InlineKeyboard } from "grammy";
 import { formatCommandPrompt } from "@yitom/acp-client";
 import { formatRedactedConfigSummary } from "../../config/loader";
+import { isAntigravityRuntimeId } from "../../shared/gateway-env";
 import { buildQuickWorkspaceEntries } from "../../domain/rules";
 import { directoryExistsSync } from "../../webapp/workspace-fs";
 import { buildQuickReplyKeyboard, sendRichMessageSafe } from "../bot-api-10";
@@ -631,26 +632,41 @@ export function registerCommandHandlers(hctx: TelegramHandlerContext): void {
   bot.command("auth", async (ctx) => {
     const session = await requireCurrentSession(ctx);
     if (!session) return;
+    const authStatus = await sessionService.checkRemoteAuthStatus?.(session.id).catch(() => null);
     const avail = sessionManager.listRuntimeCatalog().find((r) => r.id === session.runtimeId);
     const view = sessionManager.getRuntimeView(session.id)!;
     const authMethods = view.capabilities.authMethods ?? [];
     const kb = new InlineKeyboard();
+    const skipDirectAcpAuth = isAntigravityRuntimeId(session.runtimeId);
     for (const m of authMethods) {
-      if (m.type !== "terminal") {
+      if (m.type !== "terminal" && !skipDirectAcpAuth) {
         const tok = tokens.put({ kind: "auth_do", sessionId: session.id, methodId: m.id });
         kb.text(`🔑 ${m.name ?? m.id}`, `tok:${tok}`).row();
       }
     }
-    if (view.connectionStatus === "connected") {
+    const webUrl = config.webapp.enabled ? config.webapp.publicUrl.trim() : "";
+    if (webUrl.startsWith("https://")) {
+      kb.webApp("🖥️ 在工作台登录 / 切换账号", `${webUrl}?startapp=${encodeURIComponent(session.id)}`).row();
+    }
+    if (view.connectionStatus === "connected" || authStatus?.loggedIn) {
       const logoutTok = tokens.put({ kind: "auth_logout", sessionId: session.id });
       kb.text("🚪 退出登录 (logout)", `tok:${logoutTok}`).row();
     }
+
+    const accountSummary = authStatus?.loggedIn
+      ? `✅ ${authStatus.accountLabel ?? "已登录"}${authStatus.synced ? "（已自动同步 ACP）" : ""}`
+      : authStatus?.error
+        ? `⚠️ 探测异常：${authStatus.error}`
+        : avail?.authReady
+          ? "✅ 是"
+          : "⚠️ 否";
 
     const md = [
       `### 🔐 运行时认证诊断 (${view.runtimeName})`,
       avail?.supportTier ? `- **兼容等级**: \`${avail.supportTier}\`` : "",
       `- **命令**: \`${avail?.command ?? session.runtimeId}\` (${avail?.commandFound ? "已找到" : "未找到"})`,
-      `- **本地凭证就绪**: ${avail?.authReady ? "✅ 是" : "⚠️ 否"}`,
+      `- **登录状态**: ${accountSummary}`,
+      authStatus?.detail ? `- **详情**: ${authStatus.detail}` : "",
       avail?.authHint ? `- **指引**: ${avail.authHint}` : "",
       authMethods.length
         ? `- **ACP 认证方式**: ${authMethods.map((m) => `\`${m.id}\` (${m.type ?? "interactive"})`).join(", ")}`

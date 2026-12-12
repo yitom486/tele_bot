@@ -518,6 +518,11 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
       });
       if (res.ok) {
         this.snapshots.set(sessionId, res.value);
+      } else {
+        const latest = await this.call<SessionRuntimeSnapshot | null>("getRuntimeView", {
+          sessionId,
+        }).catch(() => null);
+        if (latest) this.snapshots.set(sessionId, latest);
       }
       return res;
     } catch (err) {
@@ -772,14 +777,52 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
   }
 
   async logout(sessionId: string): Promise<DomainResult<void>> {
-    return this.call<DomainResult<void>>("logout", { sessionId });
+    const res = await this.call<DomainResult<void>>("logout", { sessionId });
+    if (res.ok) {
+      const latest = await this.call<SessionRuntimeSnapshot | null>("getRuntimeView", {
+        sessionId,
+      }).catch(() => null);
+      if (latest) this.snapshots.set(sessionId, latest);
+    }
+    return res;
+  }
+
+  async invalidateRuntimeAuth(runtimeId: string, options?: { reason?: string }): Promise<string[]> {
+    try {
+      const affected = await this.call<string[]>("invalidateRuntimeAuth", {
+        runtimeId,
+        options,
+      });
+      for (const sid of affected) {
+        const latest = await this.call<SessionRuntimeSnapshot | null>("getRuntimeView", {
+          sessionId: sid,
+        }).catch(() => null);
+        if (latest) this.snapshots.set(sid, latest);
+        else this.snapshots.delete(sid);
+      }
+      return affected;
+    } catch {
+      for (const [sid, snap] of this.snapshots) {
+        if (snap.record.runtimeId === runtimeId) {
+          this.snapshots.delete(sid);
+        }
+      }
+      return [];
+    }
   }
 
   async reconnectSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>> {
     const res = await this.call<DomainResult<SessionRuntimeSnapshot>>("reconnectSession", {
       sessionId,
     });
-    if (res.ok) this.snapshots.set(sessionId, res.value);
+    if (res.ok) {
+      this.snapshots.set(sessionId, res.value);
+    } else {
+      const latest = await this.call<SessionRuntimeSnapshot | null>("getRuntimeView", {
+        sessionId,
+      }).catch(() => null);
+      if (latest) this.snapshots.set(sessionId, latest);
+    }
     return res;
   }
 

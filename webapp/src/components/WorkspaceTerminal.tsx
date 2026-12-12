@@ -2,13 +2,17 @@ import { useCallback, useEffect, useRef, useState, type TouchEvent } from "react
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { CornerDownLeft, Maximize2, RotateCcw, Trash2, WrapText } from "lucide-react";
+import { latestTerminalLink, shouldCopyTerminalSelection, terminalScreenText } from "@/lib/terminal-copy";
+import { copyTextToClipboard } from "@/lib/markdown-to-plain";
+import { connection } from "@/lib/connection";
+import { Copy, CornerDownLeft, Maximize2, RotateCcw, Trash2, WrapText } from "lucide-react";
 import type { TerminalClientMessage, TerminalServerMessage } from "@shared/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { appendAuthQueryParams, haptic } from "@/lib/platform";
+import { appendAuthQueryParams, haptic, openExternalUrl } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 
 const TUI_SOFT_KEYS: Array<{ label: string; seq: string; title?: string }> = [
@@ -38,6 +42,7 @@ export function WorkspaceTerminal({
   const hostRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const termRef = useRef<XTerm | null>(null);
+  const linkInput = useRef<HTMLInputElement>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
@@ -47,6 +52,21 @@ export function WorkspaceTerminal({
   const touchStateRef = useRef<{ lastY: number; accumY: number; moved: boolean } | null>(null);
 
   const [status, setStatus] = useState<"connecting" | "ready" | "exited" | "error">("connecting");
+  const [hasSelection, setHasSelection] = useState(false);
+  const [copyPreview, setCopyPreview] = useState("");
+  const [link, setLink] = useState<string>();
+  const [copied, setCopied] = useState("");
+  const copyTerminalText = useCallback(async (term: XTerm, text: string, label: string) => {
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    if (termRef.current !== term) return;
+    setCopyPreview(ok ? "" : text);
+    setCopied(ok ? label : "");
+    if (ok) window.setTimeout(() => setCopied(""), 1800);
+  }, []);
+  const copySelection = useCallback(async (term: XTerm) => {
+    await copyTerminalText(term, term.getSelection(), "选区");
+  }, [copyTerminalText]);
   const [cwd, setCwd] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reconnectSeq, setReconnectSeq] = useState(0);
@@ -144,6 +164,31 @@ export function WorkspaceTerminal({
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(host);
+    setHasSelection(false);
+    setCopyPreview("");
+    setCopied("");
+    setLink(undefined);
+    let linkTimer: number | undefined;
+    term.onWriteParsed(() => {
+      if (linkTimer !== undefined) return;
+      linkTimer = window.setTimeout(() => {
+        linkTimer = undefined;
+        const buffer = term.buffer.active;
+        const start = Math.max(0, buffer.length - Math.max(100, term.rows));
+        const text = terminalScreenText({
+          viewportY: start,
+          getLine: (index) => buffer.getLine(index),
+        }, buffer.length - start);
+        setLink(latestTerminalLink(text));
+      }, 180);
+    });
+    term.onSelectionChange(() => setHasSelection(term.hasSelection()));
+    term.attachCustomKeyEventHandler((event) => {
+      if (!shouldCopyTerminalSelection(event, term.hasSelection())) return true;
+      event.preventDefault();
+      void copySelection(term);
+      return false;
+    });
     if (host.clientWidth > 0 && host.clientHeight > 0) {
       try {
         fitAddon.fit();
@@ -155,7 +200,7 @@ export function WorkspaceTerminal({
     fitAddonRef.current = fitAddon;
     setDims({ cols: term.cols || 80, rows: term.rows || 24 });
 
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const origin = connection.origin();
     const params = new URLSearchParams({
       sessionId,
       cols: String(term.cols || 80),
@@ -163,8 +208,14 @@ export function WorkspaceTerminal({
     });
     appendAuthQueryParams(params);
 
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/terminal?${params.toString()}`);
+    const ws = new WebSocket(connection.socketUrl(origin, "/ws/terminal", params));
     wsRef.current = ws;
+    const handshakeTimer = origin ? window.setTimeout(() => connection.failed(origin), 6000) : undefined;
+    const unsubscribeRoute = connection.subscribe(() => {
+      if (!disposed && !ptyExitedRef.current && connection.origin() !== origin) {
+        setReconnectSeq((n) => n + 1);
+      }
+    });
 
     const sendMsg = (msg: TerminalClientMessage) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -182,6 +233,8 @@ export function WorkspaceTerminal({
     });
 
     ws.onmessage = (ev) => {
+      if (disposed) return;
+      window.clearTimeout(handshakeTimer);
       try {
         const msg = JSON.parse(String(ev.data)) as TerminalServerMessage;
         if (msg.type === "ready") {
@@ -215,10 +268,12 @@ export function WorkspaceTerminal({
 
     ws.onclose = (ev) => {
       if (disposed) return;
+      window.clearTimeout(handshakeTimer);
       if (ev.code !== 1000 && ev.reason) {
         setErrorMsg(ev.reason);
       }
       if (!ptyExitedRef.current && ev.code !== 1000) {
+        connection.failed(origin);
         setStatus("connecting");
         if (reconnectTimer === null) {
           reconnectTimer = window.setTimeout(() => {
@@ -268,6 +323,8 @@ export function WorkspaceTerminal({
 
     return () => {
       disposed = true;
+      unsubscribeRoute();
+      window.clearTimeout(handshakeTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       ro.disconnect();
@@ -275,6 +332,7 @@ export function WorkspaceTerminal({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("online", handleResumeReconnect);
       window.removeEventListener("pageshow", handleResumeReconnect);
+      window.clearTimeout(linkTimer);
       dataDisp.dispose();
       resizeDisp.dispose();
       ws.close(1000);
@@ -283,7 +341,7 @@ export function WorkspaceTerminal({
       fitAddonRef.current = null;
       term.dispose();
     };
-  }, [sessionId, reconnectSeq, fitAndSync]);
+  }, [sessionId, reconnectSeq, fitAndSync, copySelection]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -432,10 +490,21 @@ export function WorkspaceTerminal({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          <Button size="sm" className="h-7 px-2 text-xs"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              const term = termRef.current;
+              if (!term) return;
+              if (term.hasSelection()) void copySelection(term);
+              else void copyTerminalText(term, terminalScreenText(term.buffer.active, term.rows), "本屏");
+            }}>
+            <Copy className="size-3" />
+            {copied && copied !== "链接" ? "已复制" : hasSelection ? "复制选区" : "复制本屏"}
+          </Button>
           <Button
             size="sm"
             variant="ghost"
-            className="h-7 px-1.5 text-[11px] font-mono text-muted-foreground"
+            className="hidden sm:inline-flex h-7 px-1.5 text-[11px] font-mono text-muted-foreground"
             title="强制按当前窗口重新适配并重绘 TUI"
             onClick={() => {
               haptic("light");
@@ -449,7 +518,7 @@ export function WorkspaceTerminal({
             size="sm"
             variant="ghost"
             className="h-7 px-2 text-xs"
-            onClick={() => termRef.current?.clear()}
+            onClick={() => { termRef.current?.clear(); setLink(undefined); setCopyPreview(""); }}
           >
             <Trash2 className="size-3.5" /> 清屏
           </Button>
@@ -463,6 +532,40 @@ export function WorkspaceTerminal({
           </Button>
         </div>
       </div>
+
+      {link && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-primary/10 px-3 py-2">
+          <Input ref={linkInput} readOnly aria-label="终端链接" value={link} className="min-w-0 flex-1 select-text font-mono text-xs"
+            onClick={(event) => event.currentTarget.select()} />
+          {new URL(link).origin === "https://accounts.google.com" && (
+            <Button size="sm" variant="outline" onClick={() => openExternalUrl(link)}>打开 Google</Button>
+          )}
+          <Button size="sm" className="shrink-0" onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const term = termRef.current;
+              // Leave a native selection outside xterm for WebViews that block clipboard writes.
+              linkInput.current?.focus({ preventScroll: true });
+              linkInput.current?.select();
+              if (term) void copyTerminalText(term, link, "链接");
+            }}>
+            <Copy className="size-3.5" />
+            {copied === "链接" ? "链接已复制" : "复制链接到本机"}
+          </Button>
+          <span className="w-full text-[11px] text-muted-foreground">
+            若无法粘贴，点链接框全选后按 Ctrl+C，或长按选择复制。
+          </span>
+        </div>
+      )}
+      {copyPreview && (
+        <div className="shrink-0 space-y-1 p-2">
+          <div className="flex items-center justify-between text-xs">
+            未自动复制时，点文本框后按 Ctrl+C
+            <Button size="sm" variant="ghost" onClick={() => setCopyPreview("")}>关闭</Button>
+          </div>
+          <Textarea autoFocus readOnly value={copyPreview} className="h-28 max-h-28 select-text font-mono text-xs"
+            onFocus={(event) => event.currentTarget.select()} />
+        </div>
+      )}
 
       {errorMsg && (
         <div className="shrink-0 bg-destructive/15 border-b border-destructive/30 px-3 py-1.5 text-xs text-destructive">
@@ -493,6 +596,15 @@ export function WorkspaceTerminal({
           >
             <CornerDownLeft className="size-3" /> Enter
           </Button>
+          <Button size="sm" variant="secondary" className="h-7 shrink-0 px-2 text-xs"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              const term = termRef.current;
+              if (!term) return;
+              setCopyPreview(term.getSelection() || terminalScreenText(term.buffer.active, term.rows));
+            }}>
+            {hasSelection ? "手动复制选区" : "提取本屏文字"}
+          </Button>
           {TUI_SOFT_KEYS.map((k) => (
             <Button
               key={k.label}
@@ -501,9 +613,13 @@ export function WorkspaceTerminal({
               title={k.title}
               className="h-7 px-2 text-[11px] font-mono shrink-0"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => sendRawKey(k.seq)}
+              onClick={() => {
+                const term = termRef.current;
+                if (k.seq === "\x03" && term?.hasSelection()) void copySelection(term);
+                else sendRawKey(k.seq);
+              }}
             >
-              {k.label}
+              {"Ctrl+C" === k.label && hasSelection ? "复制" : k.label}
             </Button>
           ))}
         </div>

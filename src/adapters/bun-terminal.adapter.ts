@@ -1,6 +1,9 @@
 import type { Subprocess } from "bun";
 import type { TerminalClientSink, TerminalPort } from "../ports/outbound";
-import { omitGatewaySecretEnv } from "../shared/gateway-env";
+import {
+  ANTIGRAVITY_FORCE_FILE_TOKEN_ENV_KEY,
+  omitGatewaySecretEnv,
+} from "../shared/gateway-env";
 
 const MAX_HISTORY_BYTES = 64 * 1024;
 const MAX_CONCURRENT_TERMINALS = 8;
@@ -36,6 +39,7 @@ export function buildSanitizedTerminalEnv(
   const env = omitGatewaySecretEnv(source);
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";
+  env[ANTIGRAVITY_FORCE_FILE_TOKEN_ENV_KEY] ||= "1";
   return env;
 }
 

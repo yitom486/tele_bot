@@ -54,6 +54,7 @@ import type {
   ToolTraceItemDto,
   TurnRecordDto,
 } from "../shared/contracts";
+import { isAuthRequiredMessage } from "../shared/acp-format";
 import { toQueuedPromptDto } from "./turn-service";
 
 export const INITIAL_BOOTSTRAP_TURN_LIMIT = 8;
@@ -177,6 +178,8 @@ export interface SessionServiceDeps {
  * Channel-agnostic session lifecycle & configuration use-cases backed strictly by Hexagonal ports.
  */
 export class SessionService implements SessionUseCases {
+  private readonly authStatusSyncInFlight = new Map<string, Promise<RuntimeAuthStatusDto | null>>();
+
   constructor(private readonly deps: SessionServiceDeps) {}
 
   listRuntimeCatalog(): RuntimeEntryDto[] {
@@ -1118,19 +1121,148 @@ export class SessionService implements SessionUseCases {
   }
 
   async checkRemoteAuthStatus(sessionId: string): Promise<RuntimeAuthStatusDto | null> {
+    const existing = this.authStatusSyncInFlight.get(sessionId);
+    if (existing) return existing;
+
+    const task = this.checkAndSyncRemoteAuthStatus(sessionId).finally(() => {
+      if (this.authStatusSyncInFlight.get(sessionId) === task) {
+        this.authStatusSyncInFlight.delete(sessionId);
+      }
+    });
+    this.authStatusSyncInFlight.set(sessionId, task);
+    return task;
+  }
+
+  private emitUpdatedSessions(primarySessionId: string, affected: string[]): void {
+    const ids = new Set<string>([primarySessionId, ...affected]);
+    for (const sid of ids) {
+      this.deps.eventBus.emit({ type: "session.updated", sessionId: sid });
+    }
+  }
+
+  private async checkAndSyncRemoteAuthStatus(
+    sessionId: string,
+  ): Promise<RuntimeAuthStatusDto | null> {
     if (!this.deps.runtimeAuth?.checkStatus) return null;
     const session = this.deps.repo.getSessionById(sessionId);
     if (!session || session.archived) return null;
+
+    const view = this.deps.runtime.getRuntimeView(sessionId);
+    const acpAccount =
+      view?.quota?.account?.email?.trim() || view?.quota?.account?.name?.trim() || undefined;
     const runtimeEntry = this.deps.runtime
       .listRuntimeCatalog()
       .find((entry) => entry.id === session.runtimeId);
     const override = this.deps.config.runtimes.overrides[session.runtimeId];
-    return this.deps.runtimeAuth.checkStatus({
+    const cliStatus = await this.deps.runtimeAuth.checkStatus({
       runtimeId: session.runtimeId,
       command: override?.command ?? runtimeEntry?.command,
       workspaceRoot: session.workspaceRoot,
       extraEnv: override?.env,
     });
+
+    const cliAccount = cliStatus?.accountLabel?.trim() || undefined;
+    const needsAuthRecovery = Boolean(
+      view && (view.connectionStatus === "awaiting_auth" || isAuthRequiredMessage(view.lastError)),
+    );
+    const accountSwitched = Boolean(
+      cliStatus?.loggedIn &&
+        cliAccount &&
+        acpAccount &&
+        cliAccount.toLowerCase() !== acpAccount.toLowerCase(),
+    );
+    const externallyLoggedOut = Boolean(
+      cliStatus &&
+        !cliStatus.loggedIn &&
+        !cliStatus.error &&
+        !cliStatus.stale &&
+        (acpAccount || view?.connectionStatus === "connected"),
+    );
+
+    if (!view?.isTurnRunning) {
+      if ((cliStatus?.loggedIn && needsAuthRecovery) || accountSwitched) {
+        const affected =
+          (await this.deps.runtime.invalidateRuntimeAuth?.(session.runtimeId, {
+            reason: accountSwitched ? "external account switch" : "external login recovery",
+          })) ?? [];
+        const reconn = await this.reconnectSession(sessionId);
+        if (reconn.ok && !reconn.view?.quota) {
+          void this.refreshQuota(sessionId).catch(() => undefined);
+        }
+        this.emitUpdatedSessions(sessionId, affected);
+
+        const freshView = this.deps.runtime.getRuntimeView(sessionId);
+        const freshAcpAccount =
+          freshView?.quota?.account?.email?.trim() ||
+          freshView?.quota?.account?.name?.trim() ||
+          undefined;
+        const effectiveLabel = freshAcpAccount ?? cliAccount;
+        return {
+          loggedIn: true,
+          ...(effectiveLabel ? { accountLabel: effectiveLabel } : {}),
+          ...(freshAcpAccount ? { acpAccountLabel: freshAcpAccount } : {}),
+          ...(cliAccount ? { cliAccountLabel: cliAccount } : {}),
+          synced: true,
+          detail: effectiveLabel
+            ? `ACP 已同步当前账号：${effectiveLabel}`
+            : (cliStatus?.detail ?? "已检测到远端登录并重连 ACP"),
+          checkedAt: Date.now(),
+        };
+      }
+
+      if (externallyLoggedOut) {
+        const affected =
+          (await this.deps.runtime.invalidateRuntimeAuth?.(session.runtimeId, {
+            reason: "external logout detected",
+          })) ?? [];
+        this.emitUpdatedSessions(sessionId, affected);
+        return {
+          ...cliStatus!,
+          synced: true,
+        };
+      }
+    } else if (accountSwitched && acpAccount && cliAccount) {
+      return {
+        loggedIn: true,
+        accountLabel: acpAccount,
+        acpAccountLabel: acpAccount,
+        cliAccountLabel: cliAccount,
+        detail: `当前回合运行中（ACP: ${acpAccount}，CLI 已切换为 ${cliAccount}，回合结束后自动生效）`,
+        checkedAt: Date.now(),
+      };
+    }
+
+    if (cliStatus) {
+      if (acpAccount && (cliStatus.loggedIn || cliStatus.error || cliStatus.stale)) {
+        return {
+          ...cliStatus,
+          loggedIn: true,
+          accountLabel: acpAccount,
+          acpAccountLabel: acpAccount,
+          ...(cliAccount ? { cliAccountLabel: cliAccount } : {}),
+          detail:
+            cliStatus.detail && !cliStatus.loggedIn
+              ? `ACP 使用 ${acpAccount}（CLI 探测异常：${cliStatus.detail}）`
+              : `ACP 会话已认证：${acpAccount}`,
+        };
+      }
+      return {
+        ...cliStatus,
+        ...(cliAccount ? { cliAccountLabel: cliAccount } : {}),
+      };
+    }
+
+    if (acpAccount) {
+      return {
+        loggedIn: true,
+        accountLabel: acpAccount,
+        acpAccountLabel: acpAccount,
+        detail: `ACP 会话已认证：${acpAccount}`,
+        checkedAt: Date.now(),
+      };
+    }
+
+    return null;
   }
 
   async startRemoteAuth(
@@ -1169,8 +1301,18 @@ export class SessionService implements SessionUseCases {
         this.deps.eventBus.emit({ type: "auth.flow_updated", payload: updatedFlow });
       },
       onSucceeded: async () => {
-        await this.reconnectSession(sessionId).catch(() => undefined);
-        await this.refreshQuota(sessionId).catch(() => undefined);
+        const affected =
+          (await this.deps.runtime.invalidateRuntimeAuth?.(session.runtimeId, {
+            reason: "remote auth completed",
+          })) ?? [];
+        const result = await this.reconnectSession(sessionId);
+        if (!result.ok || result.view?.connectionStatus !== "connected") {
+          throw new Error(result.view?.lastError || "未能建立 ACP 会话");
+        }
+        this.emitUpdatedSessions(sessionId, affected);
+        if (!result.view.quota) {
+          void this.refreshQuota(sessionId).catch(() => undefined);
+        }
       },
     });
     return { ok: true, flow };
@@ -1221,8 +1363,13 @@ export class SessionService implements SessionUseCases {
       return { ok: false, error: "当前运行时不支持远程注销" };
     }
 
+    const affected =
+      (await this.deps.runtime.invalidateRuntimeAuth?.(session.runtimeId, {
+        reason: "manual logout",
+      })) ?? [];
+    await this.deps.runtimeAuth?.cancelFlow(sessionId);
     const view = this.deps.runtime.getRuntimeView(sessionId);
-    this.deps.eventBus.emit({ type: "session.updated", sessionId });
+    this.emitUpdatedSessions(sessionId, affected);
     return { ok: true, view };
   }
 

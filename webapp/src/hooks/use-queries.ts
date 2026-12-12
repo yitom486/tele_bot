@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api } from "@/lib/api";
+import { connection } from "@/lib/connection";
 import { getPlatformCacheUserKey } from "@/lib/platform";
 import { mergeBootstrapTurns } from "@/lib/realtime-sync";
 import {
@@ -48,6 +49,7 @@ function writeBootCache(data: BootstrapResponse): void {
   try {
     const compact: BootstrapResponse = {
       ...data,
+      routing: undefined,
       initialTurns: data.initialTurns?.slice(0, 8),
     };
     window.localStorage.setItem(getBootCacheKey(), JSON.stringify(compact));
@@ -66,6 +68,7 @@ export function useBootstrap(preferredSessionId?: string | null) {
     queryFn: async () => {
       const startRevs = { ...useWorkbenchStore.getState().queueRevisions };
       const res = await api.bootstrap(initialSessionRef.current);
+      connection.configure(res.routing);
       qc.setQueryData<SessionSummary[]>(["sessions"], res.sessions);
       if (res.initialSessionId && res.initialTurns) {
         const incomingTurns = res.initialTurns;

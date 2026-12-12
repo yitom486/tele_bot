@@ -164,6 +164,11 @@ webapp:
   port: 8788
   # HTTPS URL exposed via Cloudflare Tunnel / Tailscale Funnel / reverse proxy (or TELE_BOT_WEBAPP_URL)
   publicUrl: "${TELE_BOT_WEBAPP_URL}"
+  # Optional HTTPS origins forwarding to this same server. Remove unused keys.
+  # Set the matching variables in .env before uncommenting. Requires devBypass off.
+  # directOrigins:
+  #   tailscale: "${TELE_BOT_TAILSCALE_ORIGIN}"
+  #   lan: "${TELE_BOT_LAN_ORIGIN}"
   # Automatically set chat menu button to launch the Mini App when publicUrl starts with https://
   setMenuButton: true
   # Enable session-scoped interactive PTY terminal inside Workspace tab (passwordless via Telegram initData).

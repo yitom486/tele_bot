@@ -345,6 +345,7 @@ export interface IntegrationHarness {
 }
 
 export async function createIntegrationHarness(opts?: {
+  directOrigins?: AppConfig["webapp"]["directOrigins"];
   ownerId?: number;
   extraAllowedUserIds?: number[];
   approvalMode?: "auto_all" | "auto_readonly" | "ask";
@@ -394,7 +395,7 @@ export async function createIntegrationHarness(opts?: {
       host: "127.0.0.1",
       port: 8788,
       publicUrl: "https://agent.example.com",
-      devBypassUserId: ownerId,
+      ...(opts?.directOrigins ? { directOrigins: opts.directOrigins } : { devBypassUserId: ownerId }),
     },
   });
   config.telegram.streamThrottleMs = 15;

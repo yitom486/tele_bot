@@ -13,6 +13,7 @@ import {
   type LocalRuntimeLaunchKind,
 } from "@yitom/acp-client";
 import type { AppConfig, RuntimeOverrideConfig } from "../config/schema";
+import { withUnifiedRuntimeAuthEnv } from "../shared/gateway-env";
 
 export interface ResolvedRuntimeEntry {
   info: AcpRuntimeInfo;
@@ -64,7 +65,7 @@ export function createAntigravityCliRuntimeInfo(): AcpRuntimeInfo {
     id: "antigravity-cli",
     name: "Antigravity",
     description: "启动 Google Antigravity CLI 自带的 agy acp 服务",
-    authHint: "复用 Antigravity CLI 登录（agy / agy acp --login）",
+    authHint: "复用 Antigravity CLI 登录（agy login --no-browser；Mini App 可在远端完成）",
     command: process.platform === "win32" ? "agy.exe" : "agy",
     args: ["acp"],
     requiredEnvKeys: [],
@@ -170,7 +171,8 @@ export function checkRuntimeAvailability(
   if (!info) return null;
 
   const plugin = DEFAULT_RUNTIME_REGISTRY.resolve(runtimeId);
-  const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(override?.env ?? {}) };
+  const unifiedOverrideEnv = withUnifiedRuntimeAuthEnv(runtimeId, override?.env);
+  const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...unifiedOverrideEnv };
   const hasRequiredEnv =
     info.requiredEnvKeys.length === 0 ||
     info.requiredEnvKeys.some((k) => Boolean(mergedEnv[k]?.trim()));

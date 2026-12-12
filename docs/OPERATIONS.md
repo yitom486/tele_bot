@@ -24,6 +24,7 @@
 | :--- | :--- | :---: | :--- |
 | `GET` | `/health` | 公开 | 健康检查，返回 `{ ok: true, service: "tele_bot_webapp", hasDist: boolean, draining: boolean, activeTurns: number }` |
 | `POST` | `/webhook/notify` | `X-Webhook-Secret` | 外部主动通知推送（校验 `sessionId` 或 `chatId` + 可选 `threadId`/`title` + `message`） |
+| `GET` | `/api/route-probe` | 仅启用直连时公开 | 返回本次运行的随机 `instance`，不含会话或用户信息。禁止缓存 |
 | `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表（含 `homePath` 与智能默认浏览目录 `defaultBrowsePath`）、运行时列表及会话摘要 |
 | `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览工作区根下的子目录（`?path=&hidden=0\|1`，`realpath` 防逃逸 + Git 仓库识别）。`allowedRoots` 非空且至少有一个有效根时只允许浏览这些根；未配置或为空数组时允许浏览 `$HOME`（Mini App 新建会话默认通过 `defaultBrowsePath` 自动定位到 `~/projects` 等项目根目录）；已配置但全部无效时返回 `503`，不会静默回退到家目录 |
 | `POST` | `/api/workspaces/pins` | Telegram `initData` | 收藏/取消收藏常用工作区目录（`{ path, pinned }`，持久化于 SQLite `user_prefs.pinned_workspaces_json`） |
@@ -53,6 +54,12 @@
 | `GET` | `/api/sessions/:id/attachments/:attachmentId` | Telegram `initData` | 按会话归属校验读取用户上传附件或 Agent 生成图片（光栅图安全内联，SVG 等强制附件下载 + `sandbox` CSP） |
 | `GET` | `/api/sessions/:id/permissions` | Telegram `initData` | 查询当前会话待处理的工具权限审批列表 |
 | `POST` | `/api/sessions/:id/permissions/:token` | Telegram `initData` | 在工作台内批准或拒绝待审批工具调用（`{ optionId }` 或 `{ cancel: true }`），并同步更新 Telegram 卡片 |
+| `GET` | `/api/sessions/:id/auth/flow` | Telegram `initData` | 查询当前远端 CLI 登录流程（含 `authUrl`、设备码、状态与指令） |
+| `GET` | `/api/sessions/:id/auth/status` | Telegram `initData` | 探测远端 CLI 登录状态与账号标签（如 `agy login --status`） |
+| `POST` | `/api/sessions/:id/auth/start` | Telegram `initData` | 启动远端 OAuth/设备码/终端登录流程（可选 `{ methodId, logoutFirst }`） |
+| `POST` | `/api/sessions/:id/auth/code` | Telegram `initData` | 提交浏览器获得的授权码或完整回调 URL（`{ code }`，自动提取 `code` 并校验 `state`） |
+| `POST` | `/api/sessions/:id/auth/cancel` | Telegram `initData` | 取消进行中的远端登录流程 |
+| `POST` | `/api/sessions/:id/logout` | Telegram `initData` | 注销远端 CLI 账号并刷新会话状态 |
 | `GET` | `/api/sessions/:id/turns` | Telegram `initData` | 分页查询历史回合（`?limit=30&offset=0`） |
 | `GET` | `/api/turns/:turnId` | Telegram `initData` | 获取单个回合完整正文、思考文本、工具轨迹与所属会话快照 |
 | `GET` | `/api/sessions/:id/files` | Telegram `initData` | 只读列出工作区子目录（`?path=`，防逃逸校验） |
@@ -233,6 +240,31 @@ WantedBy=default.target
 
 ---
 
+<a id="direct-routes"></a>
+
+### 可选直连与自动回退
+
+保留当前 Telegram 菜单、FRP 和 `webapp.publicUrl`。页面和 `/api/bootstrap` 仍需公网入口可用。先配置一条直连即可。不要将 Bun 监听地址改为 `0.0.0.0`，不要启用开发旁路。
+
+1. **Tailscale**。检查 `tailscale serve status` 及端口占用，使用 `tailscale serve --bg --https=443 http://127.0.0.1:8788`，仅限 Tailnet。首次可能需要管理员启用 [Serve 和 HTTPS](https://tailscale.com/docs/features/tailscale-serve)。证书透明度日志会公开完整节点域名。不要启用 Funnel。限制 Tailnet 中允许访问此服务的设备。复制 Serve 输出的 HTTPS 源，去掉路径。手机须能经 Tailscale 访问该源，未接入的手机仍可用原入口。
+2. **局域网**。可按 [Caddy 模板](../deploy/Caddyfile.lan.example) 替换局域网 IP、域名和可信证书。将域名在内网解析到主机 LAN 地址，限制端口仅供内网访问。确保手机代理对该域名走本地解析和直连。WebView 可能要求本地网络权限，拒绝则保留公网。不要使用裸 HTTP、自签且未受信任的证书，或把凭据发往第三方代理。
+3. 在原有 `config.yaml` 的 `webapp` 中加入以下子项，删除未使用的线路。也可按示例文件通过 YAML 占位符引用 `TELE_BOT_TAILSCALE_ORIGIN`、`TELE_BOT_LAN_ORIGIN`，单独设置变量不会生效。
+
+   ```yaml
+   webapp:
+     publicUrl: "https://agent.example.com"
+     directOrigins:
+       tailscale: "https://host.tailnet-name.ts.net"
+       lan: "https://workbench-lan.example.com:18443"
+   ```
+
+4. 按下节流程同步前后端。所有源均须使用互不相同、无路径的规范 HTTPS 地址，直连源必须由你控制，保留原始 Origin、OPTIONS 和 WebSocket 升级，代理日志避免记录含 `initData` 的查询串。只有 `publicUrl` 的 Origin 获准访问跨域 API。浏览器对两个 WebSocket 也执行来源检查。业务请求仍由后端执行原来的身份和所有权校验。
+5. 在访问设备确认公网和直连源的 `/api/route-probe` 返回相同 `instance`。打开工作台，点顶部网络按钮测速或指定首选线路。显示值是预热后的一次 HTTP 往返耗时。用 `tailscale ping <设备名>` 区分点对点和中继。切换 Wi-Fi 或断开 Tailscale，确认回退和实时事件恢复。原生导出链接 `/dl/*` 仍走公网。
+
+前台每分钟及恢复可见、网络变化时探测，单条线路限时 2.5 秒。自动模式要求延迟至少改善 8 ms 且达到 20% 才换掉健康线路。直连发生传输故障时回到原入口，故障线路暂停自动探测 90 秒，可手动重测。提交消息、终端输入、审批或上传若中断，请先检查结果，客户端不会跨线路重放。偏好仅本页面有效。
+
+回滚时先选“公网入口”，删除 `directOrigins` 并重载，重新打开工作台。仅在此映射为本次独占创建时执行 `tailscale serve --https=443 off`，避免影响其他服务。
+
 ## 4. `tele_bot` 后台守护与更新发布流程
 
 ### 4.1 注册用户级守护服务
@@ -295,6 +327,10 @@ bun run web:publish "$artifact_dir" --ssh your-ssh-alias /absolute/path/to/tele_
 | 现象 | 检查命令 / 排查点 | 处理方式 |
 | :--- | :--- | :--- |
 | 某运行时不可用或认证失败 | `bun run smoke:runtimes` | 检查对应 CLI 是否在 `PATH`（以及 systemd `Environment=PATH`）中，并先在本机完成对应 CLI 登录 |
+| Mini App 登录提示 `Executable not found in $PATH` | `systemctl --user show tele-bot.service -p Environment`；`ls ~/.local/bin/agy` | 确认服务 `PATH` 含 CLI 安装目录（如 `%h/.local/bin`），或在 `config.yaml` 的 `runtimes.overrides.<id>.command` 配置绝对路径；远端登录子进程会继承 `PATH`/`HOME` 并剔除网关密钥 |
+| Antigravity TUI/Tailscale 已登录，Mini App 仍显示旧账号 / 状态未知 | 检查服务环境是否强制文件存储 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，并刷新状态 | Tailscale SSH 会话默认把凭证写入文件，而 `systemd --user`（带 `DBUS_SESSION_BUS_ADDRESS`）默认优先读 OS Keyring。`tele_bot` 已统一为所有 `agy` 子进程（ACP/CLI 探测/终端）注入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，并在 `auth/status` 检测切换或外部登录后自动失效旧会话并重连；若服务进程是旧版，重启 `tele-bot-worker.service` 与 `tele-bot.service` 即可 |
+| 运行 Agent 回合中出现 `ACP worker restarted during turn` | 检查是否在由 `tele-bot-worker.service` 托管的 Agent 回合内执行了重启 Worker 命令 | 禁止在活跃 Agent 回合内部执行 `systemctl --user restart tele-bot-worker.service`：Worker 进程正是当前回合子进程的宿主，自重启会直接杀掉正在执行命令的 Agent 进程并中断回合；如需重启 Worker，请从独立终端执行 |
+| Antigravity 授权后浏览器显示 `localhost:<port>` 拒绝连接 | 检查是否手动执行了 `agy login` 而非 `agy login --no-browser` | 远端登录请使用 `agy login --no-browser`（Mini App 卡片已内置），授权页会显示授权码；把授权码或含 `code=…` 的完整回调 URL 粘回卡片提交 |
 | `/api/*` 返回 `401` | 检查是否通过公网打开，或 `TELE_BOT_WEBAPP_URL` 是否正确 | Mini App 必须由 Telegram 客户端打开以注入签名 `initData`；经过 Cloudflare/反代时 `devBypass` 会被自动禁用 |
 | 左下角未出现 `🖥️ 工作台` 按钮 | `curl http://127.0.0.1:8788/health` | 确认 `webapp.enabled: true`、`setMenuButton: true`、`publicUrl` 以 `https://` 开头并重启 `tele_bot`（Telegram 可能需要重新打开对话窗口刷新缓存） |
 | Mermaid 未在 Telegram 群聊转图片 | 查看日志中的 `Mermaid` / `Resvg` 渲染报错 | 已自带 `assets/fonts/NotoSansSC-Regular.otf`（SIL OFL 1.1）与 `pele` + `@resvg/resvg-js`，无需 Chrome 或系统安装中文字体即可直出高清 PNG |

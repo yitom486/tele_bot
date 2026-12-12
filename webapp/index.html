@@ -84,7 +84,7 @@
             url: url,
             initData: initData,
             devBypass: devBypass,
-            promise: fetch(url, { headers: headers, credentials: "same-origin" })
+            promise: fetch(url, { headers: headers, credentials: "same-origin", redirect: "error" })
               .then(function (r) {
                 return r.ok ? r.json() : null;
               })
