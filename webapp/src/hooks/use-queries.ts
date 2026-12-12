@@ -18,7 +18,7 @@ import {
   writeCachedSessionTurns,
 } from "@/lib/session-cache";
 import { useWorkbenchStore } from "@/stores/workbench-store";
-import type { TurnRecordDto } from "@shared/contracts";
+import type { PermissionResponsePayloadDto, TurnRecordDto } from "@shared/contracts";
 
 const SESSION_QUERY_STALE_MS = 5 * 60_000;
 const SESSION_LIST_STALE_MS = 3 * 60_000;
@@ -401,10 +401,12 @@ export function useSessionMutations(sessionId: string | null) {
   });
 
   const respondPermission = useMutation({
-    mutationFn: (params: { token: string; optionId?: string; cancel?: boolean }) =>
+    mutationFn: (params: { token: string } & PermissionResponsePayloadDto) =>
       api.respondPermission(sessionId!, params.token, {
-        optionId: params.optionId,
-        cancel: params.cancel,
+        ...(params.optionId !== undefined ? { optionId: params.optionId } : {}),
+        ...(params.cancel !== undefined ? { cancel: params.cancel } : {}),
+        ...(params.answers !== undefined ? { answers: params.answers } : {}),
+        ...(params.formContent !== undefined ? { formContent: params.formContent } : {}),
       }),
   });
 

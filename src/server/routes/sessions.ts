@@ -89,14 +89,29 @@ const StartReviewBodySchema = z.object({
   target: ReviewTargetSchema.optional(),
 });
 
+const ElicitationFieldValueSchema = z.union([
+  z.string(),
+  z.number().finite(),
+  z.boolean(),
+  z.array(z.string()),
+]);
+
 const RespondPermissionBodySchema = z
   .object({
     optionId: z.string().trim().min(1).optional(),
     cancel: z.boolean().optional(),
+    answers: z.record(z.string().min(1), z.array(z.string()).min(1)).optional(),
+    formContent: z.record(z.string().min(1), ElicitationFieldValueSchema).optional(),
   })
-  .refine((v) => Boolean(v.cancel) || Boolean(v.optionId), {
-    message: "optionId or cancel=true is required",
-  });
+  .refine(
+    (v) =>
+      Boolean(v.cancel) ||
+      Boolean(v.optionId) ||
+      Boolean(v.answers && Object.keys(v.answers).length > 0),
+    {
+      message: "optionId, answers, or cancel=true is required",
+    },
+  );
 
 export interface SessionRoutesDeps {
   config: AppConfig;

@@ -1,7 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Socket, SocketListener } from "bun";
-import type { AcpPermissionOutcome } from "@yitom/acp-client";
 import type { Database } from "bun:sqlite";
 import { SessionManager, type AcpClientFactory, type PermissionPromptRequest } from "../acp/session-manager";
 import { CodemodeMcpProvider } from "../adapters/codemode-mcp.adapter";
@@ -9,6 +8,7 @@ import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
   DomainResult,
+  PermissionDecisionOutcome,
   PromptImageInput,
   SessionRuntimeSnapshot,
 } from "../domain/models";
@@ -57,7 +57,7 @@ interface WorkerTurnJournal {
 
 interface PendingPermissionEntry {
   dto: WorkerPendingPermissionDto;
-  resolve: (outcome: AcpPermissionOutcome) => void;
+  resolve: (outcome: PermissionDecisionOutcome) => void;
   cleanup: () => void;
 }
 
@@ -293,7 +293,7 @@ export class AcpWorkerServer {
     });
   }
 
-  private handlePermissionPrompt(req: PermissionPromptRequest): Promise<AcpPermissionOutcome> {
+  private handlePermissionPrompt(req: PermissionPromptRequest): Promise<PermissionDecisionOutcome> {
     const requestId = crypto.randomUUID();
     const dto: WorkerPendingPermissionDto = {
       requestId,
@@ -305,7 +305,7 @@ export class AcpWorkerServer {
       securityWarning: req.securityWarning,
     };
 
-    return new Promise<AcpPermissionOutcome>((resolve) => {
+    return new Promise<PermissionDecisionOutcome>((resolve) => {
       const onAbort = () => {
         if (!this.pendingPermissions.has(requestId)) return;
         this.pendingPermissions.delete(requestId);
@@ -757,7 +757,7 @@ export class AcpWorkerServer {
           if (entry) {
             this.pendingPermissions.delete(reqId);
             entry.cleanup();
-            entry.resolve(p.outcome as AcpPermissionOutcome);
+            entry.resolve(p.outcome as PermissionDecisionOutcome);
             result = { ok: true, resolved: true };
           } else {
             result = { ok: true, resolved: false };

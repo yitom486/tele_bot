@@ -103,7 +103,11 @@ function areToolTracesEqual(
       x.filePath !== y.filePath ||
       x.diffPreview !== y.diffPreview ||
       Boolean(x.opsCard) !== Boolean(y.opsCard) ||
-      (x.opsCard && y.opsCard && JSON.stringify(x.opsCard) !== JSON.stringify(y.opsCard))
+      (x.opsCard && y.opsCard && JSON.stringify(x.opsCard) !== JSON.stringify(y.opsCard)) ||
+      x.subagentMeta?.agentId !== y.subagentMeta?.agentId ||
+      x.subagentMeta?.state !== y.subagentMeta?.state ||
+      x.subagentMeta?.childActivity !== y.subagentMeta?.childActivity ||
+      x.subagentMeta?.tokens !== y.subagentMeta?.tokens
     ) {
       return false;
     }
@@ -329,6 +333,13 @@ export class AppHttpServer {
             !canSendIncremental || !areToolTracesEqual(prevEntry?.delta.tools, ev.payload.tools);
           const includePlan =
             !canSendIncremental || !arePlansEqual(prevEntry?.delta.plan, ev.payload.plan);
+          const includeLiveNotice =
+            !canSendIncremental ||
+            prevEntry?.delta.liveNotice?.text !== ev.payload.liveNotice?.text ||
+            prevEntry?.delta.liveNotice?.level !== ev.payload.liveNotice?.level ||
+            prevEntry?.delta.liveNotice?.resetsAt !== ev.payload.liveNotice?.resetsAt;
+          const includeProposedPlan =
+            !canSendIncremental || prevEntry?.delta.proposedPlan !== ev.payload.proposedPlan;
 
           const wirePayload: LiveStreamDeltaDto = canSendIncremental
             ? {
@@ -345,6 +356,12 @@ export class AppHttpServer {
                 toolCount: ev.payload.toolCount,
                 ...(includeTools ? { tools: ev.payload.tools } : {}),
                 ...(includePlan && ev.payload.plan ? { plan: ev.payload.plan } : {}),
+                ...(includeLiveNotice && ev.payload.liveNotice
+                  ? { liveNotice: ev.payload.liveNotice }
+                  : {}),
+                ...(includeProposedPlan && ev.payload.proposedPlan
+                  ? { proposedPlan: ev.payload.proposedPlan }
+                  : {}),
                 answerLength: ev.payload.answerLength,
                 answerMarkdown: "",
                 answerDelta,

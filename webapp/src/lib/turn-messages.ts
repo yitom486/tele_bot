@@ -72,6 +72,7 @@ function buildToolCallPart(t: ToolTraceItemDto, isStreaming: boolean): MessageCo
   if (t.diffPreview) args.diffPreview = t.diffPreview;
   if (t.approvalNote) args.approvalNote = t.approvalNote;
   if (t.opsCard) args.opsCard = t.opsCard;
+  if (t.subagentMeta) args.subagentMeta = t.subagentMeta;
   return {
     type: "tool-call",
     toolCallId: t.id,
@@ -119,7 +120,7 @@ export function buildAssistantContent(params: {
         }
       } else if (seg.type === "tool") {
         const tool = toolById.get(seg.toolCallId);
-        if (tool) {
+        if (tool && tool.kind !== "plan_proposed") {
           renderedToolIds.add(tool.id);
           parts.push(buildToolCallPart(tool, params.isStreaming));
         }
@@ -135,7 +136,7 @@ export function buildAssistantContent(params: {
     }
 
     for (const t of params.tools) {
-      if (!renderedToolIds.has(t.id)) {
+      if (t.kind !== "plan_proposed" && !renderedToolIds.has(t.id)) {
         parts.push(buildToolCallPart(t, params.isStreaming));
       }
     }
@@ -184,7 +185,9 @@ export function buildAssistantContent(params: {
   }
 
   for (const t of params.tools) {
-    parts.push(buildToolCallPart(t, params.isStreaming));
+    if (t.kind !== "plan_proposed") {
+      parts.push(buildToolCallPart(t, params.isStreaming));
+    }
   }
 
   if (params.answerMarkdown) {

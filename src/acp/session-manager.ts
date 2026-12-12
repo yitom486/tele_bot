@@ -37,7 +37,11 @@ import {
   type TerminalCreateApprovalRequest,
 } from "@yitom/acp-client";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
-import type { SessionMcpAttachment, SessionRecord } from "../domain/models";
+import type {
+  PermissionDecisionOutcome,
+  SessionMcpAttachment,
+  SessionRecord,
+} from "../domain/models";
 import { mergeMcpServerLists } from "../domain/rules";
 import type {
   ListLocalSessionsPortResult,
@@ -129,7 +133,7 @@ export interface PermissionPromptRequest {
 }
 
 export interface SessionLifecycleListener {
-  onPermissionPrompt?: (req: PermissionPromptRequest) => Promise<AcpPermissionOutcome>;
+  onPermissionPrompt?: (req: PermissionPromptRequest) => Promise<PermissionDecisionOutcome>;
   onAsyncAlert?: (alert: {
     sessionId: string;
     kind: "disconnected" | "error" | "quota_warning" | "auth_required" | "session_restore_fallback";
@@ -185,7 +189,7 @@ interface ManagedSession {
   lastActivityAt: number;
   lastError?: string;
   activeTurnSink: TurnEventSink | null;
-  pendingPermissions: Map<AbortController, (outcome: AcpPermissionOutcome) => void>;
+  pendingPermissions: Map<AbortController, (outcome: PermissionDecisionOutcome) => void>;
   pendingElicitations: Map<string, { complete: () => void }>;
   handledUpdateRaws: WeakSet<object>;
   mcpAttachments: SessionMcpAttachment[];
@@ -443,7 +447,9 @@ export class SessionManager {
       ? {
           ...(override?.hostCapabilities ?? {}),
           elicitation: {
-            form: override?.hostCapabilities?.elicitation?.form ?? false,
+            form:
+              override?.hostCapabilities?.elicitation?.form ??
+              Boolean(this.listener.onPermissionPrompt),
             url:
               override?.hostCapabilities?.elicitation?.url ??
               Boolean(this.listener.onPermissionPrompt),
@@ -751,7 +757,7 @@ export class SessionManager {
       nonAutoApprovable?: boolean;
       securityWarning?: AcpPermissionSecurityWarning;
     },
-  ): Promise<AcpPermissionOutcome> {
+  ): Promise<PermissionDecisionOutcome> {
     if (!this.listener.onPermissionPrompt) {
       return Promise.resolve({ outcome: "cancelled" });
     }
@@ -761,9 +767,9 @@ export class SessionManager {
       ? AbortSignal.any([req.signal, controller.signal])
       : controller.signal;
 
-    return new Promise<AcpPermissionOutcome>((resolve) => {
+    return new Promise<PermissionDecisionOutcome>((resolve) => {
       let settled = false;
-      const finish = (outcome: AcpPermissionOutcome) => {
+      const finish = (outcome: PermissionDecisionOutcome) => {
         if (settled) return;
         settled = true;
         entry.pendingPermissions.delete(controller);
@@ -802,8 +808,24 @@ export class SessionManager {
   ): Promise<AcpPermissionOutcome> {
     const mode = entry.record.approvalMode;
     const allowId = pickAutoApproveOptionId(payload.params);
+    const paramsToolCall =
+      payload.params.toolCall && typeof payload.params.toolCall === "object"
+        ? (payload.params.toolCall as Record<string, unknown>)
+        : undefined;
+    const rawInput =
+      paramsToolCall?.rawInput && typeof paramsToolCall.rawInput === "object"
+        ? (paramsToolCall.rawInput as Record<string, unknown>)
+        : undefined;
+    const hasStructuredQuestions =
+      (Array.isArray(payload.params.questions) && payload.params.questions.length > 0) ||
+      (Array.isArray(rawInput?.questions) && rawInput.questions.length > 0) ||
+      paramsToolCall?.name === "AskUserQuestion";
+    const effectiveRequestKind =
+      payload.kind ?? (hasStructuredQuestions ? "question" : undefined);
     const nonAutoApprovable =
-      payload.nonAutoApprovable === true || payload.kind === "question";
+      payload.nonAutoApprovable === true ||
+      effectiveRequestKind === "question" ||
+      hasStructuredQuestions;
 
     if (!nonAutoApprovable && mode === "auto_all" && allowId) {
       entry.activeTurnSink?.onAutoApproved?.({
@@ -836,14 +858,24 @@ export class SessionManager {
         : { outcome: "cancelled" };
     }
 
-    return this.requestInteractivePermission(entry, {
+    const decision = await this.requestInteractivePermission(entry, {
       toolCall: payload.toolCall,
       params: payload.params,
       signal: payload.signal,
-      requestKind: payload.kind,
+      requestKind: effectiveRequestKind,
       nonAutoApprovable,
       securityWarning: payload.securityWarning,
     });
+    if (decision.outcome === "selected") {
+      return {
+        outcome: "selected",
+        optionId: decision.optionId,
+        ...(decision.answers && Object.keys(decision.answers).length > 0
+          ? { answers: decision.answers }
+          : {}),
+      };
+    }
+    return { outcome: "cancelled" };
   }
 
   private async handleBeforeTerminalCreate(
@@ -912,16 +944,14 @@ export class SessionManager {
       return { action: "decline" };
     }
 
-    if (payload.mode === "form") {
-      const requestedSchema = payload.params.requestedSchema as { required?: unknown[] } | undefined;
-      if (Array.isArray(requestedSchema?.required) && requestedSchema.required.length > 0) {
-        return { action: "decline" };
-      }
-    }
-
+    const mode: "url" | "form" = payload.mode === "url" ? "url" : "form";
     const url = typeof payload.params.url === "string" ? payload.params.url : undefined;
     const elicitationId =
       typeof payload.params.elicitationId === "string" ? payload.params.elicitationId : undefined;
+    const requestedSchema =
+      payload.params.requestedSchema && typeof payload.params.requestedSchema === "object"
+        ? (payload.params.requestedSchema as Record<string, unknown>)
+        : undefined;
     const completeController = new AbortController();
     let completedExternally = false;
 
@@ -939,14 +969,23 @@ export class SessionManager {
       const outcome = await this.requestInteractivePermission(entry, {
         toolCall: {
           id: elicitationId ? `elicit:${elicitationId}` : `elicit:${Date.now()}`,
-          title: payload.mode === "url" ? "外部链接确认" : "交互确认",
-          kind: payload.mode === "url" ? "elicitation_url" : "elicitation_form",
+          title: mode === "url" ? "外部链接确认" : "表单信息确认",
+          kind: mode === "url" ? "elicitation_url" : "elicitation_form",
         },
+        requestKind: "elicitation",
+        nonAutoApprovable: true,
         params: {
           options: [
-            { optionId: "accept", name: "✅ 已完成 / 确认" },
+            { optionId: "accept", name: mode === "form" ? "✅ 提交表单" : "✅ 已完成 / 确认" },
             { optionId: "decline", name: "🚫 拒绝" },
           ],
+          elicitation: {
+            mode,
+            message: payload.message,
+            ...(url ? { url } : {}),
+            ...(elicitationId ? { elicitationId } : {}),
+            ...(requestedSchema ? { requestedSchema } : {}),
+          },
           toolCall: {
             rawInput: {
               message: payload.message,
@@ -960,6 +999,9 @@ export class SessionManager {
 
       if (completedExternally) return { action: "accept" };
       if (outcome.outcome === "selected" && outcome.optionId === "accept") {
+        if (mode === "form" && outcome.formContent && Object.keys(outcome.formContent).length > 0) {
+          return { action: "accept", content: outcome.formContent };
+        }
         return { action: "accept" };
       }
       if (outcome.outcome === "selected" && outcome.optionId === "decline") {

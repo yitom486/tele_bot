@@ -15,6 +15,16 @@ function extractCommandText(rawInput: unknown): string {
   for (const key of ["command", "CommandLine", "command_line", "cmd", "script"]) {
     const val = rec[key];
     if (typeof val === "string" && val.trim()) return val.trim();
+    if (Array.isArray(val)) {
+      const joined = val.filter((v): v is string => typeof v === "string" && v.length > 0).join(" ").trim();
+      if (joined) return joined;
+    }
+  }
+  if (Array.isArray(rec.args)) {
+    const prog = typeof rec.program === "string" ? rec.program : typeof rec.executable === "string" ? rec.executable : "";
+    const argsStr = rec.args.filter((v): v is string => typeof v === "string").join(" ").trim();
+    const combined = [prog, argsStr].filter(Boolean).join(" ").trim();
+    if (combined) return combined;
   }
   return "";
 }
@@ -97,7 +107,8 @@ export function analyzePermissionOpsRisk(
     /\brm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)\b/i.test(cmd) ||
     /\b(?:mkfs|dd\s+if=|wipefs|shred)\b/i.test(cmd) ||
     /\b(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)|TRUNCATE\s+TABLE)\b/i.test(cmd) ||
-    /\bgit\s+(?:push\s+(?:--force|-f)\b|reset\s+--hard\b)/i.test(cmd)
+    /\bgit\s+(?:push\s+(?:--force|-f)\b|reset\s+--hard\b|clean\s+-[a-z]*f[a-z]*d|clean\s+-[a-z]*d[a-z]*f)/i.test(cmd) ||
+    /\bchmod\s+-R\s+777\s+\//i.test(cmd)
   ) {
     return {
       level: "high",
@@ -116,8 +127,8 @@ export function analyzePermissionOpsRisk(
   if (
     units.length > 0 ||
     /\bsystemctl\b(?:\s+--user)?\s+(?:restart|stop|reload|disable|mask)\b/i.test(cmd) ||
-    /\b(?:docker|podman)\s+(?:compose\s+(?:down|restart|up\s+-d)|restart|stop|rm\b|kill\b)/i.test(cmd) ||
-    /\bkubectl\s+(?:apply|delete|rollout|scale|patch|drain|cordon)\b/i.test(cmd) ||
+    /\b(?:docker|podman)\b[^|;&]*\b(?:compose\s+(?:down|restart|up\s+-d)|restart|stop|rm|kill)\b/i.test(cmd) ||
+    /\bkubectl\b[^|;&]*\b(?:apply|delete|rollout|scale|patch|drain|cordon)\b/i.test(cmd) ||
     /\b(?:caddy|nginx|haproxy|freeswitch|fs_cli)\b[^|;&]*(?:reload|restart|stop|shutdown)/i.test(cmd) ||
     /\b(?:reboot|shutdown|poweroff|iptables|ufw\s+(?:delete|disable|reset|deny|allow)|kill\s+-9|pkill|killall)\b/i.test(cmd)
   ) {
@@ -189,7 +200,7 @@ export function analyzePermissionOpsRisk(
     };
   }
 
-  if (/\b(?:deploy|release|publish|migrate|prisma\s+migrate)\b/i.test(cmd)) {
+  if (/\b(?:deploy|release|publish|migrate|prisma\s+migrate|wrangler\s+deploy|cf\s+deploy)\b/i.test(cmd)) {
     return {
       level: "medium",
       actionLabel: "发布 / 迁移脚本",

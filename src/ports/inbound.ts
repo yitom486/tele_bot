@@ -18,6 +18,7 @@ import type {
   LocalSessionScopeDto,
   MermaidExportFormat,
   PendingPermissionDto,
+  PermissionResponsePayloadDto,
   PromptBusyModeDto,
   QueuedPromptDto,
   QuotaInfoDto,
@@ -330,7 +331,7 @@ export interface PermissionUseCases {
   respondToPermission(
     sessionId: string,
     token: string,
-    choice: { optionId?: string; cancel?: boolean },
+    choice: PermissionResponsePayloadDto,
     userId: PrincipalId | number,
   ): { ok: true; statusText: string } | { ok: false; status: 400 | 403 | 404; error: string };
 }

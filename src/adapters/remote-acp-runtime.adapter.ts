@@ -1,12 +1,13 @@
 import { join } from "node:path";
 import type { Socket } from "bun";
-import type { AcpAvailableCommand, AcpConfigOption, AcpPermissionOutcome } from "@yitom/acp-client";
+import type { AcpAvailableCommand, AcpConfigOption } from "@yitom/acp-client";
 import { extractSessionMeta, type RuntimeCapabilities } from "../acp/compatibility";
 import { checkRuntimeAvailability, listAllRuntimeEntries, resolveRuntimeInfo } from "../acp/runtime-catalog";
 import type { PermissionPromptRequest } from "../acp/session-manager";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
   DomainResult,
+  PermissionDecisionOutcome,
   PromptImageInput,
   RuntimeBasicInfo,
   SessionRuntimeSnapshot,
@@ -38,7 +39,7 @@ import {
 } from "../worker/protocol";
 
 export interface RemoteRuntimeListener {
-  onPermissionPrompt?: (req: PermissionPromptRequest) => Promise<AcpPermissionOutcome>;
+  onPermissionPrompt?: (req: PermissionPromptRequest) => Promise<PermissionDecisionOutcome>;
   onAsyncAlert?: (alert: {
     sessionId: string;
     kind: "disconnected" | "error" | "quota_warning" | "auth_required" | "session_restore_fallback";

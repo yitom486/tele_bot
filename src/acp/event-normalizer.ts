@@ -515,10 +515,9 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
       const text = extractTextFromContent(u.text ?? u.content ?? u.message);
       return text
         ? {
-            type: "notice",
+            type: "plan_proposed",
             sessionId,
-            text: `📋 提议计划：\n${text}`,
-            level: "info",
+            text,
           }
         : null;
     }
@@ -629,10 +628,9 @@ export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgen
       const text = event.text?.trim();
       if (!text) return null;
       return {
-        type: "notice",
+        type: "plan_proposed",
         sessionId: event.sessionId,
-        text: `📋 提议计划：\n${text}`,
-        level: "info",
+        text,
       };
     }
 

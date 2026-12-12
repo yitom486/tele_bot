@@ -36,6 +36,7 @@ import type {
   LiveStreamDeltaDto,
   LocalRuntimeDiscoveryStatusDto,
   PendingPermissionDto,
+  PermissionResponsePayloadDto,
   QueuedPromptDto,
   QuotaInfoDto,
   ReviewTargetDto,
@@ -431,7 +432,7 @@ export interface PermissionBridgePort {
   listAllPending(): PendingPermissionDto[];
   resolvePermission(
     token: string,
-    choice: { optionId?: string; cancel?: boolean },
+    choice: PermissionResponsePayloadDto,
   ): { ok: true; statusText: string } | { ok: false; error: string };
   resolvePermissionByIndex?(
     token: string,

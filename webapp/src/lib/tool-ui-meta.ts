@@ -1,4 +1,4 @@
-import type { OpsCardDto } from "@shared/contracts";
+import type { OpsCardDto, SubagentMetaDto } from "@shared/contracts";
 
 export type SemanticToolCategory =
   | "execute"
@@ -17,6 +17,7 @@ export interface ResolvedToolUiMeta {
   diffPreview?: string;
   diffStats?: { additions: number; deletions: number };
   opsCard?: OpsCardDto;
+  subagentMeta?: SubagentMetaDto;
   approvalNote?: string;
   outputText?: string;
 }
@@ -137,6 +138,11 @@ export function resolveToolUiMeta(input: {
     rawOpsCard && typeof rawOpsCard === "object" && "kind" in rawOpsCard
       ? (rawOpsCard as OpsCardDto)
       : undefined;
+  const rawSubagentMeta = args.subagentMeta;
+  const subagentMeta =
+    rawSubagentMeta && typeof rawSubagentMeta === "object" && "agentId" in rawSubagentMeta
+      ? (rawSubagentMeta as SubagentMetaDto)
+      : undefined;
 
   if (!approvalNote && typeof input.result === "string") {
     const idx = input.result.indexOf(" · ");
@@ -194,6 +200,7 @@ export function resolveToolUiMeta(input: {
     ...(diffPreview ? { diffPreview } : {}),
     ...(diffStats ? { diffStats } : {}),
     ...(opsCard ? { opsCard } : {}),
+    ...(subagentMeta ? { subagentMeta } : {}),
     ...(approvalNote ? { approvalNote } : {}),
     ...(outputText ? { outputText } : {}),
   };

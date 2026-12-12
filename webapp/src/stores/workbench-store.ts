@@ -119,6 +119,8 @@ function mergeLiveStreamEntry(
       toolCount: payload.toolCount,
       tools: payload.tools ?? prev?.tools ?? [],
       plan: payload.plan ?? prev?.plan,
+      liveNotice: payload.liveNotice ?? prev?.liveNotice,
+      proposedPlan: payload.proposedPlan ?? prev?.proposedPlan,
       answerLength: mergedAnswer.length,
       answerMarkdown: mergedAnswer,
       answerPreview: mergedAnswer.slice(-2400),
@@ -132,6 +134,8 @@ function mergeLiveStreamEntry(
     outputImages: payload.outputImages ?? prev?.outputImages,
     tools: payload.tools ?? prev?.tools ?? [],
     plan: payload.plan ?? prev?.plan,
+    liveNotice: payload.liveNotice ?? prev?.liveNotice,
+    proposedPlan: payload.proposedPlan ?? prev?.proposedPlan,
     segments: reconcileSegments(prev?.segments, payload.segments),
     startedAt: payload.startedAt ?? prev?.startedAt ?? Date.now(),
   };

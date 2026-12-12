@@ -2,7 +2,7 @@ import type { PrincipalId } from "../domain/models";
 import { isSessionOwnedByUser } from "../domain/rules";
 import type { PermissionUseCases } from "../ports/inbound";
 import type { PermissionBridgePort, SessionRepositoryPort } from "../ports/outbound";
-import type { PendingPermissionDto } from "../shared/contracts";
+import type { PendingPermissionDto, PermissionResponsePayloadDto } from "../shared/contracts";
 
 export interface PermissionServiceDeps {
   repo: SessionRepositoryPort;
@@ -33,7 +33,7 @@ export class PermissionService implements PermissionUseCases {
   respondToPermission(
     sessionId: string,
     token: string,
-    choice: { optionId?: string; cancel?: boolean },
+    choice: PermissionResponsePayloadDto,
     userId: PrincipalId | number,
   ): { ok: true; statusText: string } | { ok: false; status: 400 | 403 | 404; error: string } {
     const session = this.deps.repo.getSessionById(sessionId);

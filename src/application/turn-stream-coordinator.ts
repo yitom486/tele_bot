@@ -9,6 +9,7 @@ import type {
   LiveStreamDeltaDto,
   ToolTraceItemDto,
   TurnAttachmentDto,
+  TurnNoticeDto,
   TurnOutputImageDto,
   TurnPhaseDto,
   TurnSegmentDeltaDto,
@@ -52,6 +53,8 @@ export class TurnStreamCoordinator {
   private readonly tools: ToolTraceItemDto[] = [];
   private readonly toolIndex = new Map<string, number>();
   private plan: Array<{ content: string; status: string; priority?: string }> = [];
+  private liveNotice?: TurnNoticeDto;
+  private proposedPlan?: string;
   private readonly imageOutputs: Array<{ mimeType: string; data: string }> = [];
   private readonly savedOutputImages: TurnOutputImageDto[] = [];
   private readonly pendingImageSaves: Array<Promise<void>> = [];
@@ -382,6 +385,13 @@ export class TurnStreamCoordinator {
           typeof event.tokens === "number" ? `tokens: ${event.tokens}` : "",
         ].filter(Boolean);
         const detail = detailParts.length > 0 ? detailParts.join("\n").slice(0, 1200) : undefined;
+        const subagentMeta = {
+          agentId: event.agentId,
+          ...(event.state ? { state: event.state } : {}),
+          ...(event.childActivity ? { childActivity: event.childActivity } : {}),
+          ...(typeof event.tokens === "number" ? { tokens: event.tokens } : {}),
+          ...(event.parentAgentId ? { parentAgentId: event.parentAgentId } : {}),
+        };
         const idx = this.toolIndex.get(toolCallId);
         if (idx === undefined) {
           this.toolIndex.set(toolCallId, this.tools.length);
@@ -391,11 +401,16 @@ export class TurnStreamCoordinator {
             kind: "subagent",
             status: normalizedStatus,
             ...(detail ? { detail } : {}),
+            subagentMeta,
           });
         } else {
           if (event.label?.trim()) this.tools[idx].title = `子代理：${label}`;
           if (event.state || event.error) this.tools[idx].status = normalizedStatus;
           if (detail) this.tools[idx].detail = detail;
+          this.tools[idx].subagentMeta = {
+            ...(this.tools[idx].subagentMeta ?? { agentId: event.agentId }),
+            ...subagentMeta,
+          };
         }
         this.ensureToolSegment(toolCallId);
         if (normalizedStatus === "in_progress") {
@@ -422,7 +437,40 @@ export class TurnStreamCoordinator {
         break;
       }
 
+      case "plan_proposed": {
+        const planText = event.text.trim();
+        if (!planText) break;
+        this.proposedPlan = planText;
+        const toolCallId = "plan:proposed";
+        const idx = this.toolIndex.get(toolCallId);
+        if (idx === undefined) {
+          this.toolIndex.set(toolCallId, this.tools.length);
+          this.tools.push({
+            id: toolCallId,
+            title: "提议执行计划",
+            kind: "plan_proposed",
+            status: "completed",
+            detail: planText.slice(0, 8000),
+          });
+        } else {
+          this.tools[idx].detail = planText.slice(0, 8000);
+          this.tools[idx].status = "completed";
+        }
+        const line = `\n[Proposed Plan]\n${planText}\n`;
+        this.thoughtText += line;
+        const segmentDelta = this.appendTextSegment("thought", line);
+        this.scheduleDeferredPersist();
+        this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
+        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        break;
+      }
+
       case "notice": {
+        this.liveNotice = {
+          text: event.text,
+          ...(event.level ? { level: event.level } : {}),
+          ...(event.resetsAt !== undefined ? { resetsAt: event.resetsAt } : {}),
+        };
         const line = `\n[Notice] ${event.text}\n`;
         this.thoughtText += line;
         const segmentDelta = this.appendTextSegment("thought", line);
@@ -458,6 +506,8 @@ export class TurnStreamCoordinator {
       toolCount: this.tools.length,
       tools: this.tools.map((t) => ({ ...t })),
       ...(this.plan.length ? { plan: this.plan.map((p) => ({ ...p })) } : {}),
+      ...(this.liveNotice ? { liveNotice: { ...this.liveNotice } } : {}),
+      ...(this.proposedPlan ? { proposedPlan: this.proposedPlan } : {}),
       answerLength: this.answerMarkdown.length,
       answerMarkdown: this.answerMarkdown,
       ...(delta?.answerDelta !== undefined ? { answerDelta: delta.answerDelta } : {}),

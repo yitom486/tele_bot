@@ -98,6 +98,46 @@ export interface PendingPermissionOptionDto {
   description?: string;
 }
 
+export interface PermissionQuestionOptionDto {
+  label: string;
+  description?: string;
+}
+
+export interface PermissionQuestionItemDto {
+  id: string;
+  question: string;
+  header?: string;
+  multiSelect?: boolean;
+  options: PermissionQuestionOptionDto[];
+}
+
+export type ElicitationFieldValueDto = string | number | boolean | string[];
+
+export interface PermissionElicitationFieldDto {
+  name: string;
+  title?: string;
+  description?: string;
+  type: "string" | "number" | "boolean";
+  required?: boolean;
+  enumValues?: string[];
+  defaultValue?: string | number | boolean;
+}
+
+export interface PermissionElicitationDto {
+  mode: "url" | "form";
+  message: string;
+  url?: string;
+  elicitationId?: string;
+  fields?: PermissionElicitationFieldDto[];
+}
+
+export interface PermissionResponsePayloadDto {
+  optionId?: string;
+  cancel?: boolean;
+  answers?: Record<string, string[]>;
+  formContent?: Record<string, ElicitationFieldValueDto>;
+}
+
 export interface PendingPermissionDto {
   token: string;
   sessionId: string;
@@ -109,6 +149,8 @@ export interface PendingPermissionDto {
   opsRisk?: PermissionOpsRiskDto;
   preview?: string;
   options: PendingPermissionOptionDto[];
+  questions?: PermissionQuestionItemDto[];
+  elicitation?: PermissionElicitationDto;
   createdAt: number;
 }
 
@@ -492,6 +534,20 @@ export type OpsCardDto =
   | OpsTraceCardDto
   | OpsLogsCardDto;
 
+export interface SubagentMetaDto {
+  agentId: string;
+  state?: string;
+  childActivity?: string;
+  tokens?: number;
+  parentAgentId?: string;
+}
+
+export interface TurnNoticeDto {
+  text: string;
+  level?: string;
+  resetsAt?: number;
+}
+
 export interface ToolTraceItemDto {
   id: string;
   title: string;
@@ -504,6 +560,7 @@ export interface ToolTraceItemDto {
   filePath?: string;
   diffPreview?: string;
   opsCard?: OpsCardDto;
+  subagentMeta?: SubagentMetaDto;
 }
 
 export interface LiveStreamDeltaDto {
@@ -524,6 +581,8 @@ export interface LiveStreamDeltaDto {
   /** Omitted on compact incremental text/thought frames when tools have not changed. */
   tools?: ToolTraceItemDto[];
   plan?: PlanEntryDto[];
+  liveNotice?: TurnNoticeDto;
+  proposedPlan?: string;
   answerLength: number;
   answerMarkdown: string;
   answerDelta?: string;

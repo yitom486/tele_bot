@@ -6,7 +6,7 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { AlertCircle, Check, Copy, Loader2, X } from "lucide-react";
+import { AlertCircle, Check, Copy, Info, Loader2, Minimize2, Target, X } from "lucide-react";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import {
   ComposerDraftBridge,
@@ -14,6 +14,7 @@ import {
 } from "@/components/turn-reader/ComposerControls";
 import { LivePlanCard } from "@/components/turn-reader/LivePlanCard";
 import { PermissionApprovalBanner } from "@/components/turn-reader/PermissionApprovalBanner";
+import { ProposedPlanBanner } from "@/components/turn-reader/ProposedPlanBanner";
 import {
   QuickComposerContext,
   type QuickComposerContextValue,
@@ -26,18 +27,24 @@ import { probeRealtimeConnection } from "@/hooks/use-realtime";
 import { useTurnStalenessWatchdog } from "@/hooks/use-turn-staleness-watchdog";
 import { api, type BootstrapResponse } from "@/lib/api";
 import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
-import { extractPendingQuestion } from "@/lib/pending-question";
+import {
+  extractPendingQuestion,
+  extractProposedPlan,
+  extractTurnPlan,
+} from "@/lib/pending-question";
 import { haptic } from "@/lib/platform";
 import {
   buildAssistantContent,
   toCompleteAttachments,
   turnToMessages,
 } from "@/lib/turn-messages";
+import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type {
   ApprovalModeDto,
   PromptBusyModeDto,
   TurnAttachmentDto,
+  TurnNoticeDto,
   TurnRecordDto,
   TurnPhaseDto,
 } from "@shared/contracts";
@@ -73,6 +80,63 @@ const LiveTurnBadge = memo(function LiveTurnBadge({
   );
 });
 
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+  return String(tokens);
+}
+
+const LiveNoticeBanner = memo(function LiveNoticeBanner({ notice }: { notice: TurnNoticeDto }) {
+  const [now, setNow] = useState(() => Date.now());
+  const hasFutureReset = typeof notice.resetsAt === "number" && notice.resetsAt > now;
+
+  useEffect(() => {
+    if (!notice.resetsAt || notice.resetsAt <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (notice.resetsAt && current >= notice.resetsAt) {
+        window.clearInterval(timer);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [notice.resetsAt]);
+
+  const remainingSec = hasFutureReset && notice.resetsAt
+    ? Math.max(0, Math.ceil((notice.resetsAt - now) / 1000))
+    : null;
+  const isWarning = /rate|limit|warn|retry|exhaust|quota|error/i.test(
+    `${notice.level ?? ""} ${notice.text}`,
+  );
+
+  return (
+    <div
+      data-slot="tele-live-notice-banner"
+      className={cn(
+        "animate-in fade-in-0 slide-in-from-top-1 duration-150 motion-reduce:animate-none shrink-0 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]",
+        isWarning
+          ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+          : "border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-200",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Info className="size-3.5 shrink-0" />
+        <span className="min-w-0 break-words">{notice.text}</span>
+      </span>
+      {remainingSec !== null && remainingSec > 0 && (
+        <Badge
+          variant="outline"
+          className="h-4 shrink-0 border-current/35 px-1.5 font-mono text-[10px] tabular-nums"
+        >
+          {remainingSec >= 60
+            ? `${Math.floor(remainingSec / 60)}m ${remainingSec % 60}s`
+            : `${remainingSec}s`}
+        </Badge>
+      )}
+    </div>
+  );
+});
+
 function createRequestId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
@@ -103,6 +167,7 @@ export function TurnReaderView({
   const addComposerAttachment = useWorkbenchStore((s) => s.addComposerAttachment);
   const removeComposerAttachment = useWorkbenchStore((s) => s.removeComposerAttachment);
   const clearComposerAttachments = useWorkbenchStore((s) => s.clearComposerAttachments);
+  const setPendingComposerDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
   const busySubmitTriggerRef = useRef<((mode: "follow_up" | "steer") => void) | null>(null);
   const slashKeyHandlerRef = useRef<
     ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null
@@ -115,6 +180,7 @@ export function TurnReaderView({
     sendPrompt,
     stopTurn,
     updateConfig,
+    compactSession,
     respondPermission,
     cancelQueuedPrompt,
     clearQueuedPrompts,
@@ -123,6 +189,8 @@ export function TurnReaderView({
 
   const [copiedLatest, setCopiedLatest] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [dismissedProposedPlanKey, setDismissedProposedPlanKey] = useState<string | null>(null);
+  const [goalExpanded, setGoalExpanded] = useState(false);
   const [isAwaitingBusySubmit, setIsAwaitingBusySubmit] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<{
     state: "uploading" | "done" | "error";
@@ -141,6 +209,8 @@ export function TurnReaderView({
     setSendError(null);
     setUploadStatus(null);
     setIsConnectingCommands(false);
+    setDismissedProposedPlanKey(null);
+    setGoalExpanded(false);
   }, [sessionId]);
 
   // Progressive first-frame mount: render the latest 8 turns immediately, then reveal full history
@@ -622,6 +692,35 @@ export function TurnReaderView({
     [liveStream, allTurns],
   );
 
+  const latestTurnPlan = useMemo(
+    () => (liveStream?.plan?.length ? undefined : extractTurnPlan(allTurns[0])),
+    [liveStream?.plan, allTurns],
+  );
+
+  const activeProposedPlan = useMemo(() => {
+    if (liveStream?.proposedPlan?.trim()) {
+      return { key: `live:${liveStream.turnId ?? "current"}`, text: liveStream.proposedPlan.trim() };
+    }
+    const latestTurn = allTurns[0];
+    const fromTurn = extractProposedPlan(latestTurn);
+    if (fromTurn && latestTurn) {
+      return { key: `turn:${latestTurn.id}`, text: fromTurn };
+    }
+    return null;
+  }, [liveStream?.proposedPlan, liveStream?.turnId, allTurns]);
+
+  const contextUsageInfo = useMemo(() => {
+    const cu = view?.contextUsage;
+    if (!cu || cu.used <= 0) return null;
+    const pct = cu.size && cu.size > 0 ? Math.min(100, Math.round((cu.used / cu.size) * 100)) : null;
+    return {
+      pct,
+      label: pct !== null ? `ctx ${pct}%` : `ctx ${formatCompactTokens(cu.used)}`,
+      isWarn: pct !== null && pct >= 75 && pct < 90,
+      isHigh: pct !== null && pct >= 90,
+    };
+  }, [view?.contextUsage]);
+
   const handleSubmitPendingQuestion = useCallback(
     async (answerText: string) => {
       if (!sessionId) return;
@@ -757,6 +856,44 @@ export function TurnReaderView({
             </>
           )}
           <span className="text-[11px] text-muted-foreground shrink-0">{allTurns.length} 轮记录</span>
+          {contextUsageInfo && (
+            <Badge
+              variant="outline"
+              className={cn(
+                "h-5 shrink-0 px-1.5 font-mono text-[10px] tabular-nums",
+                contextUsageInfo.isHigh
+                  ? "border-destructive/50 bg-destructive/10 text-destructive"
+                  : contextUsageInfo.isWarn
+                    ? "border-amber-500/45 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    : "border-border/70 text-muted-foreground",
+              )}
+              title="当前上下文占用"
+            >
+              {contextUsageInfo.label}
+            </Badge>
+          )}
+          {contextUsageInfo &&
+            (contextUsageInfo.pct ?? 0) >= 70 &&
+            view?.capabilities.supportsCompact &&
+            !isTurnRunning && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-5 shrink-0 gap-1 px-1.5 text-[10px] border-amber-500/40 text-amber-700 dark:text-amber-300 touch-manipulation"
+                disabled={compactSession.isPending}
+                onClick={() => {
+                  haptic("light");
+                  compactSession.mutate(undefined, {
+                    onError: (err) =>
+                      setSendError(err instanceof Error ? err.message : "上下文压缩失败"),
+                  });
+                }}
+              >
+                <Minimize2 className="size-2.5" />
+                {compactSession.isPending ? "压缩中" : "压缩"}
+              </Button>
+            )}
           {liveStream && (
             <LiveTurnBadge
               key={`${sessionId}:${liveStream.startedAt ?? liveStream.turnId ?? ""}`}
@@ -784,6 +921,35 @@ export function TurnReaderView({
           </Button>
         )}
       </div>
+
+      {/* Active /goal objective pill */}
+      {view?.threadGoal?.objective && (
+        <button
+          type="button"
+          data-slot="tele-thread-goal-strip"
+          onClick={() => setGoalExpanded((prev) => !prev)}
+          className="shrink-0 flex w-full items-start gap-1.5 rounded-lg border border-primary/25 bg-primary/[0.05] px-2.5 py-1.5 text-left text-[11px] transition-colors hover:bg-primary/[0.09] touch-manipulation"
+        >
+          <Target className="mt-0.5 size-3.5 shrink-0 text-primary" />
+          <span
+            className={cn(
+              "min-w-0 flex-1 text-foreground/90",
+              goalExpanded ? "whitespace-pre-wrap break-words" : "truncate",
+            )}
+          >
+            <span className="me-1 font-medium text-primary">目标</span>
+            {view.threadGoal.objective}
+          </span>
+          {view.threadGoal.status && (
+            <Badge variant="outline" className="h-4 shrink-0 px-1.5 text-[10px]">
+              {view.threadGoal.status}
+            </Badge>
+          )}
+        </button>
+      )}
+
+      {/* Live provider notice / rate-limit retry countdown */}
+      {liveStream?.liveNotice && <LiveNoticeBanner notice={liveStream.liveNotice} />}
 
       {/* Dismissible send error alert */}
       {sendError && (
@@ -817,8 +983,27 @@ export function TurnReaderView({
         }}
       />
 
-      {/* Compact collapsible live plan checklist */}
-      <LivePlanCard plan={liveStream?.plan} />
+      {/* Proposed Plan review banner (Codex / Claude Plan mode) */}
+      {activeProposedPlan && dismissedProposedPlanKey !== activeProposedPlan.key && (
+        <ProposedPlanBanner
+          planText={activeProposedPlan.text}
+          isTurnRunning={isTurnRunning}
+          onApprove={() => {
+            setDismissedProposedPlanKey(activeProposedPlan.key);
+            void handleSubmitPendingQuestion("批准该计划，请开始按计划执行。");
+          }}
+          onRequestRevision={() => {
+            setPendingComposerDraft("关于这个计划，我建议调整：");
+          }}
+          onDismiss={() => setDismissedProposedPlanKey(activeProposedPlan.key)}
+        />
+      )}
+
+      {/* Compact collapsible live OR latest persisted plan checklist */}
+      <LivePlanCard
+        plan={liveStream?.plan?.length ? liveStream.plan : latestTurnPlan}
+        isHistorical={!liveStream?.plan?.length}
+      />
 
       {/* assistant-ui Thread */}
       <Card className="flex-1 min-h-0 overflow-hidden py-0">

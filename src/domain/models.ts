@@ -5,11 +5,14 @@ import type {
   CodeModeDto,
   ConnectionStatusDto,
   ContextUsageDto,
+  ElicitationFieldValueDto,
   ExternalChatId,
   ExternalThreadId,
   McpOrchestrationModeDto,
   OpsCardDto,
+  PermissionElicitationDto,
   PermissionOpsRiskDto,
+  PermissionQuestionItemDto,
   PermissionRequestKindDto,
   PermissionSecurityWarningDto,
   PrincipalId,
@@ -94,10 +97,17 @@ export interface PermissionPromptPayload {
   opsRisk?: PermissionOpsRiskDto;
   preview?: string;
   options: Array<{ optionId: string; name: string; description?: string }>;
+  questions?: PermissionQuestionItemDto[];
+  elicitation?: PermissionElicitationDto;
 }
 
 export type PermissionDecisionOutcome =
-  | { outcome: "selected"; optionId: string }
+  | {
+      outcome: "selected";
+      optionId: string;
+      answers?: Record<string, string[]>;
+      formContent?: Record<string, ElicitationFieldValueDto>;
+    }
   | { outcome: "cancelled" };
 
 export interface PermissionRequestInput {
@@ -379,6 +389,7 @@ export type NormalizedAgentEvent =
       state: string;
       goal: ThreadGoalDto | null;
     }
+  | { type: "plan_proposed"; sessionId: string; text: string }
   | { type: "notice"; sessionId: string; text: string; level?: string; resetsAt?: number }
   | { type: "unknown"; sessionId: string; kind: string; raw: Record<string, unknown> };
 

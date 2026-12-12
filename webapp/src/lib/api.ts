@@ -9,6 +9,7 @@ import type {
   MermaidExportFormat,
   MermaidExportResponseDto,
   PendingPermissionDto,
+  PermissionResponsePayloadDto,
   PromptBusyModeDto,
   QueuedPromptDto,
   QuotaExtraWindowDto,
@@ -341,7 +342,7 @@ export const api = {
   respondPermission: (
     id: string,
     token: string,
-    payload: { optionId?: string; cancel?: boolean },
+    payload: PermissionResponsePayloadDto,
   ) =>
     apiFetch<{ ok: boolean; statusText: string }>(
       `/api/sessions/${encodeURIComponent(id)}/permissions/${encodeURIComponent(token)}`,

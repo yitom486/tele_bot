@@ -26,8 +26,10 @@ function isActiveStatus(status: string): boolean {
 
 export const LivePlanCard = memo(function LivePlanCard({
   plan,
+  isHistorical = false,
 }: {
   plan?: PlanEntryDto[];
+  isHistorical?: boolean;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -46,12 +48,24 @@ export const LivePlanCard = memo(function LivePlanCard({
       data-slot="tele-live-plan-card"
       open={open}
       onOpenChange={setOpen}
-      className="shrink-0 rounded-lg border border-border/80 bg-card/70 text-xs"
+      className={cn(
+        "shrink-0 rounded-lg border text-xs",
+        isHistorical
+          ? "border-border/60 bg-card/45"
+          : "border-border/80 bg-card/70",
+      )}
     >
       <CollapsibleTrigger className="group/trigger flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-muted/30 touch-manipulation">
-        <ListChecksIcon className="size-3.5 shrink-0 text-primary" />
+        <ListChecksIcon
+          className={cn(
+            "size-3.5 shrink-0",
+            isHistorical && summary.done === summary.total
+              ? "text-emerald-500"
+              : "text-primary",
+          )}
+        />
         <span className="shrink-0 font-medium text-foreground/90 tabular-nums">
-          任务计划 {summary.done}/{summary.total}
+          {isHistorical ? "计划进度" : "任务计划"} {summary.done}/{summary.total}
         </span>
         {summary.active && (
           <span className="min-w-0 flex-1 truncate text-muted-foreground">

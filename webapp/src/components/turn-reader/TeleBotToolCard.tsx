@@ -308,6 +308,23 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
         </Badge>
       )}
 
+      {meta.category === "subagent" && meta.subagentMeta?.childActivity && (
+        <span className="hidden sm:inline-block max-w-44 truncate rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">
+          {meta.subagentMeta.childActivity}
+        </span>
+      )}
+
+      {meta.category === "subagent" && typeof meta.subagentMeta?.tokens === "number" && (
+        <Badge
+          variant="outline"
+          className="h-4 shrink-0 px-1.5 font-mono text-[10px] leading-none text-muted-foreground"
+        >
+          {meta.subagentMeta.tokens >= 1000
+            ? `${(meta.subagentMeta.tokens / 1000).toFixed(1)}k tok`
+            : `${meta.subagentMeta.tokens} tok`}
+        </Badge>
+      )}
+
       {elapsedMs !== undefined && (
         <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
           {formatToolDuration(elapsedMs)}

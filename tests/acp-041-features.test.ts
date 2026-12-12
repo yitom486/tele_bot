@@ -147,10 +147,9 @@ describe("@yitom/acp-client@0.4.1 integration", () => {
         update: { sessionUpdate: "plan_proposed", text: "1. Audit\n2. Patch" },
       }),
     ).toEqual({
-      type: "notice",
+      type: "plan_proposed",
       sessionId: "s1",
-      text: "📋 提议计划：\n1. Audit\n2. Patch",
-      level: "info",
+      text: "1. Audit\n2. Patch",
     });
 
     expect(

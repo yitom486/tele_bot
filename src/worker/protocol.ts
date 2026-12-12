@@ -1,7 +1,8 @@
-import type { AcpPermissionOutcome, AcpPermissionSecurityWarning } from "@yitom/acp-client";
+import type { AcpPermissionSecurityWarning } from "@yitom/acp-client";
 import type {
   DomainResult,
   NormalizedAgentEvent,
+  PermissionDecisionOutcome,
   PromptImageInput,
   SessionRuntimeSnapshot,
 } from "../domain/models";
@@ -133,7 +134,7 @@ export type WorkerWireMessage = WorkerRpcRequest | WorkerRpcResponse | WorkerPus
 
 export interface WorkerRespondPermissionParams {
   requestId: string;
-  outcome: AcpPermissionOutcome;
+  outcome: PermissionDecisionOutcome;
 }
 
 export function encodeWireMessage(msg: WorkerWireMessage): string {

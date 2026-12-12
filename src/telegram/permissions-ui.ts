@@ -7,7 +7,7 @@ import type {
   PermissionBridgePort,
   PermissionPromptPresenterHandle,
 } from "../ports/outbound";
-import type { PendingPermissionDto } from "../shared/contracts";
+import type { PendingPermissionDto, PermissionResponsePayloadDto } from "../shared/contracts";
 import { editRichMessageSafe, sendRichMessageSafe } from "./bot-api-10";
 import { escapeBasicHtml } from "./rich-renderer";
 
@@ -32,7 +32,7 @@ export class PermissionUiManager implements PermissionBridgePort {
 
   resolvePermission(
     token: string,
-    choice: { optionId?: string; cancel?: boolean },
+    choice: PermissionResponsePayloadDto,
   ): { ok: true; statusText: string } | { ok: false; error: string } {
     return this.coordinator.resolvePermission(token, choice);
   }
@@ -42,30 +42,67 @@ export class PermissionUiManager implements PermissionBridgePort {
     prompt: PermissionPromptPayload,
   ): Promise<PermissionPromptPresenterHandle> {
     const kb = new InlineKeyboard();
-    prompt.options.forEach((opt, idx) => {
-      kb.text(opt.name.slice(0, 40), `perm:${prompt.token}:${idx}`);
-      if (idx % 2 === 1 || idx === prompt.options.length - 1) kb.row();
-    });
+    const isUrlElicitation =
+      prompt.elicitation?.mode === "url" &&
+      typeof prompt.elicitation.url === "string" &&
+      /^https?:\/\//i.test(prompt.elicitation.url);
+    const isFormElicitation =
+      prompt.elicitation?.mode === "form" && (prompt.elicitation.fields?.length ?? 0) > 0;
+    const isMultiQuestion = (prompt.questions?.length ?? 0) > 1;
+
+    if (isUrlElicitation && prompt.elicitation?.url) {
+      kb.url("🔗 打开外部链接", prompt.elicitation.url).row();
+    }
+    if (!isFormElicitation && !isMultiQuestion) {
+      prompt.options.forEach((opt, idx) => {
+        kb.text(opt.name.slice(0, 40), `perm:${prompt.token}:${idx}`);
+        if (idx % 2 === 1 || idx === prompt.options.length - 1) kb.row();
+      });
+    }
     kb.text("❌ 拒绝/取消", `perm:${prompt.token}:cancel`);
 
     const isQuestion = prompt.requestKind === "question";
+    const isElicitation = prompt.requestKind === "elicitation";
     const isHighRisk = prompt.opsRisk?.level === "high";
-    const headingEmoji = isQuestion ? "❓" : isHighRisk ? "🚨" : "🛡️";
-    const headingTitle = isQuestion
-      ? "Agent 交互确认"
-      : isHighRisk
-        ? "高危运维操作审批"
-        : "工具权限审批";
+    const headingEmoji = isElicitation
+      ? isFormElicitation
+        ? "📝"
+        : "🔗"
+      : isQuestion
+        ? "❓"
+        : isHighRisk
+          ? "🚨"
+          : "🛡️";
+    const headingTitle = isElicitation
+      ? isFormElicitation
+        ? "表单信息填写"
+        : "外部链接确认"
+      : isQuestion
+        ? "Agent 交互确认"
+        : isHighRisk
+          ? "高危运维操作审批"
+          : "工具权限审批";
     const warningText = prompt.securityWarning
       ? [prompt.securityWarning.title, prompt.securityWarning.message].filter(Boolean).join("：")
       : "";
     const risk = prompt.opsRisk;
+    const elicitationMessage = prompt.elicitation?.message?.trim() ?? "";
+    const miniAppHint = isFormElicitation
+      ? "请在 Mini App 工作台中填写表单并提交。"
+      : isMultiQuestion
+        ? `共 ${prompt.questions?.length ?? 0} 个问题，请在 Mini App 工作台中一次性选择并提交。`
+        : "";
 
     const optionDescs = prompt.options.filter((o) => Boolean(o.description));
     const mdLines = [
       `### ${headingEmoji} ${headingTitle}`,
-      `- **${isQuestion ? "问题" : "工具"}**: \`${prompt.title.replace(/`/g, "'")}\``,
+      `- **${isQuestion ? "问题" : isElicitation ? "请求" : "工具"}**: \`${prompt.title.replace(/`/g, "'")}\``,
       `- **类型**: \`${prompt.kind}\``,
+      ...(elicitationMessage ? [`> ${elicitationMessage}`] : []),
+      ...(isUrlElicitation && prompt.elicitation?.url
+        ? [`- **链接**: ${prompt.elicitation.url}`]
+        : []),
+      ...(miniAppHint ? [`> 📱 ${miniAppHint}`] : []),
       ...(risk
         ? [
             `- **风险分类**: ${risk.level === "high" ? "高危" : "中危"} · ${risk.actionLabel}`,
@@ -75,7 +112,7 @@ export class PermissionUiManager implements PermissionBridgePort {
           ]
         : []),
       ...(warningText ? [`> ⚠️ **安全提醒**: ${warningText}`] : []),
-      ...(optionDescs.length > 0
+      ...(optionDescs.length > 0 && !isMultiQuestion
         ? [
             "",
             ...optionDescs.map((o) => `- **${o.name}**：${o.description}`),
@@ -88,8 +125,13 @@ export class PermissionUiManager implements PermissionBridgePort {
 
     const htmlLines = [
       `<b>${headingEmoji} ${headingTitle}</b>`,
-      `• ${isQuestion ? "问题" : "工具"}: <code>${escapeBasicHtml(prompt.title)}</code>`,
+      `• ${isQuestion ? "问题" : isElicitation ? "请求" : "工具"}: <code>${escapeBasicHtml(prompt.title)}</code>`,
       `• 类型: <code>${escapeBasicHtml(prompt.kind)}</code>`,
+      ...(elicitationMessage ? [escapeBasicHtml(elicitationMessage)] : []),
+      ...(isUrlElicitation && prompt.elicitation?.url
+        ? [`• 链接: ${escapeBasicHtml(prompt.elicitation.url)}`]
+        : []),
+      ...(miniAppHint ? [`📱 ${escapeBasicHtml(miniAppHint)}`] : []),
       ...(risk
         ? [
             `• <b>风险分类</b>: ${risk.level === "high" ? "高危" : "中危"} · ${escapeBasicHtml(risk.actionLabel)}`,
@@ -99,9 +141,11 @@ export class PermissionUiManager implements PermissionBridgePort {
           ]
         : []),
       ...(warningText ? [`⚠️ <b>安全提醒</b>: ${escapeBasicHtml(warningText)}`] : []),
-      ...optionDescs.map(
-        (o) => `• <b>${escapeBasicHtml(o.name)}</b>：${escapeBasicHtml(o.description ?? "")}`,
-      ),
+      ...(!isMultiQuestion
+        ? optionDescs.map(
+            (o) => `• <b>${escapeBasicHtml(o.name)}</b>：${escapeBasicHtml(o.description ?? "")}`,
+          )
+        : []),
       prompt.preview ? `<pre>${escapeBasicHtml(prompt.preview)}</pre>` : "",
     ].filter(Boolean);
 

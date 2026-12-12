@@ -111,6 +111,20 @@ export function triggerPlatformDownload(
   return triggerTelegramOrBrowserDownload(downloadUrl, fileName);
 }
 
+export function openExternalUrl(url: string): void {
+  if (typeof window === "undefined" || !/^https?:\/\//i.test(url)) return;
+  const tgWebApp = (
+    window as unknown as {
+      Telegram?: { WebApp?: { openLink?: (href: string) => void } };
+    }
+  ).Telegram?.WebApp;
+  if (typeof tgWebApp?.openLink === "function") {
+    tgWebApp.openLink(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 export function isPlatformFullscreen(): boolean {
   if (getHostPlatformName() === "telegram") {
     return isTelegramFullscreen();

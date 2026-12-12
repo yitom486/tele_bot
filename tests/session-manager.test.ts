@@ -909,7 +909,7 @@ describe("SessionManager isolation & approval routing", () => {
     db.close();
   });
 
-  test("handles ACP v1 url elicitation, onElicitationComplete, required form decline, logout, and onLog", async () => {
+  test("handles ACP v1 url & form elicitation, onElicitationComplete, logout, and onLog", async () => {
     const db = openBotDatabase(":memory:");
     const repo = new BotRepository(db);
     const config = AppConfigSchema.parse({
@@ -917,7 +917,7 @@ describe("SessionManager isolation & approval routing", () => {
     });
 
     const spawnedOptions: AcpClientOptions[] = [];
-    let elicitationPromptMode: "accept" | "wait_complete" = "accept";
+    let elicitationPromptMode: "accept" | "accept_form" | "decline" | "wait_complete" = "accept";
 
     const manager = new SessionManager(
       config,
@@ -926,6 +926,16 @@ describe("SessionManager isolation & approval routing", () => {
         onPermissionPrompt: async (req) => {
           if (elicitationPromptMode === "accept") {
             return { outcome: "selected", optionId: "accept" };
+          }
+          if (elicitationPromptMode === "accept_form") {
+            return {
+              outcome: "selected",
+              optionId: "accept",
+              formContent: { apiKey: "sk-test-123" },
+            };
+          }
+          if (elicitationPromptMode === "decline") {
+            return { outcome: "selected", optionId: "decline" };
           }
           return new Promise((resolve) => {
             req.signal.addEventListener("abort", () => resolve({ outcome: "cancelled" }), {
@@ -977,7 +987,7 @@ describe("SessionManager isolation & approval routing", () => {
 
     await manager.openOrRestoreSession(session.id);
     const opts = spawnedOptions[0]!;
-    expect(opts.hostCapabilities?.elicitation).toEqual({ form: false, url: true });
+    expect(opts.hostCapabilities?.elicitation).toEqual({ form: true, url: true });
 
     // URL elicitation accept
     elicitationPromptMode = "accept";
@@ -990,7 +1000,24 @@ describe("SessionManager isolation & approval routing", () => {
     });
     expect(urlAccept).toEqual({ action: "accept" });
 
-    // Required-field form elicitation safely declines without prompting
+    // Form elicitation with required fields forwards user formContent on accept and declines cleanly
+    elicitationPromptMode = "accept_form";
+    const formAccept = await opts.callbacks?.onElicitationRequest?.({
+      sessionId: "acp-elicit-1",
+      mode: "form",
+      message: "Fill required fields",
+      params: {
+        requestedSchema: {
+          type: "object",
+          required: ["apiKey"],
+          properties: { apiKey: { type: "string", title: "API Key" } },
+        },
+      },
+      signal: new AbortController().signal,
+    });
+    expect(formAccept).toEqual({ action: "accept", content: { apiKey: "sk-test-123" } });
+
+    elicitationPromptMode = "decline";
     const formDecline = await opts.callbacks?.onElicitationRequest?.({
       sessionId: "acp-elicit-1",
       mode: "form",

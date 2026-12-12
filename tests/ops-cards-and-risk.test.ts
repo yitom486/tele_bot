@@ -63,6 +63,42 @@ describe("analyzePermissionOpsRisk", () => {
     });
     expect(risk).toBeUndefined();
   });
+
+  test("flags kubectl/docker mutations with leading flags (--context / -n / -H) as high risk while keeping read-only inspection medium", () => {
+    const k8sMutate = analyzePermissionOpsRisk({
+      title: "Restart prod deployment",
+      kind: "execute",
+      rawInput: { command: "kubectl --context prod-ap-east -n api rollout restart deploy/gateway" },
+    });
+    expect(k8sMutate?.level).toBe("high");
+    expect(k8sMutate?.targetHost).toBe("k8s:prod-ap-east");
+    expect(k8sMutate?.requiresConfirmTap).toBe(true);
+
+    const dockerMutate = analyzePermissionOpsRisk({
+      title: "Stop remote compose stack",
+      kind: "execute",
+      rawInput: { command: "docker -H ssh://ops@edge-1 compose down" },
+    });
+    expect(dockerMutate?.level).toBe("high");
+    expect(dockerMutate?.targetHost).toBe("docker:ssh://ops@edge-1");
+    expect(dockerMutate?.requiresConfirmTap).toBe(true);
+
+    const dockerReadOnly = analyzePermissionOpsRisk({
+      title: "Inspect remote containers",
+      kind: "execute",
+      rawInput: { command: "docker -H ssh://ops@edge-1 ps" },
+    });
+    expect(dockerReadOnly?.level).toBe("medium");
+    expect(dockerReadOnly?.requiresConfirmTap).toBeUndefined();
+
+    const gitClean = analyzePermissionOpsRisk({
+      title: "Purge untracked files",
+      kind: "execute",
+      rawInput: { command: "git clean -fd" },
+    });
+    expect(gitClean?.level).toBe("high");
+    expect(gitClean?.requiresConfirmTap).toBe(true);
+  });
 });
 
 describe("OTel OpsCard extraction & normalization", () => {
