@@ -327,6 +327,174 @@ export async function logoutCompat(client: AcpClient): Promise<Result<void, AppE
 }
 
 /**
+ * Fast Antigravity quota probe via `agy usage --json`.
+ *
+ * The upstream plugin uses `agy -p /usage --output-format json --print-timeout 20s`,
+ * which starts a prompt session and routinely takes 10-20s (and times out on
+ * slower links). `agy usage --json` is the direct subcommand, returns the same
+ * `command.data.groups` payload, and completes in well under a second.
+ */
+function normalizeAgyQuotaWindow(
+  windowRaw: string,
+  bucketName: string,
+): { label: string; windowDurationMins?: number } {
+  const win = windowRaw.trim().toLowerCase();
+  if (win === "5h" || /five\s*hour/i.test(bucketName)) {
+    return { label: "5h limit", windowDurationMins: 300 };
+  }
+  if (win === "weekly" || /week/i.test(bucketName)) {
+    return { label: "Weekly limit", windowDurationMins: 10080 };
+  }
+  if (win === "monthly" || /month/i.test(bucketName)) {
+    return { label: "Monthly limit", windowDurationMins: 43200 };
+  }
+  return { label: bucketName.trim() || windowRaw.trim() || "Limit" };
+}
+
+function parseAgyUsageJson(payload: unknown, runtimeId: string): AcpAgentQuota | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const obj = payload as Record<string, unknown>;
+  if (typeof obj.conversation_id === "string" && obj.conversation_id.trim()) return null;
+  if (typeof obj.num_turns === "number" && obj.num_turns > 0) return null;
+  const command = obj.command as Record<string, unknown> | undefined;
+  if (command?.name !== "usage") return null;
+  const data = command.data as Record<string, unknown> | undefined;
+  const groups = data?.groups;
+  if (!Array.isArray(groups)) return null;
+
+  const windows: NonNullable<AcpAgentQuota["primaryWindow"]>[] = [];
+  for (const rawGroup of groups) {
+    if (!rawGroup || typeof rawGroup !== "object") continue;
+    const group = rawGroup as Record<string, unknown>;
+    const groupName =
+      typeof group.name === "string" && group.name.trim() ? group.name.trim() : undefined;
+    const buckets = group.buckets;
+    if (!Array.isArray(buckets)) continue;
+    const groupWindows: NonNullable<AcpAgentQuota["primaryWindow"]>[] = [];
+    for (const rawBucket of buckets) {
+      if (!rawBucket || typeof rawBucket !== "object") continue;
+      const bucket = rawBucket as Record<string, unknown>;
+      const fraction =
+        typeof bucket.remaining_fraction === "number" && Number.isFinite(bucket.remaining_fraction)
+          ? Math.max(0, Math.min(1, bucket.remaining_fraction))
+          : null;
+      if (fraction === null) continue;
+      const percentLeft = Math.round(fraction * 100);
+      const bucketName = typeof bucket.name === "string" ? bucket.name : "";
+      const windowRaw = typeof bucket.window === "string" ? bucket.window : "";
+      const win = normalizeAgyQuotaWindow(windowRaw, bucketName);
+      const resetRaw = bucket.reset_time;
+      const resetsAt =
+        typeof resetRaw === "string" && resetRaw.trim() && Number.isFinite(Date.parse(resetRaw))
+          ? new Date(Date.parse(resetRaw)).toISOString()
+          : undefined;
+      groupWindows.push({
+        label: win.label,
+        ...(groupName ? { group: groupName } : {}),
+        percentLeft,
+        usedPercent: Math.max(0, Math.min(100, 100 - percentLeft)),
+        ...(win.windowDurationMins ? { windowDurationMins: win.windowDurationMins } : {}),
+        ...(resetsAt ? { resetsAt } : {}),
+      });
+    }
+    groupWindows.sort((a, b) => (a.windowDurationMins ?? 99999) - (b.windowDurationMins ?? 99999));
+    windows.push(...groupWindows);
+  }
+  if (windows.length === 0) return null;
+  const [primaryWindow, secondaryWindow, ...extraWindows] = windows;
+  const minimumPercent = Math.min(...windows.map((window) => window.percentLeft));
+  return {
+    runtimeId,
+    provider: "Antigravity",
+    primaryWindow,
+    ...(secondaryWindow ? { secondaryWindow } : {}),
+    ...(extraWindows.length > 0 ? { extraWindows } : {}),
+    status: minimumPercent <= 0 ? "exhausted" : minimumPercent <= 20 ? "warning" : "ok",
+    updatedAt: Date.now(),
+  };
+}
+
+async function probeAntigravityQuotaFast(options?: {
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}): Promise<AcpAgentQuota | null> {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    ...(options?.env ?? {}),
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+  };
+  const command = (env.AGY_PATH || "agy").trim() || "agy";
+  let proc: ReturnType<typeof Bun.spawn>;
+  try {
+    proc = Bun.spawn([command, "usage", "--json"], {
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  } catch {
+    return null;
+  }
+  const stdoutStream = proc.stdout;
+  const stderrStream = proc.stderr;
+  if (
+    !stdoutStream ||
+    typeof stdoutStream === "number" ||
+    !stderrStream ||
+    typeof stderrStream === "number"
+  ) {
+    try {
+      proc.kill();
+    } catch {
+      // already exited
+    }
+    return null;
+  }
+
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      proc.kill();
+    } catch {
+      // already exited
+    }
+  }, 15_000);
+  timer.unref?.();
+  const onAbort = () => {
+    try {
+      proc.kill();
+    } catch {
+      // already exited
+    }
+  };
+  options?.signal?.addEventListener("abort", onAbort, { once: true });
+
+  try {
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(stdoutStream).text(),
+      new Response(stderrStream).text(),
+      proc.exited,
+    ]);
+    if (timedOut || options?.signal?.aborted || exitCode !== 0) return null;
+    const raw = stdout.trim();
+    if (!raw) return null;
+    if (/not (?:signed|logged) in|sign in|authenticate/i.test(`${raw}\n${stderr}`)) return null;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+    return parseAgyUsageJson(payload, "antigravity-cli");
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    options?.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
  * Quota probing across runtimes via `AcpClient.getQuota()` (and `probeRuntimeQuota` fallback when disconnected).
  */
 export async function probeQuotaCompat(
@@ -335,6 +503,14 @@ export async function probeQuotaCompat(
   sessionId?: string,
   options?: { force?: boolean; env?: NodeJS.ProcessEnv; signal?: AbortSignal },
 ): Promise<AcpAgentQuota | null> {
+  // Antigravity's AcpClient.getQuota internally runs the slow
+  // `agy -p /usage` prompt probe (~10-20s, often times out). Prefer the direct
+  // `agy usage --json` subcommand first so quota refreshes stay fast.
+  if (/^(antigravity-cli|agy)$/i.test(runtimeId)) {
+    const fastQuota = await probeAntigravityQuotaFast(options);
+    if (fastQuota) return fastQuota;
+  }
+
   if (client && typeof client.getQuota === "function") {
     try {
       const arg: Parameters<AcpClient["getQuota"]>[0] =
@@ -348,9 +524,8 @@ export async function probeQuotaCompat(
           : sessionId;
       const quota = await client.getQuota(arg);
       // Some ACP servers advertise quota support but return null instead of
-      // throwing. Only Antigravity is known to do this (1.5.30 returns null
-      // while `agy -p /usage` works). Other runtimes must keep null as a
-      // definitive result so we never unexpectedly execute a local CLI probe.
+      // throwing. Other runtimes must keep null as a definitive result so we
+      // never unexpectedly execute a local CLI probe.
       if (quota || !/^(antigravity-cli|agy)$/i.test(runtimeId)) return quota;
       console.warn(
         `[acp] ${runtimeId} ACP getQuota returned null; falling back to standalone CLI quota probe`,
