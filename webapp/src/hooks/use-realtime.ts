@@ -10,6 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api, type SessionRuntimeView, type SessionSummary } from "@/lib/api";
 import { computeReconnectInvalidations } from "@/lib/realtime-sync";
 import { connection } from "@/lib/connection";
+import type { SocketLike } from "@/lib/webrtc-transport";
 import { appendAuthQueryParams, haptic } from "@/lib/platform";
 import { writeCachedSessionTurns } from "@/lib/session-cache";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -51,8 +52,8 @@ export function useRealtimeSocket(): void {
   useEffect(() => {
     let closed = false;
     let hasConnectedOnce = false;
-    let ws: WebSocket | null = null;
-    let socketOrigin = "";
+    let ws: SocketLike | null = null;
+    let socketRouteKey = "";
     let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -148,7 +149,7 @@ export function useRealtimeSocket(): void {
           }
           ws = null;
           scheduleReconnect(200);
-          connection.failed(socketOrigin);
+          connection.failed(socketRouteKey);
         }
       }, timeoutMs);
     };
@@ -164,16 +165,16 @@ export function useRealtimeSocket(): void {
         }
       }
 
-      socketOrigin = connection.origin();
       const params = new URLSearchParams();
       appendAuthQueryParams(params);
 
-      const url = connection.socketUrl(socketOrigin, "/ws", params);
-      const socket = new WebSocket(url);
+      const opened = connection.openSocket("/ws", params);
+      socketRouteKey = opened.routeKey;
+      const socket = opened.socket;
       ws = socket;
-      if (socketOrigin) {
+      if (socketRouteKey) {
         handshakeTimer = setTimeout(() => {
-          if (ws === socket && !closed) connection.failed(socketOrigin);
+          if (ws === socket && !closed) connection.failed(socketRouteKey);
         }, 6000);
       }
 
@@ -231,7 +232,7 @@ export function useRealtimeSocket(): void {
         ws = null;
         if (!closed) {
           scheduleReconnect(2500);
-          connection.failed(socketOrigin);
+          connection.failed(socketRouteKey);
         }
       };
 
@@ -485,7 +486,7 @@ export function useRealtimeSocket(): void {
 
     activeProbeFn = sendPing;
     const unsubscribeRoute = connection.subscribe(() => {
-      if (closed || socketOrigin === connection.origin()) return;
+      if (closed || socketRouteKey === connection.routeKey()) return;
       if (retryTimer) clearTimeout(retryTimer);
       retryTimer = null;
       flushPendingDeltas();

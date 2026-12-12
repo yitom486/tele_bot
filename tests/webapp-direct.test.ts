@@ -52,3 +52,73 @@ test("default installations keep the same-origin API with no route discovery", a
     await h.dispose();
   }
 });
+
+test("webrtc config works standalone or alongside directOrigins and gates signaling on webAuth", async () => {
+  const standalone = WebAppConfigSchema.parse({ webrtc: { enabled: true } });
+  expect(standalone.webrtc.enabled).toBe(true);
+  expect(standalone.webrtc.stunServers.length).toBe(3);
+
+  const combined = WebAppConfigSchema.parse({ publicUrl, directOrigins, webrtc: { enabled: true } });
+  expect(combined.webrtc.enabled).toBe(true);
+  expect(combined.directOrigins).toEqual(directOrigins);
+
+  const offerCalls: Array<{ principalId: string; sdp: string; type: string }> = [];
+  const candidateCalls: Array<{ principalId: string; pcId: string; candidate: Record<string, unknown> }> = [];
+  const h = await createIntegrationHarness({
+    webrtc: true,
+    webrtcRelay: {
+      isReady: () => true,
+      getClientIceServers: () => [{ urls: ["stun:stun.miwifi.com:3478"] }],
+      createAnswer: async (params) => {
+        offerCalls.push(params);
+        return { pcId: "pc-1", sdp: "v=0-answer", type: "answer" };
+      },
+      addCandidate: async (params) => {
+        candidateCalls.push(params);
+        return { ok: true };
+      },
+    },
+  });
+
+  try {
+    const boot = await (await h.apiFetch("/api/bootstrap")).json();
+    expect(boot.routing.origins).toEqual({});
+    expect(boot.routing.webrtc).toEqual({
+      enabled: true,
+      iceServers: [{ urls: ["stun:stun.miwifi.com:3478"] }],
+    });
+
+    // Unauthenticated RTC signaling must fail closed with 401
+    expect(
+      (
+        await fetch(h.baseUrl + "/api/rtc/offer", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sdp: "v=0-offer", type: "offer" }),
+        })
+      ).status,
+    ).toBe(401);
+
+    const offerRes = await h.apiFetch("/api/rtc/offer", {
+      method: "POST",
+      body: JSON.stringify({ sdp: "v=0-offer", type: "offer" }),
+    });
+    expect(offerRes.status).toBe(200);
+    expect(await offerRes.json()).toEqual({ pcId: "pc-1", sdp: "v=0-answer", type: "answer" });
+    expect(offerCalls[0]?.principalId).toBe("telegram:123456789");
+
+    const candRes = await h.apiFetch("/api/rtc/candidate", {
+      method: "POST",
+      body: JSON.stringify({ pcId: "pc-1", candidate: { candidate: "candidate:1" } }),
+    });
+    expect(candRes.status).toBe(200);
+    expect(await candRes.json()).toEqual({ ok: true });
+    expect(candidateCalls[0]).toEqual({
+      principalId: "telegram:123456789",
+      pcId: "pc-1",
+      candidate: { candidate: "candidate:1" },
+    });
+  } finally {
+    await h.dispose();
+  }
+});

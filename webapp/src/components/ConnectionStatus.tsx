@@ -5,8 +5,14 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { connection, type Preference } from "@/lib/connection";
 
-const labels = { auto: "自动优选", entry: "公网入口", lan: "局域网", tailscale: "Tailscale" };
-const options: Preference[] = ["auto", "lan", "tailscale", "entry"];
+const labels = {
+  auto: "自动优选",
+  lan: "局域网",
+  webrtc: "WebRTC",
+  tailscale: "Tailscale",
+  entry: "公网入口",
+};
+const options: Preference[] = ["auto", "lan", "webrtc", "tailscale", "entry"];
 
 export function ConnectionStatus({ connected }: { connected: boolean }) {
   const { active, preference, probing, latency } = useSyncExternalStore(connection.subscribe, connection.snapshot);
@@ -72,7 +78,7 @@ export function ConnectionStatus({ connected }: { connected: boolean }) {
           })}
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">
-          显示 HTTP 往返耗时。首选线路不可用时自动回到公网入口。
+          自动优先级：局域网 &gt; WebRTC &gt; Tailscale &gt; 公网入口。首选线路不可用时自动回退。
           {active === "tailscale" && "Tailscale 可能使用中继。"}
         </p>
       </PopoverContent>

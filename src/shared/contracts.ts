@@ -457,6 +457,10 @@ export interface WorkspaceBrowseResponseDto {
 export interface WebRoutingDto {
   instance: string;
   origins: { lan?: string; tailscale?: string };
+  webrtc?: {
+    enabled: boolean;
+    iceServers: Array<{ urls: string[] }>;
+  };
 }
 
 export interface BootstrapResponseDto {

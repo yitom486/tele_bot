@@ -12,6 +12,7 @@ import { NoopChannelAdapter } from "../adapters/noop-channel.adapter";
 import { PeleMermaidAdapter } from "../adapters/pele-mermaid.adapter";
 import { RemoteAcpRuntimeAdapter } from "../adapters/remote-acp-runtime.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
+import { WebRtcRelayAdapter } from "../adapters/webrtc-relay.adapter";
 import { ChannelRegistry } from "../application/channel-registry";
 import { AppEventBus } from "../application/event-bus";
 import { MediaExportService } from "../application/media-export-service";
@@ -45,6 +46,7 @@ import type {
   SessionRepositoryPort,
   WebAuthProviderPort,
   WebAuthServicePort,
+  WebRtcRelayPort,
 } from "../ports/outbound";
 import { AppHttpServer } from "../server/app";
 import type { PermissionUiManager } from "../telegram/permissions-ui";
@@ -61,6 +63,7 @@ export interface CreateAppContainerOptions {
   mcpProviders?: McpProviderPort[];
   acpClientFactory?: AcpClientFactory;
   mermaidRenderer?: MermaidRenderer | null;
+  webrtcRelay?: WebRtcRelayPort;
   distDir?: string;
 }
 
@@ -275,6 +278,8 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   );
 
   const notificationBus = new NotificationBus(config, notificationService);
+  const webrtcRelay: WebRtcRelayPort | undefined =
+    options.webrtcRelay ?? (config.webapp.webrtc.enabled ? new WebRtcRelayAdapter(config) : undefined);
 
   const httpServer = new AppHttpServer({
     config,
@@ -287,6 +292,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     terminalUseCases: terminalService,
     eventBus,
     webAuth,
+    webrtcRelay,
     channelHttpMounts,
     distDir: options.distDir,
   });
@@ -301,6 +307,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     turnService.flushActiveTurns();
     notificationBus.stopWebhook();
     httpServer.stop();
+    await webrtcRelay?.dispose?.().catch(() => undefined);
     runtimeAuthAdapter.disposeAll();
     terminalAdapter.disposeAll();
     eventBus.clear();
@@ -359,6 +366,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     runtimeAdapter.startHealthLoop();
     notificationBus.startWebhook();
     httpServer.start();
+    await webrtcRelay?.start?.(httpServer.port ?? config.webapp.port, httpServer.getInstanceId());
 
     const recovered = await turnService.reattachActiveTurns();
     if (

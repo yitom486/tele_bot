@@ -11,3 +11,4 @@ webapp/node_modules/
 webapp/dist
 webapp/.releases/
 webapp/.dist-*
+sidecars/webrtc-relay/bin/

@@ -24,7 +24,9 @@
 | :--- | :--- | :---: | :--- |
 | `GET` | `/health` | 公开 | 健康检查，返回 `{ ok: true, service: "tele_bot_webapp", hasDist: boolean, draining: boolean, activeTurns: number }` |
 | `POST` | `/webhook/notify` | `X-Webhook-Secret` | 外部主动通知推送（校验 `sessionId` 或 `chatId` + 可选 `threadId`/`title` + `message`） |
-| `GET` | `/api/route-probe` | 仅启用直连时公开 | 返回本次运行的随机 `instance`，不含会话或用户信息。禁止缓存 |
+| `GET` | `/api/route-probe` | 仅启用直连或 WebRTC 时公开 | 返回本次运行的随机 `instance`，不含会话或用户信息。禁止缓存 |
+| `POST` | `/api/rtc/offer` | Telegram `initData` | 当 `webapp.webrtc.enabled: true` 时向本机 Go WebRTC Sidecar 提交 SDP Offer 与服务端候选交换 |
+| `POST` | `/api/rtc/candidate` | Telegram `initData` | 当 `webapp.webrtc.enabled: true` 时向已建连的 PeerConnection 增量投递 Trickle ICE 候选 |
 | `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表（含 `homePath` 与智能默认浏览目录 `defaultBrowsePath`）、运行时列表及会话摘要 |
 | `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览工作区根下的子目录（`?path=&hidden=0\|1`，`realpath` 防逃逸 + Git 仓库识别）。`allowedRoots` 非空且至少有一个有效根时只允许浏览这些根；未配置或为空数组时允许浏览 `$HOME`（Mini App 新建会话默认通过 `defaultBrowsePath` 自动定位到 `~/projects` 等项目根目录）；已配置但全部无效时返回 `503`，不会静默回退到家目录 |
 | `POST` | `/api/workspaces/pins` | Telegram `initData` | 收藏/取消收藏常用工作区目录（`{ path, pinned }`，持久化于 SQLite `user_prefs.pinned_workspaces_json`） |
@@ -264,6 +266,20 @@ WantedBy=default.target
 前台每分钟及恢复可见、网络变化时探测，单条线路限时 2.5 秒。自动模式要求延迟至少改善 8 ms 且达到 20% 才换掉健康线路。直连发生传输故障时回到原入口，故障线路暂停自动探测 90 秒，可手动重测。提交消息、终端输入、审批或上传若中断，请先检查结果，客户端不会跨线路重放。偏好仅本页面有效。
 
 回滚时先选“公网入口”，删除 `directOrigins` 并重载，重新打开工作台。仅在此映射为本次独占创建时执行 `tailscale serve --https=443 off`，避免影响其他服务。
+
+### 3.5 可选 WebRTC P2P 直连 Sidecar（`webapp.webrtc`）
+
+对于未部署 Tailscale 客户端的移动设备（如 iPad / iPhone、常开兼容 IPv6 的代理或普通锥型 NAT Wi-Fi），可启用仓库内置的 Go `pion/webrtc` Sidecar：
+
+1. 构建二进制产物：`bun run webrtc:build`（输出到 `sidecars/webrtc-relay/bin/tele-bot-webrtc-relay`，已忽略入库）。
+2. 在 `config.yaml` 的 `webapp:` 下启用：
+   ```yaml
+   webapp:
+     webrtc:
+       enabled: true
+   ```
+3. 重启 `tele-bot.service` 后，网关会自动在 `127.0.0.1:18990` 拉起并托管该 Sidecar（使用独立随机 `RTC_INTERNAL_SECRET` 鉴权信令）；前端按 **局域网 (`lan`) > WebRTC (`webrtc`) > Tailscale (`tailscale`) > 公网入口 (`entry`)** 优先级自动选路，遇到对称型 NAT4 无法穿透时无感回落至 Tailscale 或公网入口。
+4. **代理兼容说明**：当宿主机启用 Clash Fake-IP 时，Sidecar 会自动通过公共 DoH 回退解析 STUN 域名以绕过虚拟网卡黑洞；移动端启用支持 IPv6 TUN 的代理（如 FlClash / Clash Mi）后可在 5G 蜂窝网络下直接完成 IPv6 P2P 打洞，而仅 IPv4 的对称型 NAT4 会在冷却窗口后无感回落至其余可用线路。
 
 ## 4. `tele_bot` 后台守护与更新发布流程
 

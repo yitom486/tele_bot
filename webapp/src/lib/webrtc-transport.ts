@@ -1,0 +1,577 @@
+import { getAuthHeaders } from "./platform";
+
+export interface SocketLike {
+  readonly readyState: number;
+  onopen: ((ev: any) => any) | null;
+  onmessage: ((ev: any) => any) | null;
+  onerror: ((ev: any) => any) | null;
+  onclose: ((ev: any) => any) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface WebRtcTransportLike {
+  isOpen(): boolean;
+  connect(
+    iceServers: Array<{ urls: string[] }>,
+    instance: string,
+    authHeaders: Record<string, string>,
+    onDrop: () => void,
+  ): Promise<void>;
+  ping(instance: string, timeoutMs?: number): Promise<number>;
+  fetchApi(path: string, init?: RequestInit): Promise<Response>;
+  openSocket(path: "/ws" | "/ws/terminal", params: URLSearchParams): SocketLike;
+  close(): void;
+}
+
+const CHUNK_RAW_SIZE = 24 * 1024;
+const WS_CONNECTING = 0;
+const WS_OPEN = 1;
+const WS_CLOSED = 3;
+
+interface RelayEnvelope {
+  t: string;
+  id?: string;
+  ts?: number;
+  instance?: string;
+  status?: number;
+  headers?: Record<string, string>;
+  b64?: string;
+  done?: boolean;
+  error?: string;
+  data?: string;
+  code?: number;
+  reason?: string;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (bytes.length === 0) return "";
+  let binary = "";
+  const stride = 0x8000;
+  for (let i = 0; i < bytes.length; i += stride) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(bytes.length, i + stride)));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function normalizeHeaders(headersInit?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headersInit) return out;
+  if (headersInit instanceof Headers) {
+    headersInit.forEach((v, k) => {
+      out[k] = v;
+    });
+    return out;
+  }
+  if (Array.isArray(headersInit)) {
+    for (const [k, v] of headersInit) out[k] = v;
+    return out;
+  }
+  for (const [k, v] of Object.entries(headersInit)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+async function serializeRequestBody(body: BodyInit | null | undefined): Promise<Uint8Array> {
+  if (body == null) return new Uint8Array(0);
+  if (typeof body === "string") return new TextEncoder().encode(body);
+  if (body instanceof Uint8Array) return body;
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (ArrayBuffer.isView(body)) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    return new Uint8Array(await body.arrayBuffer());
+  }
+  if (body instanceof URLSearchParams) {
+    return new TextEncoder().encode(body.toString());
+  }
+  throw new Error("Unsupported body type for WebRTC tunnel");
+}
+
+function makeReqId(prefix: string, seq: number): string {
+  return `${prefix}-${seq}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+class RtcTunneledSocket implements SocketLike {
+  readyState = WS_CONNECTING;
+  onopen: ((ev?: unknown) => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: ((ev?: unknown) => void) | null = null;
+  onclose: ((ev: { code?: number; reason?: string }) => void) | null = null;
+  private rxChunks: string[] = [];
+
+  constructor(
+    private readonly id: string,
+    private readonly sendEnvelope: (env: Record<string, unknown>) => void,
+    private readonly onLocalClose: (id: string) => void,
+  ) {}
+
+  handleOpened(): void {
+    if (this.readyState !== WS_CONNECTING) return;
+    this.readyState = WS_OPEN;
+    this.onopen?.({});
+  }
+
+  handleMessage(data: string): void {
+    if (this.readyState !== WS_OPEN) return;
+    this.onmessage?.({ data });
+  }
+
+  handleMessageChunk(data: string, done: boolean): void {
+    if (this.readyState !== WS_OPEN) return;
+    this.rxChunks.push(data);
+    if (!done) return;
+    const full = this.rxChunks.join("");
+    this.rxChunks = [];
+    this.onmessage?.({ data: full });
+  }
+
+  handleRemoteClose(code = 1000, reason = ""): void {
+    if (this.readyState === WS_CLOSED) return;
+    this.readyState = WS_CLOSED;
+    this.rxChunks = [];
+    this.onclose?.({ code, reason });
+  }
+
+  send(data: string): void {
+    if (this.readyState !== WS_OPEN) {
+      throw new Error("WebRTC tunneled socket is not open");
+    }
+    if (data.length <= CHUNK_RAW_SIZE) {
+      this.sendEnvelope({ t: "ws_msg", id: this.id, data });
+      return;
+    }
+    for (let offset = 0; offset < data.length; offset += CHUNK_RAW_SIZE) {
+      const end = Math.min(data.length, offset + CHUNK_RAW_SIZE);
+      this.sendEnvelope({
+        t: "ws_msg_chunk",
+        id: this.id,
+        data: data.slice(offset, end),
+        done: end === data.length,
+      });
+    }
+  }
+
+  close(code = 1000, reason = ""): void {
+    if (this.readyState === WS_CLOSED) return;
+    this.readyState = WS_CLOSED;
+    this.rxChunks = [];
+    this.onLocalClose(this.id);
+    try {
+      this.sendEnvelope({ t: "ws_close", id: this.id, code, reason });
+    } catch {
+      // DataChannel already closed
+    }
+    queueMicrotask(() => {
+      this.onclose?.({ code, reason });
+    });
+  }
+}
+
+export class BrowserWebRtcTransport implements WebRtcTransportLike {
+  private pc: RTCPeerConnection | null = null;
+  private dc: RTCDataChannel | null = null;
+  private dropped = false;
+  private onDropCb: (() => void) | null = null;
+  private seq = 0;
+
+  private readonly pendingPings = new Map<
+    string,
+    { resolve: (msg: RelayEnvelope) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }
+  >();
+  private readonly pendingHttp = new Map<
+    string,
+    {
+      status?: number;
+      headers?: Record<string, string>;
+      chunks: Uint8Array[];
+      resolve: (res: Response) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+      cleanupAbort?: () => void;
+    }
+  >();
+  private readonly sockets = new Map<string, RtcTunneledSocket>();
+
+  isOpen(): boolean {
+    return Boolean(this.pc && this.dc && this.dc.readyState === "open" && !this.dropped);
+  }
+
+  private sendJson(payload: Record<string, unknown>): void {
+    if (!this.dc || this.dc.readyState !== "open") {
+      throw new Error("WebRTC DataChannel is not open");
+    }
+    this.dc.send(JSON.stringify(payload));
+  }
+
+  private handleTransportDrop(reason: string): void {
+    if (this.dropped) return;
+    this.dropped = true;
+    const cb = this.onDropCb;
+    this.onDropCb = null;
+    this.cleanupInternal(reason);
+    cb?.();
+  }
+
+  private cleanupInternal(reason: string): void {
+    for (const [, p] of this.pendingPings) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    this.pendingPings.clear();
+
+    for (const [, h] of this.pendingHttp) {
+      clearTimeout(h.timer);
+      h.cleanupAbort?.();
+      h.reject(new Error(reason));
+    }
+    this.pendingHttp.clear();
+
+    for (const [, sock] of this.sockets) {
+      sock.handleRemoteClose(1006, reason);
+    }
+    this.sockets.clear();
+
+    try {
+      this.dc?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      this.pc?.close();
+    } catch {
+      // ignore
+    }
+    this.dc = null;
+    this.pc = null;
+  }
+
+  private onChannelMessage(rawData: unknown): void {
+    let env: RelayEnvelope;
+    try {
+      env = JSON.parse(String(rawData)) as RelayEnvelope;
+    } catch {
+      return;
+    }
+    const id = env.id ?? "";
+    switch (env.t) {
+      case "pong": {
+        const pending = this.pendingPings.get(id);
+        if (!pending) return;
+        this.pendingPings.delete(id);
+        clearTimeout(pending.timer);
+        pending.resolve(env);
+        return;
+      }
+      case "http_res_head": {
+        const pending = this.pendingHttp.get(id);
+        if (!pending) return;
+        pending.status = env.status ?? 200;
+        pending.headers = env.headers ?? {};
+        return;
+      }
+      case "http_res_chunk": {
+        const pending = this.pendingHttp.get(id);
+        if (!pending) return;
+        if (env.b64) {
+          pending.chunks.push(base64ToBytes(env.b64));
+        }
+        if (!env.done) return;
+        this.pendingHttp.delete(id);
+        clearTimeout(pending.timer);
+        pending.cleanupAbort?.();
+
+        let total = 0;
+        for (const c of pending.chunks) total += c.length;
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of pending.chunks) {
+          merged.set(c, offset);
+          offset += c.length;
+        }
+        const status = pending.status ?? 200;
+        const headers = new Headers(pending.headers ?? {});
+        const body = status === 204 || status === 304 ? null : merged;
+        pending.resolve(new Response(body, { status, headers }));
+        return;
+      }
+      case "http_res_err": {
+        const pending = this.pendingHttp.get(id);
+        if (!pending) return;
+        this.pendingHttp.delete(id);
+        clearTimeout(pending.timer);
+        pending.cleanupAbort?.();
+        pending.reject(new Error(env.error || "WebRTC HTTP error"));
+        return;
+      }
+      case "ws_opened": {
+        this.sockets.get(id)?.handleOpened();
+        return;
+      }
+      case "ws_msg": {
+        this.sockets.get(id)?.handleMessage(env.data ?? "");
+        return;
+      }
+      case "ws_msg_chunk": {
+        this.sockets.get(id)?.handleMessageChunk(env.data ?? "", Boolean(env.done));
+        return;
+      }
+      case "ws_close": {
+        const sock = this.sockets.get(id);
+        if (!sock) return;
+        this.sockets.delete(id);
+        sock.handleRemoteClose(env.code ?? 1000, env.reason ?? "");
+      }
+    }
+  }
+
+  async connect(
+    iceServers: Array<{ urls: string[] }>,
+    instance: string,
+    authHeaders: Record<string, string>,
+    onDrop: () => void,
+  ): Promise<void> {
+    this.close();
+    if (typeof RTCPeerConnection === "undefined") {
+      throw new Error("RTCPeerConnection unavailable");
+    }
+
+    this.dropped = false;
+    this.onDropCb = onDrop;
+    const pc = new RTCPeerConnection({ iceServers });
+    const dc = pc.createDataChannel("tele-bot", { ordered: true });
+    this.pc = pc;
+    this.dc = dc;
+
+    let serverPcId: string | null = null;
+    let resolveGather!: () => void;
+    const gatherPromise = new Promise<void>((resolve) => {
+      resolveGather = resolve;
+    });
+
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) {
+        if (serverPcId) {
+          void fetch("/api/rtc/candidate", {
+            method: "POST",
+            headers: { "content-type": "application/json", ...authHeaders },
+            redirect: "error",
+            body: JSON.stringify({ pcId: serverPcId, candidate: ev.candidate.toJSON() }),
+          }).catch(() => undefined);
+        }
+      } else {
+        resolveGather();
+      }
+    };
+    pc.onicegatheringstatechange = () => {
+      if (pc.iceGatheringState === "complete") resolveGather();
+    };
+
+    const openPromise = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("WebRTC connect timeout")), 6_000);
+      dc.onopen = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      dc.onclose = () => {
+        clearTimeout(timer);
+        if (this.dc === dc) {
+          this.handleTransportDrop("DataChannel closed");
+        }
+      };
+      dc.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("WebRTC DataChannel error"));
+      };
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "closed") {
+          clearTimeout(timer);
+          if (dc.readyState === "open") {
+            if (this.pc === pc) this.handleTransportDrop(`ICE ${pc.iceConnectionState}`);
+          } else {
+            reject(new Error(`ICE ${pc.iceConnectionState}`));
+          }
+        }
+      };
+    });
+
+    dc.onmessage = (ev) => {
+      if (this.dc === dc) this.onChannelMessage(ev.data);
+    };
+
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await Promise.race([
+        gatherPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 3_500)),
+      ]);
+
+      const localDesc = pc.localDescription ?? offer;
+      const offerRes = await fetch("/api/rtc/offer", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...authHeaders },
+        redirect: "error",
+        body: JSON.stringify({ sdp: localDesc.sdp, type: localDesc.type }),
+      });
+      if (!offerRes.ok) {
+        throw new Error(`WebRTC /api/rtc/offer HTTP ${offerRes.status}`);
+      }
+      const ans = (await offerRes.json()) as { pcId: string; sdp: string; type: RTCSdpType };
+      serverPcId = ans.pcId;
+      await pc.setRemoteDescription({ type: ans.type, sdp: ans.sdp });
+      await openPromise;
+      await this.ping(instance, 2_500);
+    } catch (err) {
+      this.close();
+      throw err;
+    }
+  }
+
+  async ping(instance: string, timeoutMs = 2_500): Promise<number> {
+    if (!this.isOpen()) throw new Error("WebRTC DataChannel closed");
+    const id = makeReqId("ping", ++this.seq);
+    const start = performance.now();
+    const pong = await new Promise<RelayEnvelope>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingPings.delete(id);
+        reject(new Error("WebRTC ping timeout"));
+      }, timeoutMs);
+      this.pendingPings.set(id, { resolve, reject, timer });
+      try {
+        this.sendJson({ t: "ping", id, ts: Date.now() });
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingPings.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+    if (pong.instance && pong.instance !== instance) {
+      throw new Error("WebRTC instance mismatch");
+    }
+    return Math.round(performance.now() - start);
+  }
+
+  async fetchApi(path: string, init: RequestInit = {}): Promise<Response> {
+    if (!this.isOpen()) throw new Error("WebRTC DataChannel closed");
+    if (init.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
+    const id = makeReqId("http", ++this.seq);
+    const method = (init.method ?? "GET").toUpperCase();
+    const headers = {
+      ...getAuthHeaders(),
+      ...normalizeHeaders(init.headers),
+    };
+    const bodyBytes = await serializeRequestBody(init.body);
+
+    return new Promise<Response>((resolve, reject) => {
+      const timeoutMs = method === "GET" ? 15_000 : 30_000;
+      const timer = setTimeout(() => {
+        const p = this.pendingHttp.get(id);
+        if (!p) return;
+        this.pendingHttp.delete(id);
+        p.cleanupAbort?.();
+        reject(new Error("WebRTC HTTP request timeout"));
+      }, timeoutMs);
+
+      let cleanupAbort: (() => void) | undefined;
+      if (init.signal) {
+        const onAbort = () => {
+          const p = this.pendingHttp.get(id);
+          if (!p) return;
+          this.pendingHttp.delete(id);
+          clearTimeout(p.timer);
+          reject(new DOMException("Aborted", "AbortError"));
+        };
+        init.signal.addEventListener("abort", onAbort, { once: true });
+        cleanupAbort = () => init.signal?.removeEventListener("abort", onAbort);
+      }
+
+      this.pendingHttp.set(id, {
+        chunks: [],
+        resolve,
+        reject,
+        timer,
+        cleanupAbort,
+      });
+
+      try {
+        if (bodyBytes.length === 0) {
+          this.sendJson({ t: "http_req", id, method, path, headers, hasBody: false });
+        } else if (bodyBytes.length <= CHUNK_RAW_SIZE) {
+          this.sendJson({
+            t: "http_req",
+            id,
+            method,
+            path,
+            headers,
+            hasBody: true,
+            b64: bytesToBase64(bodyBytes),
+            done: true,
+          });
+        } else {
+          this.sendJson({ t: "http_req", id, method, path, headers, hasBody: true });
+          for (let offset = 0; offset < bodyBytes.length; offset += CHUNK_RAW_SIZE) {
+            const end = Math.min(bodyBytes.length, offset + CHUNK_RAW_SIZE);
+            this.sendJson({
+              t: "http_req_chunk",
+              id,
+              b64: bytesToBase64(bodyBytes.subarray(offset, end)),
+              done: end === bodyBytes.length,
+            });
+          }
+        }
+      } catch (err) {
+        this.pendingHttp.delete(id);
+        clearTimeout(timer);
+        cleanupAbort?.();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  openSocket(path: "/ws" | "/ws/terminal", params: URLSearchParams): SocketLike {
+    if (!this.isOpen()) throw new Error("WebRTC DataChannel closed");
+    const id = makeReqId("ws", ++this.seq);
+    const qs = params.toString();
+    const fullPath = qs ? `${path}?${qs}` : path;
+    const sock = new RtcTunneledSocket(
+      id,
+      (env) => this.sendJson(env),
+      (closedId) => {
+        this.sockets.delete(closedId);
+      },
+    );
+    this.sockets.set(id, sock);
+    try {
+      this.sendJson({ t: "ws_open", id, path: fullPath });
+    } catch (err) {
+      this.sockets.delete(id);
+      queueMicrotask(() => {
+        sock.onerror?.(err);
+        sock.handleRemoteClose(1006, err instanceof Error ? err.message : String(err));
+      });
+    }
+    return sock;
+  }
+
+  close(): void {
+    this.dropped = true;
+    this.onDropCb = null;
+    this.cleanupInternal("WebRTC transport closed");
+  }
+}

@@ -20,6 +20,7 @@
     "web:build": "bun src/scripts/build-webapp.ts",
     "web:publish": "bun src/scripts/publish-webapp.ts",
     "web:typecheck": "cd webapp && bun run typecheck",
+    "webrtc:build": "cd sidecars/webrtc-relay && go build -o bin/tele-bot-webrtc-relay .",
     "deploy:reload": "bun src/scripts/reload-service.ts",
     "deploy:smart": "bun src/scripts/deploy-smart.ts",
     "deploy": "bun run check:gate --all && bun run web:build && bun run deploy:reload"

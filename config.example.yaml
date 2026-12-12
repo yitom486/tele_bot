@@ -169,6 +169,17 @@ webapp:
   # directOrigins:
   #   tailscale: "${TELE_BOT_TAILSCALE_ORIGIN}"
   #   lan: "${TELE_BOT_LAN_ORIGIN}"
+  # Optional WebRTC DataChannel direct relay (Go sidecar in sidecars/webrtc-relay).
+  # Auto priority: lan > webrtc > tailscale > entry (LAN always stays top priority).
+  # Requires `bun run webrtc:build` before enabling.
+  # webrtc:
+  #   enabled: true
+  #   sidecarUrl: "http://127.0.0.1:18990"
+  #   autoStart: true
+  #   stunServers:
+  #     - "stun:stun.miwifi.com:3478"
+  #     - "stun:stun.chat.bilibili.com:3478"
+  #     - "stun:stun.hitv.com:3478"
   # Automatically set chat menu button to launch the Mini App when publicUrl starts with https://
   setMenuButton: true
   # Enable session-scoped interactive PTY terminal inside Workspace tab (passwordless via Telegram initData).

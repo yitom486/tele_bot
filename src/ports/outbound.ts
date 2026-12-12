@@ -512,3 +512,27 @@ export interface McpProviderPort {
   ): Promise<SessionMcpAttachment | null> | SessionMcpAttachment | null;
   disposeAll?(): Promise<void> | void;
 }
+
+export interface WebRtcOfferResult {
+  pcId: string;
+  sdp: string;
+  type: string;
+}
+
+export interface WebRtcRelayPort {
+  isReady(): boolean;
+  getClientIceServers(): Array<{ urls: string[] }>;
+  createAnswer(params: {
+    principalId: PrincipalId;
+    sdp: string;
+    type: string;
+    instance?: string;
+  }): Promise<WebRtcOfferResult>;
+  addCandidate(params: {
+    principalId: PrincipalId;
+    pcId: string;
+    candidate: Record<string, unknown>;
+  }): Promise<{ ok: boolean }>;
+  start?(upstreamPort: number, instanceId: string): Promise<void>;
+  dispose?(): Promise<void>;
+}

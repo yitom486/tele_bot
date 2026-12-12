@@ -8,6 +8,7 @@ import type { Update } from "@grammyjs/types";
 import type { AcpClientLike } from "../../src/acp/session-manager";
 import { createAppContainer, type AppContainer } from "../../src/bootstrap/container";
 import { AppConfigSchema, type AppConfig } from "../../src/config/schema";
+import type { WebRtcRelayPort } from "../../src/ports/outbound";
 import type { WebAppRealtimeEvent } from "../../src/shared/contracts";
 
 export interface RecordedBotApiCall {
@@ -346,6 +347,8 @@ export interface IntegrationHarness {
 
 export async function createIntegrationHarness(opts?: {
   directOrigins?: AppConfig["webapp"]["directOrigins"];
+  webrtc?: boolean;
+  webrtcRelay?: WebRtcRelayPort;
   ownerId?: number;
   extraAllowedUserIds?: number[];
   approvalMode?: "auto_all" | "auto_readonly" | "ask";
@@ -395,6 +398,7 @@ export async function createIntegrationHarness(opts?: {
       host: "127.0.0.1",
       port: 8788,
       publicUrl: "https://agent.example.com",
+      ...(opts?.webrtc ? { webrtc: { enabled: true, autoStart: false } } : {}),
       ...(opts?.directOrigins ? { directOrigins: opts.directOrigins } : { devBypassUserId: ownerId }),
     },
   });
@@ -492,6 +496,7 @@ export async function createIntegrationHarness(opts?: {
     bot,
     acpClientFactory: acp.createFactory(),
     mermaidRenderer: null,
+    webrtcRelay: opts?.webrtcRelay,
     distDir,
   });
 

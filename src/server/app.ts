@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
+import { z } from "zod";
 import type { AppConfig } from "../config/schema";
 import {
   InvalidAllowedRootsError,
@@ -25,12 +26,14 @@ import type {
   ChannelHttpMount,
   EventBusPort,
   WebAuthServicePort,
+  WebRtcRelayPort,
 } from "../ports/outbound";
 import type {
   LiveStreamDeltaDto,
   TerminalClientMessage,
   TerminalServerMessage,
   WebAppRealtimeEvent,
+  WebRoutingDto,
 } from "../shared/contracts";
 import { authorizeWebAppRequest } from "../webapp/auth";
 import { type AppHonoEnv, createWebAuthMiddleware } from "./middleware/auth";
@@ -41,7 +44,7 @@ import { createStaticRoutes } from "./routes/static";
 import { createTurnRoutes } from "./routes/turns";
 import { createWebhookRoutes } from "./routes/webhook";
 import { createWorkspaceRoutes } from "./routes/workspace";
-import { HttpRequestError } from "./validation";
+import { HttpRequestError, parseJsonBody } from "./validation";
 
 type WsClientData =
   | {
@@ -70,9 +73,20 @@ export interface AppHttpServerDeps {
   terminalUseCases?: TerminalUseCases;
   eventBus: EventBusPort;
   webAuth?: WebAuthServicePort;
+  webrtcRelay?: WebRtcRelayPort;
   channelHttpMounts?: ChannelHttpMount[];
   distDir?: string;
 }
+
+const RtcOfferBodySchema = z.object({
+  sdp: z.string().min(1),
+  type: z.string().min(1),
+});
+
+const RtcCandidateBodySchema = z.object({
+  pcId: z.string().min(1),
+  candidate: z.record(z.unknown()),
+});
 
 function resolveWebAuthService(deps: AppHttpServerDeps): WebAuthServicePort {
   return (
@@ -186,12 +200,28 @@ export function assertSafeChannelMountPath(basePath: string): string {
   return cleanBase;
 }
 
-export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
+export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()): Hono<AppHonoEnv> {
   const distDir = deps.distDir ?? resolve(process.cwd(), "webapp", "dist");
   const app = new Hono<AppHonoEnv>();
   const webAuth = resolveWebAuthService(deps);
-  const { directOrigins, publicUrl } = deps.config.webapp;
-  const routing = directOrigins ? { origins: directOrigins, instance: randomUUID() } : undefined;
+  const { directOrigins, publicUrl, webrtc } = deps.config.webapp;
+
+  const resolveRouting = (): WebRoutingDto | undefined => {
+    const webrtcReady = Boolean(webrtc.enabled && deps.webrtcRelay?.isReady());
+    if (!directOrigins && !webrtcReady) return undefined;
+    return {
+      instance: instanceId,
+      origins: directOrigins ?? {},
+      ...(webrtcReady && deps.webrtcRelay
+        ? {
+            webrtc: {
+              enabled: true,
+              iceServers: deps.webrtcRelay.getClientIceServers(),
+            },
+          }
+        : {}),
+    };
+  };
 
   app.use("*", compress());
 
@@ -249,7 +279,7 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
     app.all(`${cleanBase}/*`, (c) => mount.fetch(c.req.raw));
   }
 
-  if (routing) {
+  if (directOrigins && publicUrl) {
     const entry = new URL(publicUrl).origin;
     app.use("/api/*", async (c, next) => {
       const origin = c.req.header("Origin");
@@ -269,14 +299,45 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
       }
       await next();
     });
+  }
+  if (directOrigins || webrtc.enabled) {
     // No credentials or session information needed to detect a misrouted reverse proxy.
     app.get("/api/route-probe", (c) => {
       c.header("Cache-Control", "no-store");
-      return c.json({ instance: routing.instance });
+      return c.json({ instance: instanceId });
     });
   }
   app.use("/api/*", createWebAuthMiddleware(webAuth));
-  app.route("/api", createBootstrapRoutes(deps.sessionUseCases, deps.permissionUseCases, routing));
+  app.route("/api", createBootstrapRoutes(deps.sessionUseCases, deps.permissionUseCases, resolveRouting));
+  app.post("/api/rtc/offer", async (c) => {
+    if (!deps.config.webapp.webrtc.enabled || !deps.webrtcRelay?.isReady()) {
+      throw new HttpRequestError(503, "WebRTC relay sidecar is unavailable");
+    }
+    const body = await parseJsonBody(c, RtcOfferBodySchema);
+    const user = c.get("user");
+    const ans = await deps.webrtcRelay.createAnswer({
+      principalId: user.principalId,
+      sdp: body.sdp,
+      type: body.type,
+      instance: instanceId,
+    });
+    c.header("Cache-Control", "no-store");
+    return c.json(ans);
+  });
+  app.post("/api/rtc/candidate", async (c) => {
+    if (!deps.config.webapp.webrtc.enabled || !deps.webrtcRelay?.isReady()) {
+      throw new HttpRequestError(503, "WebRTC relay sidecar is unavailable");
+    }
+    const body = await parseJsonBody(c, RtcCandidateBodySchema);
+    const user = c.get("user");
+    const res = await deps.webrtcRelay.addCandidate({
+      principalId: user.principalId,
+      pcId: body.pcId,
+      candidate: body.candidate,
+    });
+    c.header("Cache-Control", "no-store");
+    return c.json(res);
+  });
   app.route(
     "/api",
     createSessionRoutes({
@@ -302,6 +363,7 @@ export function createHttpApp(deps: AppHttpServerDeps): Hono<AppHonoEnv> {
  */
 export class AppHttpServer {
   readonly app: Hono<AppHonoEnv>;
+  private readonly instanceId = randomUUID();
   private readonly webAuth: WebAuthServicePort;
   private server: ReturnType<typeof Bun.serve<WsClientData>> | null = null;
   private readonly wsClients = new Set<ServerWebSocket<WsClientData>>();
@@ -313,7 +375,11 @@ export class AppHttpServer {
 
   constructor(private readonly deps: AppHttpServerDeps) {
     this.webAuth = resolveWebAuthService(deps);
-    this.app = createHttpApp({ ...deps, webAuth: this.webAuth });
+    this.app = createHttpApp({ ...deps, webAuth: this.webAuth }, this.instanceId);
+  }
+
+  getInstanceId(): string {
+    return this.instanceId;
   }
 
   get port(): number | undefined {

@@ -57,6 +57,7 @@ flowchart LR
         O_TERM["TerminalPort"]
         O_FS["WorkspaceFsPort"]
         O_BUS["EventBusPort"]
+        O_RTC["WebRtcRelayPort"]
     end
 
     subgraph Driven["Driven Adapters - 出站基础设施层 src/adapters/*"]
@@ -67,6 +68,7 @@ flowchart LR
         A_MER["PeleMermaidAdapter · src/media/mermaid-renderer.ts"]
         A_TERM["BunTerminalAdapter · Bun.Terminal POSIX PTY"]
         A_FS["LocalWorkspaceFsAdapter · src/config/loader.ts + src/webapp/workspace-fs.ts"]
+        A_RTC["WebRtcRelayAdapter · sidecars/webrtc-relay (Go pion/webrtc)"]
     end
 
     ROOT["Composition Root · src/bootstrap/container.ts + src/index.ts"]
@@ -110,8 +112,10 @@ flowchart LR
     A_MER -.implements.-> O_MER
     A_TERM -.implements.-> O_TERM
     A_FS -.implements.-> O_FS
+    A_RTC -.implements.-> O_RTC
     O_BUS -.notifies.-> HTTP_IN
     O_AUTH -.protects.-> HTTP_IN
+    O_RTC -.relays.-> HTTP_IN
 
     ROOT -.wires.-> Driving
     ROOT -.wires.-> APP
@@ -371,9 +375,11 @@ erDiagram
 
 ### 可选的直连选路
 
-浏览器始终从公网入口获取页面和带鉴权的 `/api/bootstrap`。启用 `webapp.directOrigins` 后，HTTP 层在响应中加入 `routing`，包含进程实例标识和运维配置的 HTTPS 源。前端只信任新鲜的同源响应，启动缓存不参与选路。每个端点必须反代同一进程。实例标识只用来发现错误回源，身份验证依赖 HTTPS、Telegram 签名和既有的会话归属检查。
+浏览器始终从公网入口获取页面和带鉴权的 `/api/bootstrap`。启用 `webapp.directOrigins` 或 `webapp.webrtc` 后，HTTP 层在响应中加入 `routing`（含进程实例标识 `instanceId`、运维配置的 HTTPS 源以及可选的 `webrtc` ICE 配置）。前端只信任新鲜的同源响应，启动缓存不参与选路。每个端点必须反代同一进程。实例标识只用来发现错误回源，身份验证依赖 HTTPS / DTLS、Telegram 签名和既有的会话归属检查。
 
-`webapp/src/lib/connection.ts` 统一管理探测、线路偏好、切换阈值和故障冷却。REST、附件和两个 WebSocket 使用同一选择。连接改变时事件流重新接收 hello 快照，终端重新附着原会话的 PTY。只读请求可经原入口重试一次，写操作、会触发连接的 GET、上传和终端输入都不重放。Tailscale 的 UDP 直连与中继选择由 Tailscale 管理。架构图中的公网入口始终保留。
+开启 `webapp.webrtc.enabled: true` 后，`WebRtcRelayAdapter` 会在本机回环拉起 `sidecars/webrtc-relay`（Go `pion/webrtc`），前端通过已鉴权的 `POST /api/rtc/offer` 与 `POST /api/rtc/candidate` 完成 SDP/ICE 交换（网关侧使用每进程随机 `RTC_INTERNAL_SECRET` 与 `principalId` 归属隔离保护回环控制面），并在建立加密 DataChannel 后多路复用 HTTP API 与 `/ws` / `/ws/terminal` WebSocket 隧道。Sidecar 严格限制转发路径白名单为 `/api/*`、`/health`、`/ws` 与 `/ws/terminal`（拒绝 `/webhook` 及路径穿越），并注入 `Origin` 与保留全部鉴权头回源至本机 `127.0.0.1:8788`。
+
+[`webapp/src/lib/connection.ts`](../webapp/src/lib/connection.ts)（配合 [`webapp/src/lib/webrtc-transport.ts`](../webapp/src/lib/webrtc-transport.ts)）统一管理探测、线路偏好、切换阈值和故障冷却，严格遵循 **`lan`（局域网永远最优） > `webrtc` > `tailscale` > `entry`（公网入口）** 优先级：当 `lan` 可达时在自动模式下直接命中并跳过 WebRTC 建连。REST、附件和两个 WebSocket 共享同一选路；连接切换时事件流重新接收 `hello` 快照，终端重新附着原会话的 PTY。只读 `GET` 请求可经公网入口重试一次，写操作、触发连接的请求、上传和终端输入均不重放。Tailscale 的 UDP 直连与中继由 Tailscale 管理，架构图中的公网入口始终保留作为最终兜底。
 
 由于所有 Agent CLI（`agy`、`opencode`、`codex-acp`）和本地代码仓库均运行在用户本机，`tele_bot` 仅监听本机回环地址 `127.0.0.1:8788` 且不绑定特定隧道服务。你可以根据环境自选 **零 VPS 的 Cloudflare Tunnel（`cloudflared`）**，或 **自建 VPS 上的 `frp` / SSH `-R` + Caddy 动静分离**（静态前端直接由边缘 Caddy 提供预压缩直出，动态 API 与 WebSocket 经回环端口穿透回本机/各节点），同时共用 4 层纵深安全防线：
 

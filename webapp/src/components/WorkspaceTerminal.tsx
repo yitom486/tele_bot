@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import { latestTerminalLink, shouldCopyTerminalSelection, terminalScreenText } from "@/lib/terminal-copy";
 import { copyTextToClipboard } from "@/lib/markdown-to-plain";
 import { connection } from "@/lib/connection";
+import type { SocketLike } from "@/lib/webrtc-transport";
 import { Copy, CornerDownLeft, Maximize2, RotateCcw, Trash2, WrapText } from "lucide-react";
 import type { TerminalClientMessage, TerminalServerMessage } from "@shared/contracts";
 import { Badge } from "@/components/ui/badge";
@@ -40,7 +41,7 @@ export function WorkspaceTerminal({
   isActive?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const wsRef = useRef<WebSocket | null>(null);
+  const wsRef = useRef<SocketLike | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const linkInput = useRef<HTMLInputElement>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -200,7 +201,6 @@ export function WorkspaceTerminal({
     fitAddonRef.current = fitAddon;
     setDims({ cols: term.cols || 80, rows: term.rows || 24 });
 
-    const origin = connection.origin();
     const params = new URLSearchParams({
       sessionId,
       cols: String(term.cols || 80),
@@ -208,11 +208,11 @@ export function WorkspaceTerminal({
     });
     appendAuthQueryParams(params);
 
-    const ws = new WebSocket(connection.socketUrl(origin, "/ws/terminal", params));
+    const { socket: ws, routeKey } = connection.openSocket("/ws/terminal", params);
     wsRef.current = ws;
-    const handshakeTimer = origin ? window.setTimeout(() => connection.failed(origin), 6000) : undefined;
+    const handshakeTimer = routeKey ? window.setTimeout(() => connection.failed(routeKey), 6000) : undefined;
     const unsubscribeRoute = connection.subscribe(() => {
-      if (!disposed && !ptyExitedRef.current && connection.origin() !== origin) {
+      if (!disposed && !ptyExitedRef.current && connection.routeKey() !== routeKey) {
         setReconnectSeq((n) => n + 1);
       }
     });
@@ -273,7 +273,7 @@ export function WorkspaceTerminal({
         setErrorMsg(ev.reason);
       }
       if (!ptyExitedRef.current && ev.code !== 1000) {
-        connection.failed(origin);
+        connection.failed(routeKey);
         setStatus("connecting");
         if (reconnectTimer === null) {
           reconnectTimer = window.setTimeout(() => {

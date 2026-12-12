@@ -164,6 +164,21 @@ const HttpsOrigin = z.string().trim().refine((value) => {
 }, "Expected a canonical HTTPS origin without credentials, path, query or fragment")
   .transform((value) => new URL(value).origin);
 
+export const WebRtcConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  sidecarUrl: z.string().trim().default("http://127.0.0.1:18990"),
+  autoStart: z.boolean().default(true),
+  binaryPath: z.string().trim().optional(),
+  stunServers: z
+    .array(z.string().trim().min(1))
+    .default([
+      "stun:stun.miwifi.com:3478",
+      "stun:stun.chat.bilibili.com:3478",
+      "stun:stun.hitv.com:3478",
+    ]),
+});
+export type WebRtcConfig = z.infer<typeof WebRtcConfigSchema>;
+
 export const WebAppConfigSchema = z.object({
   enabled: z.boolean().default(true),
   host: z.string().default("127.0.0.1"),
@@ -173,6 +188,7 @@ export const WebAppConfigSchema = z.object({
     lan: HttpsOrigin.optional(),
     tailscale: HttpsOrigin.optional(),
   }).strict().optional(),
+  webrtc: WebRtcConfigSchema.default({}),
   setMenuButton: z.boolean().default(true),
   enableTerminal: z.boolean().default(true),
   allowedPrincipals: z.array(z.string().min(1)).default([]),

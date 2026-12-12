@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { ConnectionManager, selectRoute } from "../webapp/src/lib/connection";
+import type { SocketLike, WebRtcTransportLike } from "../webapp/src/lib/webrtc-transport";
 
 const lan = "https://home.example.com:18443";
 const config = { instance: "server1", origins: { lan } };
@@ -88,4 +89,156 @@ test("a failed route cannot be restored by an in-flight measurement", async () =
   expect(manager.snapshot().probing).toBe(false);
   await manager.probe(true);
   expect(manager.origin()).toBe(lan);
+});
+
+test("route priority strictly keeps LAN top priority, followed by WebRTC > Tailscale > entry", () => {
+  // Even if WebRTC or Tailscale reports lower/equal RTT, LAN always wins in auto mode
+  expect(selectRoute({ entry: 400, lan: 18, webrtc: 12, tailscale: 10 }, "webrtc", "auto")).toBe("lan");
+  expect(selectRoute({ entry: 400, lan: 3, webrtc: 25, tailscale: 45 }, "entry", "auto")).toBe("lan");
+
+  // Without LAN, WebRTC beats Tailscale (unless Tailscale is much faster) and entry
+  expect(selectRoute({ entry: 400, lan: null, webrtc: 28, tailscale: 45 }, "entry", "auto")).toBe("webrtc");
+  expect(selectRoute({ entry: 400, lan: null, webrtc: 180, tailscale: 45 }, "entry", "auto")).toBe("tailscale");
+
+  // Hysteresis protects healthy WebRTC against minor Tailscale jitter, and fallback skips unavailable routes
+  expect(selectRoute({ entry: 400, lan: null, webrtc: 42, tailscale: 40 }, "webrtc", "auto")).toBe("webrtc");
+  expect(selectRoute({ entry: 400, lan: null, webrtc: null, tailscale: 55 }, "webrtc", "auto")).toBe("tailscale");
+  expect(selectRoute({ entry: 400, lan: 3, webrtc: null, tailscale: 55 }, "webrtc", "webrtc")).toBe("lan");
+});
+
+test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, and fails over cleanly", async () => {
+  let open = false;
+  let connectCount = 0;
+  const dropHolder: { fn: (() => void) | null } = { fn: null };
+  let nextHttpStatus = 200;
+  let throwOnFetch = false;
+  const rtcFetchCalls: string[] = [];
+  const httpFetchCalls: string[] = [];
+  const rtcSocketPaths: string[] = [];
+
+  const mockTransport: WebRtcTransportLike = {
+    isOpen: () => open,
+    connect: async (_ice, _inst, _headers, onDrop) => {
+      connectCount++;
+      open = true;
+      dropHolder.fn = onDrop;
+    },
+    ping: async () => 22,
+    fetchApi: async (path, init) => {
+      rtcFetchCalls.push(`${init?.method ?? "GET"} ${path}`);
+      if (throwOnFetch) throw new Error("rtc transport broken");
+      return new Response(JSON.stringify({ ok: true, via: "webrtc" }), { status: nextHttpStatus });
+    },
+    openSocket: (path, params) => {
+      rtcSocketPaths.push(`${path}?${params.toString()}`);
+      const sock: SocketLike = {
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        send: () => {},
+        close: () => {},
+      };
+      return sock;
+    },
+    close: () => {
+      open = false;
+    },
+  };
+
+  const tsOrigin = "https://host.example.ts.net";
+  const manager = new ConnectionManager(
+    async (path) => {
+      if (path.endsWith("/route-probe")) {
+        return Response.json({ instance: "srv-1" });
+      }
+      httpFetchCalls.push(path);
+      return Response.json({ ok: true, via: "http" });
+    },
+    () => mockTransport,
+    () => ({ "x-dev-bypass": "1" }),
+  );
+
+  manager.configure({
+    instance: "srv-1",
+    origins: { lan, tailscale: tsOrigin },
+    webrtc: { enabled: true, iceServers: [{ urls: ["stun:stun.example.com:3478"] }] },
+  });
+
+  // When LAN is reachable, auto probe chooses LAN and skips opening a WebRTC connection
+  await manager.probe();
+  expect(manager.snapshot().active).toBe("lan");
+  expect(connectCount).toBe(0);
+
+  // If LAN becomes unreachable, probe establishes WebRTC and prefers it over Tailscale
+  let lanUp = false;
+  const managerNoLan = new ConnectionManager(
+    async (path) => {
+      if (path.endsWith("/route-probe")) {
+        if (path.startsWith(lan) && !lanUp) throw new Error("lan unreachable");
+        if (path.startsWith(tsOrigin)) await new Promise((r) => setTimeout(r, 35));
+        if (!path.startsWith("http")) await new Promise((r) => setTimeout(r, 60));
+        return Response.json({ instance: "srv-1" });
+      }
+      httpFetchCalls.push(path);
+      return Response.json({ ok: true, via: "http" });
+    },
+    () => mockTransport,
+    () => ({ "x-dev-bypass": "1" }),
+  );
+
+  managerNoLan.configure({
+    instance: "srv-1",
+    origins: { lan, tailscale: tsOrigin },
+    webrtc: { enabled: true, iceServers: [{ urls: ["stun:stun.example.com:3478"] }] },
+  });
+
+  await managerNoLan.probe();
+  expect(managerNoLan.snapshot().active).toBe("webrtc");
+  expect(managerNoLan.routeKey()).toBe("webrtc");
+  expect(connectCount).toBe(1);
+
+  // HTTP & WebSocket traffic go over WebRTC
+  const resOk = await managerNoLan.fetchApi("/api/sessions");
+  expect(await resOk.json()).toEqual({ ok: true, via: "webrtc" });
+  const sock = managerNoLan.openSocket("/ws", new URLSearchParams("a=1"));
+  expect(sock.routeKey).toBe("webrtc");
+  expect(rtcSocketPaths).toEqual(["/ws?a=1"]);
+
+  // Auth / bootstrap stay same-origin (not sent over WebRTC)
+  await managerNoLan.fetchApi("/api/bootstrap");
+  expect(httpFetchCalls).toEqual(["/api/bootstrap"]);
+
+  // Write failure (502) does NOT replay on fallback HTTP and degrades cleanly to Tailscale
+  nextHttpStatus = 502;
+  const postRes = await managerNoLan.fetchApi("/api/sessions/1/prompt", { method: "POST" });
+  expect(postRes.status).toBe(502);
+  expect(managerNoLan.snapshot().active).toBe("tailscale");
+  expect(managerNoLan.routeKey()).toBe(tsOrigin);
+
+  // Manual re-probe recovers WebRTC, then in auto mode safe GET error replays once on Tailscale fallback
+  nextHttpStatus = 200;
+  await managerNoLan.prefer("webrtc");
+  await managerNoLan.prefer("auto");
+  expect(managerNoLan.snapshot().active).toBe("webrtc");
+  throwOnFetch = true;
+  const getFallback = await managerNoLan.fetchApi("/api/sessions");
+  expect(await getFallback.json()).toEqual({ ok: true, via: "http" });
+  expect(httpFetchCalls).toContain(`${tsOrigin}/api/sessions`);
+  expect(managerNoLan.snapshot().active).toBe("tailscale");
+
+  // Unexpected onDrop notifies fallback cleanly when on WebRTC
+  throwOnFetch = false;
+  await managerNoLan.prefer("webrtc");
+  await managerNoLan.prefer("auto");
+  expect(managerNoLan.snapshot().active).toBe("webrtc");
+  dropHolder.fn?.();
+  expect(managerNoLan.snapshot().active).toBe("tailscale");
+
+  // When LAN recovers later, auto probe switches straight back to LAN and closes idle WebRTC
+  lanUp = true;
+  await managerNoLan.prefer("auto");
+  expect(managerNoLan.snapshot().active).toBe("lan");
+  expect(open).toBe(false);
 });
