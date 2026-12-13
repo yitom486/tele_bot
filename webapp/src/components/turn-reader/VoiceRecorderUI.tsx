@@ -1,5 +1,5 @@
 import { memo, useContext, useRef, type PointerEvent as ReactPointerEvent } from "react";
-import { FileText, Loader2, Mic, Send, Trash2, X } from "lucide-react";
+import { Check, Loader2, Mic, Send, Square, Trash2, X } from "lucide-react";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,45 +14,50 @@ function formatDuration(sec: number): string {
 }
 
 const SLIDE_UP_CANCEL_PX = 48;
-const SLIDE_LEFT_TRANSCRIBE_PX = 52;
+const SLIDE_LEFT_DIRECT_SEND_PX = 52;
 
 /**
- * Prominent WeChat-style Hold-to-Talk microphone button rendered directly beside the Send button.
- * - Press & hold: start recording
- * - Release: send immediately
+ * ChatGPT-style dictate-first microphone button (also supporting WeChat hold-to-talk):
+ * - Hold & release (or quick tap to start, tap again to finish): transcribe into composer input box
  * - Slide up while holding: cancel
- * - Slide left while holding: transcribe into composer input box (editable before sending)
+ * - Slide left while holding: send raw voice directly
  * Module-level stable component backed by QuickComposerContext (never defined inline).
  */
 export const ComposerVoiceButton = memo(function ComposerVoiceButton() {
   const { voice } = useContext(QuickComposerContext);
   const originRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
-  const lastIntentRef = useRef<VoiceReleaseIntent>("send");
+  const lastIntentRef = useRef<VoiceReleaseIntent>("transcribe");
 
   if (!voice) return null;
 
   const isRecording = voice.state === "recording";
   const isBusy = voice.state === "uploading" || voice.state === "transcribing";
   const intent = voice.releaseIntent;
+  const isDictateDefault = voice.defaultIntent === "transcribe";
 
-  const modeHint =
-    voice.mode === "native_audio"
-      ? "按住说话，松开发送（上滑取消，左滑转文字）"
-      : voice.mode === "server_stt"
-        ? "按住说话，松开经小模型转写发送（上滑取消，左滑转文字）"
-        : "按住说话，松开发送（上滑取消）";
+  const modeHint = isDictateDefault
+    ? "按住或点按说话，结束自动转文字到输入框（上滑取消，左滑直发原声）"
+    : "按住或点按说话，结束发送语音（上滑取消）";
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
     if (isBusy) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
     e.preventDefault();
+
+    // Second tap in hands-free mode finishes immediately
+    if (isRecording && voice.isHandsFree) {
+      haptic("medium");
+      void voice.beginHold();
+      return;
+    }
+
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore if capture unavailable
     }
     originRef.current = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
-    lastIntentRef.current = "send";
+    lastIntentRef.current = voice.defaultIntent;
     haptic("light");
     void voice.beginHold();
   };
@@ -63,11 +68,11 @@ export const ComposerVoiceButton = memo(function ComposerVoiceButton() {
     const dy = origin.y - e.clientY;
     const dx = origin.x - e.clientX;
 
-    let nextIntent: VoiceReleaseIntent = "send";
+    let nextIntent: VoiceReleaseIntent = voice.defaultIntent;
     if (dy >= SLIDE_UP_CANCEL_PX) {
       nextIntent = "cancel";
-    } else if (voice.canTranscribeToInput && dx >= SLIDE_LEFT_TRANSCRIBE_PX) {
-      nextIntent = "transcribe";
+    } else if (isDictateDefault && dx >= SLIDE_LEFT_DIRECT_SEND_PX) {
+      nextIntent = "send";
     }
 
     if (nextIntent !== lastIntentRef.current) {
@@ -112,15 +117,15 @@ export const ComposerVoiceButton = memo(function ComposerVoiceButton() {
       }
       disabled={isBusy}
       title={modeHint}
-      aria-label="按住说话，松开发送"
+      aria-label={isRecording ? "结束语音输入" : "语音输入（按住或点按说话）"}
       data-slot="tele-voice-record-btn"
       className={cn(
         "size-8 shrink-0 rounded-full transition-all touch-none select-none",
         isRecording
           ? intent === "cancel"
             ? "scale-110 shadow-md shadow-destructive/35"
-            : intent === "transcribe"
-              ? "scale-110 bg-amber-500 text-white hover:bg-amber-500 shadow-md shadow-amber-500/35"
+            : intent === "send" && isDictateDefault
+              ? "scale-110 bg-emerald-600 text-white hover:bg-emerald-600 shadow-md shadow-emerald-600/35"
               : "scale-110 shadow-md shadow-primary/35 ring-4 ring-primary/25"
           : "border border-primary/35 bg-primary/12 text-primary hover:bg-primary/20 active:scale-95",
       )}
@@ -134,8 +139,10 @@ export const ComposerVoiceButton = memo(function ComposerVoiceButton() {
         <Loader2 className="size-4 animate-spin" />
       ) : isRecording && intent === "cancel" ? (
         <X className="size-4" />
-      ) : isRecording && intent === "transcribe" ? (
-        <FileText className="size-4" />
+      ) : isRecording && intent === "send" && isDictateDefault ? (
+        <Send className="size-3.5" />
+      ) : isRecording && voice.isHandsFree ? (
+        <Square className="size-3.5 fill-current" />
       ) : (
         <Mic className="size-4" />
       )}
@@ -144,7 +151,7 @@ export const ComposerVoiceButton = memo(function ComposerVoiceButton() {
 });
 
 /**
- * Live WeChat-style recording & gesture status bar rendered directly above the composer input.
+ * Live recording & dictation status bar rendered directly above the composer input.
  */
 export const VoiceRecordingBar = memo(function VoiceRecordingBar() {
   const { voice } = useContext(QuickComposerContext);
@@ -154,21 +161,24 @@ export const VoiceRecordingBar = memo(function VoiceRecordingBar() {
   const isTranscribing = voice.state === "transcribing";
   const isBusy = isUploading || isTranscribing;
   const intent = voice.releaseIntent;
+  const isDictateDefault = voice.defaultIntent === "transcribe";
 
-  const modeBadge =
-    voice.mode === "native_audio"
+  const modeBadge = isDictateDefault
+    ? "语音输入"
+    : voice.mode === "native_audio"
       ? "原生音频"
-      : voice.mode === "server_stt"
-        ? "小模型转写"
-        : "语音转文字";
+      : "语音转文字";
 
-  const gestureText =
-    intent === "cancel"
-      ? "松开手指，取消发送"
-      : intent === "transcribe"
-        ? "松开手指，转文字到输入框"
-        : voice.canTranscribeToInput
-          ? "松开发送 · 上滑取消 · 左滑转文字"
+  const gestureText = voice.isHandsFree
+    ? isDictateDefault
+      ? "录音中，说完点「完成转字」填入输入框"
+      : "录音中，说完点「发送语音」"
+    : intent === "cancel"
+      ? "松开手指，取消录音"
+      : intent === "send" && isDictateDefault
+        ? "松开手指，直接发送原声"
+        : isDictateDefault
+          ? "松开转文字入框 · 上滑取消 · 左滑直发"
           : "松开发送 · 上滑取消";
 
   return (
@@ -178,8 +188,8 @@ export const VoiceRecordingBar = memo(function VoiceRecordingBar() {
         "animate-in fade-in-0 slide-in-from-bottom-2 duration-150 motion-reduce:animate-none mb-2 rounded-xl border px-3 py-2 text-xs shadow-xs transition-colors select-none",
         !isBusy && intent === "cancel"
           ? "border-destructive/60 bg-destructive/15"
-          : !isBusy && intent === "transcribe"
-            ? "border-amber-500/60 bg-amber-500/15"
+          : !isBusy && intent === "send" && isDictateDefault
+            ? "border-emerald-500/60 bg-emerald-500/15"
             : "border-primary/40 bg-primary/[0.08]",
       )}
     >
@@ -194,8 +204,8 @@ export const VoiceRecordingBar = memo(function VoiceRecordingBar() {
                   "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 motion-reduce:animate-none",
                   intent === "cancel"
                     ? "bg-destructive"
-                    : intent === "transcribe"
-                      ? "bg-amber-500"
+                    : intent === "send" && isDictateDefault
+                      ? "bg-emerald-500"
                       : "bg-primary",
                 )}
               />
@@ -204,8 +214,8 @@ export const VoiceRecordingBar = memo(function VoiceRecordingBar() {
                   "relative inline-flex size-2.5 rounded-full",
                   intent === "cancel"
                     ? "bg-destructive"
-                    : intent === "transcribe"
-                      ? "bg-amber-500"
+                    : intent === "send" && isDictateDefault
+                      ? "bg-emerald-500"
                       : "bg-primary",
                 )}
               />
@@ -213,9 +223,9 @@ export const VoiceRecordingBar = memo(function VoiceRecordingBar() {
           )}
           <span className="font-medium text-foreground tabular-nums shrink-0">
             {isTranscribing
-              ? "正在转写为文字…"
+              ? "正在转文字填入输入框…"
               : isUploading
-                ? "正在发送语音…"
+                ? "正在发送原声…"
                 : formatDuration(voice.elapsedSec)}
           </span>
           {!isBusy && (
@@ -224,8 +234,8 @@ export const VoiceRecordingBar = memo(function VoiceRecordingBar() {
                 "truncate font-medium",
                 intent === "cancel"
                   ? "text-destructive"
-                  : intent === "transcribe"
-                    ? "text-amber-700 dark:text-amber-300"
+                  : intent === "send" && isDictateDefault
+                    ? "text-emerald-700 dark:text-emerald-300"
                     : "text-muted-foreground",
               )}
             >
@@ -242,38 +252,51 @@ export const VoiceRecordingBar = memo(function VoiceRecordingBar() {
         </Badge>
       </div>
 
-      {!isBusy && (
-        <div className="mt-1.5 hidden sm:flex items-center justify-end gap-1.5">
+      {!isBusy && voice.isHandsFree && (
+        <div className="mt-2 flex items-center justify-end gap-1.5">
           <Button
             type="button"
             size="sm"
             variant="ghost"
-            className="h-6 gap-1 px-2 text-[11px] text-muted-foreground hover:text-destructive"
-            onClick={() => voice.cancelRecording()}
+            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive touch-manipulation"
+            onClick={() => {
+              haptic("light");
+              voice.cancelRecording();
+            }}
           >
-            <Trash2 className="size-3" />
+            <Trash2 className="size-3.5" />
             取消
           </Button>
-          {voice.canTranscribeToInput && (
+          {isDictateDefault && (
             <Button
               type="button"
               size="sm"
               variant="outline"
-              className="h-6 gap-1 px-2 text-[11px]"
-              onClick={() => void voice.stopAndTranscribe()}
+              className="h-7 gap-1 px-2.5 text-xs touch-manipulation"
+              onClick={() => {
+                haptic("medium");
+                void voice.stopAndSend();
+              }}
             >
-              <FileText className="size-3" />
-              转文字
+              <Send className="size-3" />
+              直发原声
             </Button>
           )}
           <Button
             type="button"
             size="sm"
-            className="h-6 gap-1 rounded-full px-2.5 text-[11px]"
-            onClick={() => void voice.stopAndSend()}
+            className="h-7 gap-1 rounded-full px-3 text-xs touch-manipulation"
+            onClick={() => {
+              haptic("medium");
+              if (isDictateDefault) {
+                void voice.stopAndTranscribe();
+              } else {
+                void voice.stopAndSend();
+              }
+            }}
           >
-            <Send className="size-3" />
-            发送
+            {isDictateDefault ? <Check className="size-3.5" /> : <Send className="size-3" />}
+            {isDictateDefault ? "完成转字" : "发送语音"}
           </Button>
         </div>
       )}

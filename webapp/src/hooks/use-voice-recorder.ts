@@ -4,7 +4,7 @@ import { preprocessRecordedAudioBlob } from "../lib/audio-preprocess";
 
 export type VoiceDeliveryMode = "native_audio" | "server_stt" | "browser_stt";
 export type VoiceRecorderState = "idle" | "recording" | "uploading" | "transcribing";
-export type VoiceReleaseIntent = "send" | "cancel" | "transcribe";
+export type VoiceReleaseIntent = "transcribe" | "send" | "cancel";
 
 export interface VoiceRecorderCapabilityHint {
   audioPromptSupport?: AudioPromptSupportDto;
@@ -81,7 +81,9 @@ export interface UseVoiceRecorderOptions {
 export interface VoiceRecorderController {
   state: VoiceRecorderState;
   mode: VoiceDeliveryMode;
+  defaultIntent: "transcribe" | "send";
   releaseIntent: VoiceReleaseIntent;
+  isHandsFree: boolean;
   canTranscribeToInput: boolean;
   elapsedSec: number;
   liveTranscript: string;
@@ -94,7 +96,7 @@ export interface VoiceRecorderController {
 }
 
 const MAX_RECORDING_SEC = 180;
-const MIN_HOLD_DURATION_MS = 320;
+const HOLD_THRESHOLD_MS = 320;
 
 async function acquireCrispMicrophoneStream(): Promise<MediaStream> {
   // Disable Android/WebView WebRTC voice-call DSP filters (echoCancellation / noiseSuppression)
@@ -117,9 +119,13 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
   const { capabilities, onRecorded, onError } = options;
   const mode = resolveVoiceDeliveryMode(capabilities);
   const canTranscribeToInput = Boolean(capabilities?.sttConfigured) || mode === "browser_stt";
+  // ChatGPT-style dictate-first default: transcribe into composer input box so users can verify/edit
+  // code terms or attach screenshots before sending. Falls back to direct send if STT is unavailable.
+  const defaultIntent: "transcribe" | "send" = canTranscribeToInput ? "transcribe" : "send";
 
   const [state, setState] = useState<VoiceRecorderState>("idle");
-  const [releaseIntent, setReleaseIntent] = useState<VoiceReleaseIntent>("send");
+  const [releaseIntent, setReleaseIntent] = useState<VoiceReleaseIntent>(defaultIntent);
+  const [isHandsFree, setIsHandsFree] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [liveTranscript, setLiveTranscript] = useState("");
 
@@ -129,10 +135,13 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const holdActiveRef = useRef(false);
+  const handsFreeRef = useRef(false);
   const startingRef = useRef(false);
   const holdStartedAtRef = useRef(0);
-  const stopActionRef = useRef<VoiceReleaseIntent>("send");
-  const releaseIntentRef = useRef<VoiceReleaseIntent>("send");
+  const stopActionRef = useRef<VoiceReleaseIntent>(defaultIntent);
+  const releaseIntentRef = useRef<VoiceReleaseIntent>(defaultIntent);
+  const defaultIntentRef = useRef<"transcribe" | "send">(defaultIntent);
+  defaultIntentRef.current = defaultIntent;
   const transcriptRef = useRef("");
   const mimeInfoRef = useRef<{ mimeType: string; ext: string }>({
     mimeType: "audio/webm",
@@ -173,6 +182,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
   useEffect(() => {
     return () => {
       holdActiveRef.current = false;
+      handsFreeRef.current = false;
       stopActionRef.current = "cancel";
       stopResources();
     };
@@ -186,6 +196,8 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
   const finishWithAction = useCallback(
     (action: VoiceReleaseIntent) => {
       holdActiveRef.current = false;
+      handsFreeRef.current = false;
+      setIsHandsFree(false);
       stopActionRef.current = action;
       const rec = recorderRef.current;
       if (!rec || rec.state === "inactive") {
@@ -194,8 +206,8 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
         transcriptRef.current = "";
         setLiveTranscript("");
         setElapsedSec(0);
-        setReleaseIntent("send");
-        releaseIntentRef.current = "send";
+        setReleaseIntent(defaultIntentRef.current);
+        releaseIntentRef.current = defaultIntentRef.current;
         setState("idle");
         return;
       }
@@ -205,8 +217,8 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
         } catch {
           stopResources();
         }
-        setReleaseIntent("send");
-        releaseIntentRef.current = "send";
+        setReleaseIntent(defaultIntentRef.current);
+        releaseIntentRef.current = defaultIntentRef.current;
         setState("idle");
         return;
       }
@@ -234,6 +246,11 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
   }, [finishWithAction]);
 
   const beginHold = useCallback(async () => {
+    // Tapping mic while already recording in hands-free mode finishes with default action (dictate to input)
+    if (state === "recording" && handsFreeRef.current) {
+      finishWithAction(defaultIntentRef.current);
+      return;
+    }
     if (state !== "idle" || startingRef.current) return;
     if (
       typeof navigator === "undefined" ||
@@ -246,11 +263,13 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
     }
 
     holdActiveRef.current = true;
+    handsFreeRef.current = false;
+    setIsHandsFree(false);
     startingRef.current = true;
     holdStartedAtRef.current = Date.now();
-    releaseIntentRef.current = "send";
-    stopActionRef.current = "send";
-    setReleaseIntent("send");
+    releaseIntentRef.current = defaultIntentRef.current;
+    stopActionRef.current = defaultIntentRef.current;
+    setReleaseIntent(defaultIntentRef.current);
 
     let stream: MediaStream;
     try {
@@ -268,8 +287,8 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
 
     startingRef.current = false;
 
-    // User released finger while waiting for microphone/permission prompt — clean up immediately
-    if (!holdActiveRef.current) {
+    // If cancelled by system (e.g. permission prompt interrupted) while awaiting getUserMedia, clean up
+    if (!holdActiveRef.current && !handsFreeRef.current) {
       for (const track of stream.getTracks()) {
         try {
           track.stop();
@@ -304,7 +323,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
     }
     recorderRef.current = recorder;
 
-    // For non-audio models without backend STT, capture live browser SpeechRecognition in parallel
+    // Capture live browser SpeechRecognition when backend STT is unavailable
     if (mode === "browser_stt") {
       const recognition = createBrowserSpeechRecognition();
       if (recognition) {
@@ -319,7 +338,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
           setLiveTranscript(combined);
         };
         recognition.onerror = () => {
-          // Non-fatal: still upload audio file
+          // Non-fatal
         };
         try {
           recognition.start();
@@ -356,8 +375,10 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       transcriptRef.current = "";
       setLiveTranscript("");
       setElapsedSec(0);
-      setReleaseIntent("send");
-      releaseIntentRef.current = "send";
+      setIsHandsFree(false);
+      handsFreeRef.current = false;
+      setReleaseIntent(defaultIntentRef.current);
+      releaseIntentRef.current = defaultIntentRef.current;
 
       if (action === "cancel" || chunks.length === 0) {
         setState("idle");
@@ -367,7 +388,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       const blob = new Blob(chunks, { type: recordedMime });
       if (blob.size < 256) {
         setState("idle");
-        onErrorRef.current?.("按住时间太短，请按住麦克风说话后再松开。");
+        onErrorRef.current?.("录音时间太短，请重新录制。");
         return;
       }
 
@@ -394,7 +415,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       const sec = Math.floor((Date.now() - startedAt) / 1000);
       setElapsedSec(sec);
       if (sec >= MAX_RECORDING_SEC && recorderRef.current?.state === "recording") {
-        finishWithAction("send");
+        finishWithAction(defaultIntentRef.current);
       }
     }, 250);
 
@@ -406,19 +427,26 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
     (endOpts?: { cancelledBySystem?: boolean }) => {
       const wasHolding = holdActiveRef.current;
       holdActiveRef.current = false;
-      if (!wasHolding && recorderRef.current?.state !== "recording") return;
 
       if (endOpts?.cancelledBySystem) {
+        handsFreeRef.current = false;
+        setIsHandsFree(false);
         finishWithAction("cancel");
         return;
       }
 
+      // If already in hands-free mode, ignore stray pointerup from the second tap that stopped recording
+      if (!wasHolding) return;
+
       const heldMs = Date.now() - holdStartedAtRef.current;
-      if (startingRef.current || heldMs < MIN_HOLD_DURATION_MS) {
-        finishWithAction("cancel");
-        if (!startingRef.current) {
-          onErrorRef.current?.("请按住麦克风说话，松开即可发送（上滑取消）。");
-        }
+      // Quick tap (< 320ms) without sliding away locks into ChatGPT-style hands-free recording mode
+      // so users can speak long requirements without holding the screen down.
+      if (
+        (startingRef.current || heldMs < HOLD_THRESHOLD_MS) &&
+        releaseIntentRef.current === defaultIntentRef.current
+      ) {
+        handsFreeRef.current = true;
+        setIsHandsFree(true);
         return;
       }
 
@@ -431,7 +459,9 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
     () => ({
       state,
       mode,
+      defaultIntent,
       releaseIntent,
+      isHandsFree,
       canTranscribeToInput,
       elapsedSec,
       liveTranscript,
@@ -445,7 +475,9 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
     [
       state,
       mode,
+      defaultIntent,
       releaseIntent,
+      isHandsFree,
       canTranscribeToInput,
       elapsedSec,
       liveTranscript,

@@ -653,7 +653,7 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
                       placeholder={
                         isRunning
                           ? "生成中可继续输入，按回车排队或点「⚡插队」..."
-                          : "输入指令、/ 命令、粘贴截图或按住麦克风说话..."
+                          : "输入指令、/ 命令、粘贴截图或语音输入..."
                       }
                       className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
                       rows={1}
