@@ -451,6 +451,7 @@ export interface SpeechToTextPort {
     mimeType: string;
     fileName: string;
     absPath?: string;
+    contextHint?: string;
   }): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
 }
 

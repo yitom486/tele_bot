@@ -34,11 +34,11 @@ media:
     # "gemini" (Gemini Flash-Lite), "openai_compatible" (OpenAI / Groq / SiliconFlow SenseVoiceSmall / local whisper server), or "command" (local CLI)
     provider: "gemini"
     # apiKey: "${TELE_BOT_STT_API_KEY:-}"
-    # model: "gemini-3.5-flash-lite"                  # or gpt-4o-mini-transcribe / whisper-large-v3-turbo / FunAudioLLM/SenseVoiceSmall
+    # model: "gemini-3.5-flash"                       # or gpt-4o-mini-transcribe / whisper-large-v3-turbo / FunAudioLLM/SenseVoiceSmall
     # baseUrl: "https://api.openai.com/v1"            # required for openai_compatible; optional for gemini
     # language: "zh"
     # timeoutMs: 30000
-    # alwaysTranscribe: true                          # true = also show transcript in chat even for native-audio models
+    # alwaysTranscribe: false                         # true = also show transcript in chat even for native-audio models
     # Local CLI example (provider: "command"):
     # command: "whisper-cli"
     # args: ["-m", "/path/to/ggml-small.bin", "-l", "zh", "--no-timestamps", "-f", "{file}"]

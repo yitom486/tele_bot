@@ -277,6 +277,10 @@ export interface SessionUseCases {
 export interface TurnUseCases {
   executeTurn(params: ExecuteTurnParams): Promise<void>;
   submitPrompt(params: ExecuteTurnParams): Promise<SubmitPromptResult>;
+  transcribeSessionAudio?(params: {
+    sessionId: string;
+    attachmentId: string;
+  }): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
   cancelTurn(sessionId: string): Promise<void>;
   listQueuedPrompts(sessionId: string): QueuedPromptDto[];
   listAllQueuedPromptsForUser(userId: PrincipalId | number): QueuedPromptDto[];

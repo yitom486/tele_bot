@@ -9,6 +9,7 @@ import type { AgentRuntimePort, SpeechToTextPort, WorkspaceFsPort } from "../src
 import { createSqliteRepository } from "../src/adapters/sqlite-repository.adapter";
 import { saveWorkspaceAttachment, resolveWorkspaceAttachment } from "../src/webapp/workspace-fs";
 import { resolveVoiceDeliveryMode } from "../webapp/src/hooks/use-voice-recorder";
+import { encodeMonoWav16, trimAndNormalizePcm } from "../webapp/src/lib/audio-preprocess";
 import type { PromptAudioInput, SessionRuntimeSnapshot } from "../src/domain/models";
 import type { AudioPromptSupportDto } from "../src/shared/contracts";
 
@@ -136,6 +137,7 @@ describe("SpeechToTextAdapter", () => {
     let seenKey = "";
     let seenPath = "";
     let seenMime = "";
+    let seenPromptText = "";
     let seenThinkingLevel = "";
     const server = Bun.serve({
       port: 0,
@@ -144,9 +146,10 @@ describe("SpeechToTextAdapter", () => {
         seenPath = url.pathname;
         seenKey = req.headers.get("x-goog-api-key") ?? "";
         const body = (await req.json()) as {
-          contents?: Array<{ parts?: Array<{ inline_data?: { mime_type?: string; data?: string } }> }>;
+          contents?: Array<{ parts?: Array<{ text?: string; inline_data?: { mime_type?: string; data?: string } }> }>;
           generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
         };
+        seenPromptText = body.contents?.[0]?.parts?.[0]?.text ?? "";
         seenMime = body.contents?.[0]?.parts?.[1]?.inline_data?.mime_type ?? "";
         seenThinkingLevel = body.generationConfig?.thinkingConfig?.thinkingLevel ?? "";
         return Response.json({
@@ -170,24 +173,26 @@ describe("SpeechToTextAdapter", () => {
         provider: "gemini",
         baseUrl: `http://127.0.0.1:${server.port}/v1beta`,
         apiKey: "gemini-test-key",
-        model: "gemini-3.5-flash-lite",
+        model: "gemini-3.5-flash",
         language: "zh",
         args: [],
         timeoutMs: 10_000,
-        alwaysTranscribe: true,
+        alwaysTranscribe: false,
       });
       expect(adapter.isConfigured).toBe(true);
-      expect(adapter.alwaysTranscribe).toBe(true);
+      expect(adapter.alwaysTranscribe).toBe(false);
       const res = await adapter.transcribe({
         data: Buffer.from("fake-ogg-bytes"),
         mimeType: "audio/ogg; codecs=opus",
         fileName: "voice.ogg",
+        contextHint: "Workspace: tele_bot\nPrevious assistant: 语音转写已配置完成",
       });
       expect(res).toEqual({ ok: true, text: "帮我检查一下 tele_bot 的 CI 状态" });
-      expect(seenPath).toBe("/v1beta/models/gemini-3.5-flash-lite:generateContent");
+      expect(seenPath).toBe("/v1beta/models/gemini-3.5-flash:generateContent");
       expect(seenKey).toBe("gemini-test-key");
       expect(seenMime).toBe("audio/ogg");
       expect(seenThinkingLevel).toBe("MINIMAL");
+      expect(seenPromptText).toContain("Workspace: tele_bot");
     } finally {
       server.stop(true);
     }
@@ -445,6 +450,78 @@ describe("TurnService audio & STT routing", () => {
     expect(sentCalls).toHaveLength(1);
     expect(sentCalls[0]!.audios).toBeUndefined();
     expect(sentCalls[0]!.prompt).toContain("media.stt");
+  });
+  test("transcribeSessionAudio passes workspace & recent turn contextHint to STT", async () => {
+    let seenContext = "";
+    const stt: SpeechToTextPort = {
+      isConfigured: true,
+      alwaysTranscribe: false,
+      transcribe: async (input) => {
+        seenContext = input.contextHint ?? "";
+        return { ok: true, text: "帮我部署一下 tele_bot" };
+      },
+    };
+    const { dir, session, repo, turnService } = setupTurnHarness({
+      audioPromptSupport: "unsupported",
+      stt,
+    });
+    repo.saveTurnRecord({
+      id: "turn-prev-1",
+      sessionId: session.id,
+      userPrompt: "检查一下语音配置",
+      thoughtText: "",
+      tools: [],
+      plan: [],
+      answerMarkdown: "已完成语音转写配置",
+      modelLabel: "GPT-5",
+      thinkingLabel: "medium",
+      modeLabel: "default",
+      phase: "done",
+      elapsedSec: 2,
+    });
+
+    const saved = await saveWorkspaceAttachment(dir, {
+      fileName: "voice.wav",
+      mimeType: "audio/wav",
+      data: Buffer.from("RIFFfakewav"),
+    });
+
+    const res = await turnService.transcribeSessionAudio({
+      sessionId: session.id,
+      attachmentId: saved.id,
+    });
+    expect(res).toEqual({ ok: true, text: "帮我部署一下 tele_bot" });
+    expect(seenContext).toContain("Previous assistant: 已完成语音转写配置");
+  });
+});
+
+describe("client audio preprocessing", () => {
+  test("trims leading and trailing silence and normalizes low-volume speech", () => {
+    const sampleRate = 16_000;
+    // 2s silence + 1s low speech (0.2 amplitude) + 2s silence = 5s total (80,000 samples)
+    const pcm = new Float32Array(sampleRate * 5);
+    for (let i = sampleRate * 2; i < sampleRate * 3; i += 1) {
+      pcm[i] = 0.2 * Math.sin((2 * Math.PI * 440 * i) / sampleRate);
+    }
+
+    const processed = trimAndNormalizePcm(pcm, sampleRate);
+    // Should be ~1.36s (1s speech + 2 * 180ms padding), much shorter than 5s
+    expect(processed.length).toBeLessThan(sampleRate * 1.6);
+    expect(processed.length).toBeGreaterThan(sampleRate * 1.1);
+
+    let peak = 0;
+    for (let i = 0; i < processed.length; i += 1) {
+      const v = Math.abs(processed[i] ?? 0);
+      if (v > peak) peak = v;
+    }
+    expect(peak).toBeGreaterThan(0.8);
+    expect(peak).toBeLessThanOrEqual(0.86);
+
+    const wav = encodeMonoWav16(processed, sampleRate);
+    const view = new DataView(wav);
+    expect(String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3))).toBe("RIFF");
+    expect(view.getUint32(24, true)).toBe(sampleRate);
+    expect(view.getUint32(40, true)).toBe(processed.length * 2);
   });
 });
 

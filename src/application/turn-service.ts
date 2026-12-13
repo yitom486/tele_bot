@@ -514,7 +514,60 @@ export class TurnService implements TurnUseCases {
     }
   }
 
+  private buildSttContextHint(sessionId: string, workspaceRoot: string): string {
+    const lines: string[] = [];
+    const workspaceName = workspaceRoot.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+    if (workspaceName) {
+      lines.push(`Workspace: ${workspaceName}`);
+    }
+    const session = this.deps.repo.getSessionById(sessionId);
+    const title = (session?.customTitle || session?.agentTitle || session?.title || "").trim();
+    if (title) {
+      lines.push(`Topic: ${title.slice(0, 80)}`);
+    }
+    const recent = this.deps.repo.listTurnsBySession(sessionId, 1)[0];
+    if (recent) {
+      const prevUser = recent.userPrompt.replace(/\s+/g, " ").trim().slice(0, 100);
+      const prevAns = recent.answerMarkdown.replace(/\s+/g, " ").trim().slice(0, 180);
+      if (prevUser) lines.push(`Previous user: ${prevUser}`);
+      if (prevAns) lines.push(`Previous assistant: ${prevAns}`);
+    }
+    return lines.join("\n").slice(0, 380);
+  }
+
+  async transcribeSessionAudio(params: {
+    sessionId: string;
+    attachmentId: string;
+  }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+    const session = this.deps.repo.getSessionById(params.sessionId);
+    if (!session || session.archived) {
+      return { ok: false, error: "会话不存在或已归档" };
+    }
+    if (!this.deps.workspace) {
+      return { ok: false, error: "工作区附件服务不可用" };
+    }
+    const stt = this.deps.speechToText;
+    if (!stt?.isConfigured) {
+      return { ok: false, error: "未配置语音转文字小模型 (media.stt)" };
+    }
+    const file = await this.deps.workspace
+      .resolveSessionAttachment(session.workspaceRoot, params.attachmentId)
+      .catch(() => null);
+    if (!file || file.kind !== "audio") {
+      return { ok: false, error: "未找到对应的语音附件" };
+    }
+    const contextHint = this.buildSttContextHint(session.id, session.workspaceRoot);
+    return stt.transcribe({
+      data: file.data,
+      mimeType: file.mimeType,
+      fileName: file.fileName,
+      absPath: file.absPath,
+      contextHint,
+    });
+  }
+
   private async resolvePromptAttachmentIds(
+    sessionId: string,
     workspaceRoot: string,
     attachmentIds: string[],
     supportsImages: boolean,
@@ -582,11 +635,13 @@ export class TurnService implements TurnUseCases {
         let transcribedText = "";
 
         if (shouldTranscribe && stt?.isConfigured && (!canSendNativeAudio || stt.alwaysTranscribe)) {
+          const contextHint = this.buildSttContextHint(sessionId, workspaceRoot);
           const sttRes = await stt.transcribe({
             data: file.data,
             mimeType: file.mimeType,
             fileName: file.fileName,
             absPath: file.absPath,
+            contextHint,
           });
           if (sttRes.ok) {
             transcribedText = sttRes.text;
@@ -681,6 +736,7 @@ export class TurnService implements TurnUseCases {
 
     if (params.attachmentIds?.length && this.deps.workspace) {
       resolvedForSteer = await this.resolvePromptAttachmentIds(
+        params.sessionId,
         session.workspaceRoot,
         params.attachmentIds,
         supportsImages,
@@ -977,6 +1033,7 @@ export class TurnService implements TurnUseCases {
 
       if (params.attachmentIds?.length && this.deps.workspace) {
         const resolved = await this.resolvePromptAttachmentIds(
+          params.sessionId,
           view.record.workspaceRoot,
           params.attachmentIds,
           view.capabilities.supportsImages,

@@ -768,9 +768,41 @@ export function TurnReaderView({
   );
 
   const handleVoiceRecorded = useCallback(
-    async ({ file, transcript }: { file: File; transcript?: string }) => {
+    async ({
+      file,
+      transcript,
+      action,
+    }: {
+      file: File;
+      transcript?: string;
+      action: "send" | "transcribe";
+    }) => {
       if (!sessionId) return;
       setSendError(null);
+
+      if (action === "transcribe") {
+        if (view?.capabilities.sttConfigured) {
+          const { attachment: uploaded } = await api.uploadAttachment(sessionId, file);
+          const res = await api.transcribeAudio(sessionId, uploaded.id);
+          const text = res.text.trim();
+          if (text) {
+            haptic("success");
+            setPendingComposerDraft(text);
+          } else {
+            setSendError("未识别到清晰人声，请重试。");
+          }
+          return;
+        }
+        const cleaned = transcript?.trim();
+        if (cleaned) {
+          haptic("success");
+          setPendingComposerDraft(cleaned);
+        } else {
+          setSendError("当前未配置后端语音转文字模型 (media.stt)，请重试。");
+        }
+        return;
+      }
+
       const { attachment: uploaded } = await api.uploadAttachment(sessionId, file);
       const wasRunning = Boolean(useWorkbenchStore.getState().liveStreams[sessionId]);
       const requestId = createRequestId();
@@ -814,7 +846,15 @@ export function TurnReaderView({
         setSendError(err instanceof Error ? err.message : "语音发送失败，请重试");
       }
     },
-    [sessionId, sendPrompt, upsertLiveStream, clearLiveStream, upsertQueuedPrompt],
+    [
+      sessionId,
+      view?.capabilities.sttConfigured,
+      setPendingComposerDraft,
+      sendPrompt,
+      upsertLiveStream,
+      clearLiveStream,
+      upsertQueuedPrompt,
+    ],
   );
 
   const voiceRecorder = useVoiceRecorder({

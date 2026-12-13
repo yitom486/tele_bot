@@ -247,6 +247,14 @@ export const api = {
     ),
   stopTurn: (id: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" }),
+  transcribeAudio: (id: string, attachmentId: string) =>
+    apiFetch<{ ok: true; text: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/transcribe`,
+      {
+        method: "POST",
+        body: JSON.stringify({ attachmentId }),
+      },
+    ),
   sendPrompt: (
     id: string,
     payload:

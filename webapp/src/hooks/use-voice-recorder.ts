@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AudioPromptSupportDto } from "../../../src/shared/contracts";
+import { preprocessRecordedAudioBlob } from "../lib/audio-preprocess";
 
 export type VoiceDeliveryMode = "native_audio" | "server_stt" | "browser_stt";
-export type VoiceRecorderState = "idle" | "recording" | "uploading";
+export type VoiceRecorderState = "idle" | "recording" | "uploading" | "transcribing";
+export type VoiceReleaseIntent = "send" | "cancel" | "transcribe";
 
 export interface VoiceRecorderCapabilityHint {
   audioPromptSupport?: AudioPromptSupportDto;
@@ -68,27 +70,56 @@ function createBrowserSpeechRecognition(): BrowserSpeechRecognitionLike | null {
 
 export interface UseVoiceRecorderOptions {
   capabilities?: VoiceRecorderCapabilityHint;
-  onRecorded: (payload: { file: File; transcript?: string }) => Promise<void>;
+  onRecorded: (payload: {
+    file: File;
+    transcript?: string;
+    action: "send" | "transcribe";
+  }) => Promise<void>;
   onError?: (message: string) => void;
 }
 
 export interface VoiceRecorderController {
   state: VoiceRecorderState;
   mode: VoiceDeliveryMode;
+  releaseIntent: VoiceReleaseIntent;
+  canTranscribeToInput: boolean;
   elapsedSec: number;
   liveTranscript: string;
-  startRecording: () => Promise<void>;
+  beginHold: () => Promise<void>;
+  updateReleaseIntent: (intent: VoiceReleaseIntent) => void;
+  endHold: (options?: { cancelledBySystem?: boolean }) => void;
   stopAndSend: () => Promise<void>;
+  stopAndTranscribe: () => Promise<void>;
   cancelRecording: () => void;
 }
 
 const MAX_RECORDING_SEC = 180;
+const MIN_HOLD_DURATION_MS = 320;
+
+async function acquireCrispMicrophoneStream(): Promise<MediaStream> {
+  // Disable Android/WebView WebRTC voice-call DSP filters (echoCancellation / noiseSuppression)
+  // that crush 1kHz-3kHz Mandarin consonants and cause STT misrecognition.
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+  } catch {
+    return navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+}
 
 export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorderController {
   const { capabilities, onRecorded, onError } = options;
   const mode = resolveVoiceDeliveryMode(capabilities);
+  const canTranscribeToInput = Boolean(capabilities?.sttConfigured) || mode === "browser_stt";
 
   const [state, setState] = useState<VoiceRecorderState>("idle");
+  const [releaseIntent, setReleaseIntent] = useState<VoiceReleaseIntent>("send");
   const [elapsedSec, setElapsedSec] = useState(0);
   const [liveTranscript, setLiveTranscript] = useState("");
 
@@ -97,9 +128,16 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
   const speechRef = useRef<BrowserSpeechRecognitionLike | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
-  const cancelledRef = useRef(false);
+  const holdActiveRef = useRef(false);
+  const startingRef = useRef(false);
+  const holdStartedAtRef = useRef(0);
+  const stopActionRef = useRef<VoiceReleaseIntent>("send");
+  const releaseIntentRef = useRef<VoiceReleaseIntent>("send");
   const transcriptRef = useRef("");
-  const mimeInfoRef = useRef<{ mimeType: string; ext: string }>({ mimeType: "audio/webm", ext: "webm" });
+  const mimeInfoRef = useRef<{ mimeType: string; ext: string }>({
+    mimeType: "audio/webm",
+    ext: "webm",
+  });
 
   const onRecordedRef = useRef(onRecorded);
   onRecordedRef.current = onRecorded;
@@ -134,44 +172,69 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
 
   useEffect(() => {
     return () => {
-      cancelledRef.current = true;
+      holdActiveRef.current = false;
+      stopActionRef.current = "cancel";
       stopResources();
     };
   }, [stopResources]);
 
-  const cancelRecording = useCallback(() => {
-    cancelledRef.current = true;
-    const rec = recorderRef.current;
-    if (rec && rec.state !== "inactive") {
+  const updateReleaseIntent = useCallback((intent: VoiceReleaseIntent) => {
+    releaseIntentRef.current = intent;
+    setReleaseIntent(intent);
+  }, []);
+
+  const finishWithAction = useCallback(
+    (action: VoiceReleaseIntent) => {
+      holdActiveRef.current = false;
+      stopActionRef.current = action;
+      const rec = recorderRef.current;
+      if (!rec || rec.state === "inactive") {
+        stopResources();
+        chunksRef.current = [];
+        transcriptRef.current = "";
+        setLiveTranscript("");
+        setElapsedSec(0);
+        setReleaseIntent("send");
+        releaseIntentRef.current = "send";
+        setState("idle");
+        return;
+      }
+      if (action === "cancel") {
+        try {
+          rec.stop();
+        } catch {
+          stopResources();
+        }
+        setReleaseIntent("send");
+        releaseIntentRef.current = "send";
+        setState("idle");
+        return;
+      }
+      setState(action === "transcribe" ? "transcribing" : "uploading");
       try {
         rec.stop();
       } catch {
-        // ignore
+        stopResources();
+        setState("idle");
       }
-    }
-    stopResources();
-    chunksRef.current = [];
-    transcriptRef.current = "";
-    setLiveTranscript("");
-    setElapsedSec(0);
-    setState("idle");
-  }, [stopResources]);
+    },
+    [stopResources],
+  );
+
+  const cancelRecording = useCallback(() => {
+    finishWithAction("cancel");
+  }, [finishWithAction]);
 
   const stopAndSend = useCallback(async () => {
-    const rec = recorderRef.current;
-    if (!rec || rec.state === "inactive") return;
-    cancelledRef.current = false;
-    setState("uploading");
-    try {
-      rec.stop();
-    } catch {
-      stopResources();
-      setState("idle");
-    }
-  }, [stopResources]);
+    finishWithAction("send");
+  }, [finishWithAction]);
 
-  const startRecording = useCallback(async () => {
-    if (state !== "idle") return;
+  const stopAndTranscribe = useCallback(async () => {
+    finishWithAction("transcribe");
+  }, [finishWithAction]);
+
+  const beginHold = useCallback(async () => {
+    if (state !== "idle" || startingRef.current) return;
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices ||
@@ -182,10 +245,19 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       return;
     }
 
+    holdActiveRef.current = true;
+    startingRef.current = true;
+    holdStartedAtRef.current = Date.now();
+    releaseIntentRef.current = "send";
+    stopActionRef.current = "send";
+    setReleaseIntent("send");
+
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await acquireCrispMicrophoneStream();
     } catch (err) {
+      holdActiveRef.current = false;
+      startingRef.current = false;
       const msg =
         err instanceof Error && /denied|permission|notallowed/i.test(err.name + err.message)
           ? "未获得麦克风权限，请在系统或 Telegram 设置中允许麦克风访问。"
@@ -194,22 +266,41 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       return;
     }
 
+    startingRef.current = false;
+
+    // User released finger while waiting for microphone/permission prompt — clean up immediately
+    if (!holdActiveRef.current) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
     const mimeInfo = pickBestRecordingMime();
     mimeInfoRef.current = mimeInfo;
     chunksRef.current = [];
     transcriptRef.current = "";
-    cancelledRef.current = false;
     setLiveTranscript("");
     setElapsedSec(0);
     streamRef.current = stream;
 
     let recorder: MediaRecorder;
     try {
-      recorder = mimeInfo.mimeType
-        ? new MediaRecorder(stream, { mimeType: mimeInfo.mimeType })
-        : new MediaRecorder(stream);
+      const recOpts: MediaRecorderOptions = { audioBitsPerSecond: 128_000 };
+      if (mimeInfo.mimeType) recOpts.mimeType = mimeInfo.mimeType;
+      recorder = new MediaRecorder(stream, recOpts);
     } catch {
-      recorder = new MediaRecorder(stream);
+      try {
+        recorder = mimeInfo.mimeType
+          ? new MediaRecorder(stream, { mimeType: mimeInfo.mimeType })
+          : new MediaRecorder(stream);
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
     }
     recorderRef.current = recorder;
 
@@ -246,7 +337,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
     };
 
     recorder.onstop = () => {
-      const wasCancelled = cancelledRef.current;
+      const action = stopActionRef.current;
       const chunks = chunksRef.current;
       const finalTranscript = transcriptRef.current.trim();
       const recordedMime =
@@ -265,8 +356,10 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       transcriptRef.current = "";
       setLiveTranscript("");
       setElapsedSec(0);
+      setReleaseIntent("send");
+      releaseIntentRef.current = "send";
 
-      if (wasCancelled || chunks.length === 0) {
+      if (action === "cancel" || chunks.length === 0) {
         setState("idle");
         return;
       }
@@ -274,52 +367,94 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       const blob = new Blob(chunks, { type: recordedMime });
       if (blob.size < 256) {
         setState("idle");
-        onErrorRef.current?.("录音时间太短，请重新录制。");
+        onErrorRef.current?.("按住时间太短，请按住麦克风说话后再松开。");
         return;
       }
 
-      const file = new File([blob], `voice-${Date.now()}.${ext}`, {
-        type: recordedMime,
-        lastModified: Date.now(),
-      });
-
-      setState("uploading");
-      void onRecordedRef
-        .current({
-          file,
-          ...(finalTranscript ? { transcript: finalTranscript } : {}),
-        })
-        .catch((err) => {
-          onErrorRef.current?.(err instanceof Error ? err.message : "语音发送失败，请重试");
-        })
-        .finally(() => {
+      setState(action === "transcribe" ? "transcribing" : "uploading");
+      void (async () => {
+        try {
+          const file = await preprocessRecordedAudioBlob(blob, ext, recordedMime);
+          await onRecordedRef.current({
+            file,
+            ...(finalTranscript ? { transcript: finalTranscript } : {}),
+            action,
+          });
+        } catch (err) {
+          onErrorRef.current?.(err instanceof Error ? err.message : "语音处理失败，请重试");
+        } finally {
           setState("idle");
-        });
+        }
+      })();
     };
 
     const startedAt = Date.now();
+    holdStartedAtRef.current = startedAt;
     timerRef.current = window.setInterval(() => {
       const sec = Math.floor((Date.now() - startedAt) / 1000);
       setElapsedSec(sec);
       if (sec >= MAX_RECORDING_SEC && recorderRef.current?.state === "recording") {
-        void stopAndSend();
+        finishWithAction("send");
       }
-    }, 500);
+    }, 250);
 
-    recorder.start(250);
+    recorder.start(200);
     setState("recording");
-  }, [state, mode, stopResources, stopAndSend]);
+  }, [state, mode, stopResources, finishWithAction]);
+
+  const endHold = useCallback(
+    (endOpts?: { cancelledBySystem?: boolean }) => {
+      const wasHolding = holdActiveRef.current;
+      holdActiveRef.current = false;
+      if (!wasHolding && recorderRef.current?.state !== "recording") return;
+
+      if (endOpts?.cancelledBySystem) {
+        finishWithAction("cancel");
+        return;
+      }
+
+      const heldMs = Date.now() - holdStartedAtRef.current;
+      if (startingRef.current || heldMs < MIN_HOLD_DURATION_MS) {
+        finishWithAction("cancel");
+        if (!startingRef.current) {
+          onErrorRef.current?.("请按住麦克风说话，松开即可发送（上滑取消）。");
+        }
+        return;
+      }
+
+      finishWithAction(releaseIntentRef.current);
+    },
+    [finishWithAction],
+  );
 
   return useMemo(
     () => ({
       state,
       mode,
+      releaseIntent,
+      canTranscribeToInput,
       elapsedSec,
       liveTranscript,
-      startRecording,
+      beginHold,
+      updateReleaseIntent,
+      endHold,
       stopAndSend,
+      stopAndTranscribe,
       cancelRecording,
     }),
-    [state, mode, elapsedSec, liveTranscript, startRecording, stopAndSend, cancelRecording],
+    [
+      state,
+      mode,
+      releaseIntent,
+      canTranscribeToInput,
+      elapsedSec,
+      liveTranscript,
+      beginHold,
+      updateReleaseIntent,
+      endHold,
+      stopAndSend,
+      stopAndTranscribe,
+      cancelRecording,
+    ],
   );
 }

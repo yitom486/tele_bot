@@ -51,6 +51,10 @@ const SendPromptBodySchema = z
     { message: "Prompt or at least one attachment is required", path: ["prompt"] },
   );
 
+const TranscribeAudioBodySchema = z.object({
+  attachmentId: z.string().trim().min(1).max(200),
+});
+
 const CompactSessionBodySchema = z.object({
   instructions: z.string().trim().max(2000).optional(),
 });
@@ -373,6 +377,23 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
       await turnUseCases.cancelTurn(session.id);
     }
     return c.json({ ok: true });
+  });
+
+  route.post("/sessions/:id/transcribe", async (c) => {
+    const user = c.get("user");
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);
+    const body = await parseJsonBody(c, TranscribeAudioBodySchema);
+    if (!turnUseCases?.transcribeSessionAudio) {
+      return c.json({ ok: false, error: "Transcribe service unavailable" }, 503);
+    }
+    const res = await turnUseCases.transcribeSessionAudio({
+      sessionId: session.id,
+      attachmentId: body.attachmentId,
+    });
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, 400);
+    }
+    return c.json({ ok: true, text: res.text });
   });
 
   route.post("/sessions/:id/prompt", async (c) => {

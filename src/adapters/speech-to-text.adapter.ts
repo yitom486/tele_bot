@@ -28,7 +28,7 @@ function inferAudioExt(mimeType: string, fileName: string): string {
 }
 
 const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
 const GEMINI_EMPTY_SENTINEL = "[[EMPTY_AUDIO]]";
 
 function normalizeTranscriptionEndpoint(baseUrl: string): string {
@@ -88,6 +88,7 @@ export class SpeechToTextAdapter implements SpeechToTextPort {
     mimeType: string;
     fileName: string;
     absPath?: string;
+    contextHint?: string;
   }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     if (!this.isConfigured) {
       return { ok: false, error: "未配置语音转文字小模型 (media.stt)" };
@@ -109,6 +110,7 @@ export class SpeechToTextAdapter implements SpeechToTextPort {
     data: Buffer;
     mimeType: string;
     fileName: string;
+    contextHint?: string;
   }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     const apiKey = this.config.apiKey?.trim();
     if (!apiKey) {
@@ -125,11 +127,16 @@ export class SpeechToTextAdapter implements SpeechToTextPort {
     const langHint = this.config.language?.trim()
       ? ` Primary language hint: ${this.config.language.trim()} (keep mixed English/technical terms intact).`
       : "";
+    const trimmedContext = input.contextHint?.trim().slice(0, 400);
+    const contextBlock = trimmedContext
+      ? `\nRecent conversation context (use ONLY to disambiguate homophones, project names, and technical terms — NEVER invent words not actually spoken in the audio):\n${trimmedContext}`
+      : "";
     const instruction =
       `Transcribe the user's speech in this audio verbatim into clean text with proper punctuation.` +
       `${langHint} Preserve code identifiers, file paths, CLI commands, and English technical terms accurately.` +
       ` Output ONLY the transcription text — do NOT answer, explain, translate, or add quotes/prefixes.` +
-      ` If there is no intelligible speech, output exactly ${GEMINI_EMPTY_SENTINEL}.`;
+      ` If there is no intelligible speech, output exactly ${GEMINI_EMPTY_SENTINEL}.` +
+      contextBlock;
 
     const generationConfig: Record<string, unknown> = { temperature: 0 };
     if (/^gemini-[34]/i.test(model.replace(/^models\//i, ""))) {
@@ -200,6 +207,7 @@ export class SpeechToTextAdapter implements SpeechToTextPort {
     data: Buffer;
     mimeType: string;
     fileName: string;
+    contextHint?: string;
   }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     const baseUrl = this.config.baseUrl?.trim();
     if (!baseUrl) {
@@ -217,6 +225,9 @@ export class SpeechToTextAdapter implements SpeechToTextPort {
     form.append("model", this.config.model || "whisper-1");
     if (this.config.language?.trim()) {
       form.append("language", this.config.language.trim());
+    }
+    if (input.contextHint?.trim()) {
+      form.append("prompt", input.contextHint.trim().slice(0, 220));
     }
     form.append("response_format", "json");
 
