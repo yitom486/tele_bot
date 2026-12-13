@@ -99,10 +99,12 @@ export function compactTurnForBootstrap(
   return changed ? { ...turn, toolsJson: JSON.stringify(compacted) } : turn;
 }
 
-function isMediaSttConfigured(config: AppConfig): boolean {
+export function isMediaSttConfigured(config: Pick<AppConfig, "media">): boolean {
   const stt = config.media?.stt;
   if (!stt?.enabled) return false;
-  return stt.provider === "command" ? Boolean(stt.command?.trim()) : Boolean(stt.baseUrl?.trim());
+  if (stt.provider === "command") return Boolean(stt.command?.trim());
+  if (stt.provider === "gemini") return Boolean(stt.apiKey?.trim());
+  return Boolean(stt.baseUrl?.trim());
 }
 
 function toSessionRuntimeViewDto(

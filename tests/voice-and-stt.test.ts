@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { SpeechToTextAdapter } from "../src/adapters/speech-to-text.adapter";
 import { AppEventBus } from "../src/application/event-bus";
+import { isMediaSttConfigured } from "../src/application/session-service";
 import { TurnService } from "../src/application/turn-service";
 import type { AgentRuntimePort, SpeechToTextPort, WorkspaceFsPort } from "../src/ports/outbound";
 import { createSqliteRepository } from "../src/adapters/sqlite-repository.adapter";
@@ -522,6 +523,40 @@ describe("client audio preprocessing", () => {
     expect(String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3))).toBe("RIFF");
     expect(view.getUint32(24, true)).toBe(sampleRate);
     expect(view.getUint32(40, true)).toBe(processed.length * 2);
+  });
+});
+
+describe("isMediaSttConfigured", () => {
+  test("recognizes gemini provider with apiKey and no baseUrl", () => {
+    expect(
+      isMediaSttConfigured({
+        media: {
+          stt: {
+            enabled: true,
+            provider: "gemini",
+            apiKey: "test-key",
+            model: "gemini-3.5-flash",
+            args: [],
+            timeoutMs: 30_000,
+            alwaysTranscribe: false,
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isMediaSttConfigured({
+        media: {
+          stt: {
+            enabled: true,
+            provider: "gemini",
+            model: "gemini-3.5-flash",
+            args: [],
+            timeoutMs: 30_000,
+            alwaysTranscribe: false,
+          },
+        },
+      }),
+    ).toBe(false);
   });
 });
 

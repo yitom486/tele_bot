@@ -99,20 +99,69 @@ const MAX_RECORDING_SEC = 180;
 const HOLD_THRESHOLD_MS = 320;
 
 async function acquireCrispMicrophoneStream(): Promise<MediaStream> {
-  // Disable Android/WebView WebRTC voice-call DSP filters (echoCancellation / noiseSuppression)
-  // that crush 1kHz-3kHz Mandarin consonants and cause STT misrecognition.
+  // Keep hardware noiseSuppression + echoCancellation enabled so Android/mobile mics
+  // do not pick up loud 3kHz-6kHz ambient/hardware whine when autoGainControl boosts input.
+  // IMPORTANT: Only fall back to `{ audio: true }` on OverconstrainedError — NEVER re-call
+  // getUserMedia on NotAllowedError/AbortError, or Telegram Android pops the dialog twice!
   try {
     return await navigator.mediaDevices.getUserMedia({
       audio: {
-        echoCancellation: false,
-        noiseSuppression: false,
+        echoCancellation: true,
+        noiseSuppression: true,
         autoGainControl: true,
         channelCount: 1,
       },
     });
-  } catch {
-    return navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "";
+    if (name === "OverconstrainedError" || name === "TypeError") {
+      return navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+    throw err;
   }
+}
+
+function isStreamLive(stream: MediaStream | null): stream is MediaStream {
+  if (!stream) return false;
+  const tracks = stream.getAudioTracks();
+  return tracks.length > 0 && tracks.some((t) => t.readyState === "live");
+}
+
+function setStreamTracksEnabled(stream: MediaStream | null, enabled: boolean): void {
+  if (!stream) return;
+  for (const track of stream.getAudioTracks()) {
+    try {
+      track.enabled = enabled;
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function stopStreamTracks(stream: MediaStream | null): void {
+  if (!stream) return;
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+// Keep a single muted MediaStream warm for the lifetime of this Mini App WebView so
+// Telegram Android does not re-pop its microphone permission dialog across recordings,
+// session switches, or tab switches. Always released on pagehide.
+let sharedWarmMicStream: MediaStream | null = null;
+let pageHideCleanupBound = false;
+
+function bindSharedMicCleanup(): void {
+  if (pageHideCleanupBound || typeof window === "undefined") return;
+  pageHideCleanupBound = true;
+  window.addEventListener("pagehide", () => {
+    stopStreamTracks(sharedWarmMicStream);
+    sharedWarmMicStream = null;
+  });
 }
 
 export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorderController {
@@ -153,7 +202,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
-  const stopResources = useCallback(() => {
+  const stopRecordingResources = useCallback((opts?: { releaseMic?: boolean }) => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
@@ -166,27 +215,31 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       }
       speechRef.current = null;
     }
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // ignore
-        }
+    if (opts?.releaseMic) {
+      stopStreamTracks(streamRef.current);
+      if (streamRef.current === sharedWarmMicStream) {
+        sharedWarmMicStream = null;
       }
       streamRef.current = null;
+    } else {
+      // Keep the granted MediaStream warm (muted) across recordings and tab switches so
+      // Telegram Android WebView does NOT re-pop the microphone permission dialog!
+      setStreamTracksEnabled(streamRef.current ?? sharedWarmMicStream, false);
     }
     recorderRef.current = null;
   }, []);
 
   useEffect(() => {
+    bindSharedMicCleanup();
     return () => {
       holdActiveRef.current = false;
       handsFreeRef.current = false;
       stopActionRef.current = "cancel";
-      stopResources();
+      // Mute on unmount (e.g. tab switch) without dropping the warm permission stream;
+      // actual track.stop() runs on pagehide when the Mini App closes.
+      stopRecordingResources({ releaseMic: false });
     };
-  }, [stopResources]);
+  }, [stopRecordingResources]);
 
   const updateReleaseIntent = useCallback((intent: VoiceReleaseIntent) => {
     releaseIntentRef.current = intent;
@@ -201,7 +254,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       stopActionRef.current = action;
       const rec = recorderRef.current;
       if (!rec || rec.state === "inactive") {
-        stopResources();
+        stopRecordingResources();
         chunksRef.current = [];
         transcriptRef.current = "";
         setLiveTranscript("");
@@ -215,7 +268,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
         try {
           rec.stop();
         } catch {
-          stopResources();
+          stopRecordingResources();
         }
         setReleaseIntent(defaultIntentRef.current);
         releaseIntentRef.current = defaultIntentRef.current;
@@ -226,11 +279,11 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       try {
         rec.stop();
       } catch {
-        stopResources();
+        stopRecordingResources();
         setState("idle");
       }
     },
-    [stopResources],
+    [stopRecordingResources],
   );
 
   const cancelRecording = useCallback(() => {
@@ -272,29 +325,47 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
     setReleaseIntent(defaultIntentRef.current);
 
     let stream: MediaStream;
-    try {
-      stream = await acquireCrispMicrophoneStream();
-    } catch (err) {
-      holdActiveRef.current = false;
+    let freshlyAcquired = false;
+    const existing = isStreamLive(streamRef.current)
+      ? streamRef.current
+      : isStreamLive(sharedWarmMicStream)
+        ? sharedWarmMicStream
+        : null;
+    if (existing) {
+      stream = existing;
+      streamRef.current = stream;
+      setStreamTracksEnabled(stream, true);
       startingRef.current = false;
-      const msg =
-        err instanceof Error && /denied|permission|notallowed/i.test(err.name + err.message)
-          ? "未获得麦克风权限，请在系统或 Telegram 设置中允许麦克风访问。"
-          : "无法启动麦克风，请检查设备权限后重试。";
-      onErrorRef.current?.(msg);
-      return;
+    } else {
+      stopStreamTracks(streamRef.current);
+      stopStreamTracks(sharedWarmMicStream);
+      streamRef.current = null;
+      sharedWarmMicStream = null;
+      try {
+        stream = await acquireCrispMicrophoneStream();
+        freshlyAcquired = true;
+      } catch (err) {
+        holdActiveRef.current = false;
+        startingRef.current = false;
+        const msg =
+          err instanceof Error && /denied|permission|notallowed/i.test(err.name + err.message)
+            ? "未获得麦克风权限，请在弹窗中点击「允许」或检查 Telegram 麦克风权限。"
+            : "无法启动麦克风，请检查设备权限后重试。";
+        onErrorRef.current?.(msg);
+        return;
+      }
+      startingRef.current = false;
+      streamRef.current = stream;
+      sharedWarmMicStream = stream;
     }
 
-    startingRef.current = false;
-
-    // If cancelled by system (e.g. permission prompt interrupted) while awaiting getUserMedia, clean up
+    // If Telegram Android permission dialog popped up and cancelled the pointer gesture while
+    // awaiting getUserMedia, keep the freshly granted stream warm (muted) so the very next tap/hold
+    // starts recording instantly with ZERO popup!
     if (!holdActiveRef.current && !handsFreeRef.current) {
-      for (const track of stream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // ignore
-        }
+      setStreamTracksEnabled(stream, false);
+      if (freshlyAcquired) {
+        onErrorRef.current?.("已获得麦克风权限，现在可以按住或轻点麦克风开始说话了。");
       }
       return;
     }
@@ -370,7 +441,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
             ? "m4a"
             : mimeInfoRef.current.ext || "webm";
 
-      stopResources();
+      stopRecordingResources();
       chunksRef.current = [];
       transcriptRef.current = "";
       setLiveTranscript("");
@@ -421,7 +492,7 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
 
     recorder.start(200);
     setState("recording");
-  }, [state, mode, stopResources, finishWithAction]);
+  }, [state, mode, stopRecordingResources, finishWithAction]);
 
   const endHold = useCallback(
     (endOpts?: { cancelledBySystem?: boolean }) => {
