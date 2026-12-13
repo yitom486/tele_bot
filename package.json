@@ -26,12 +26,12 @@
     "deploy": "bun run check:gate --all && bun run web:build && bun run deploy:reload"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^2.9.1",
+    "@agentclientprotocol/sdk": "^2.15.0",
     "@earendil-works/pi-codemode": "^1.7.0",
     "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@resvg/resvg-js": "^2.6.2",
-    "@yitom/acp-client": "^0.4.4",
+    "@yitom/acp-client": "^0.4.7",
     "grammy": "^1.48.0",
     "hono": "^4.13.23",
     "pele": "^1.13.0",
