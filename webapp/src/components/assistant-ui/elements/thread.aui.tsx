@@ -236,6 +236,7 @@ export type ThreadComponents = {
   ComposerExtra?: ComponentType | undefined;
   ComposerTop?: ComponentType | undefined;
   ComposerBusyActions?: ComponentType | undefined;
+  ComposerVoiceAction?: ComponentType | undefined;
 };
 
 const messageGroupBy = groupPartByType({
@@ -652,7 +653,7 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
                       placeholder={
                         isRunning
                           ? "生成中可继续输入，按回车排队或点「⚡插队」..."
-                          : "输入指令、/ 查看命令或粘贴截图..."
+                          : "输入指令、/ 命令、粘贴截图或点麦克风发语音..."
                       }
                       className="aui-composer-input caret-primary placeholder:text-muted-foreground/60 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
                       rows={1}
@@ -680,7 +681,8 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
 };
 
 const ComposerAction: FC = () => {
-  const { ComposerExtra, ComposerBusyActions } = useContext(ThreadComponentsContext);
+  const { ComposerExtra, ComposerBusyActions, ComposerVoiceAction } =
+    useContext(ThreadComponentsContext);
   const isRunning = useAuiState((s) => s.thread.isRunning);
   // The stop control only cancels the send while no run it could stop is going.
   const isSending = useAuiState(
@@ -701,6 +703,7 @@ const ComposerAction: FC = () => {
       )}
       <div className="flex shrink-0 items-center gap-1.5">
         {isRunning && ComposerBusyActions ? <ComposerBusyActions /> : null}
+        {ComposerVoiceAction ? <ComposerVoiceAction /> : null}
         <AuiIf condition={(s) => s.thread.capabilities.dictation}>
           <AuiIf condition={(s) => s.composer.dictation == null}>
             <ComposerPrimitive.Dictate render={<TooltipIconButton tooltip="Voice input" side="bottom" type="button" variant="ghost" size="icon" className="aui-composer-dictate text-muted-foreground hover:text-foreground size-7 rounded-full" aria-label="Start voice input" />}><MicIcon className="aui-composer-dictate-icon size-4" /></ComposerPrimitive.Dictate>

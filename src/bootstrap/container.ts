@@ -11,6 +11,7 @@ import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
 import { NoopChannelAdapter } from "../adapters/noop-channel.adapter";
 import { PeleMermaidAdapter } from "../adapters/pele-mermaid.adapter";
 import { RemoteAcpRuntimeAdapter } from "../adapters/remote-acp-runtime.adapter";
+import { SpeechToTextAdapter } from "../adapters/speech-to-text.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
 import { WebRtcRelayAdapter } from "../adapters/webrtc-relay.adapter";
 import { ChannelRegistry } from "../application/channel-registry";
@@ -174,6 +175,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   const workspaceAdapter = new LocalWorkspaceFsAdapter(config);
   const terminalAdapter = new BunTerminalAdapter();
   const runtimeAuthAdapter = new CliRuntimeAuthAdapter();
+  const speechToTextAdapter = new SpeechToTextAdapter(config.media.stt);
 
   const notificationService = new NotificationService({
     config,
@@ -199,6 +201,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     channels: channelRegistry,
     eventBus,
     workspace: workspaceAdapter,
+    speechToText: speechToTextAdapter,
     maxSavedTurnsPerSession: config.session.maxSavedTurnsPerSession,
   });
   turnServiceRef = turnService;

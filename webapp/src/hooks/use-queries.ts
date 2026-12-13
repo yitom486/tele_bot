@@ -385,6 +385,7 @@ export function useSessionMutations(sessionId: string | null) {
         | {
             prompt?: string;
             attachmentIds?: string[];
+            audioFallbackText?: string;
             requestId?: string;
             whenBusy?: "follow_up" | "steer" | "reject";
           },

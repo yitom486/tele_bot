@@ -9,6 +9,7 @@ import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema"
 import type {
   DomainResult,
   PermissionDecisionOutcome,
+  PromptAudioInput,
   PromptImageInput,
   SessionRuntimeSnapshot,
 } from "../domain/models";
@@ -454,11 +455,19 @@ export class AcpWorkerServer {
     socket.data.subscribedTurns.add(params.turnId);
 
     // Run ACP prompt completely detached from the gateway socket lifecycle.
+    const promptOpts =
+      params.images?.length || params.audios?.length || params.audioFallbackText
+        ? {
+            ...(params.images?.length ? { images: params.images } : {}),
+            ...(params.audios?.length ? { audios: params.audios } : {}),
+            ...(params.audioFallbackText ? { audioFallbackText: params.audioFallbackText } : {}),
+          }
+        : undefined;
     void this.sessionManager
       .sendPrompt(
         params.sessionId,
         params.prompt,
-        params.images?.length ? { images: params.images } : undefined,
+        promptOpts,
         {
           onEvent: (event) => {
             this.appendTurnEvent(journal, { kind: "agent_event", data: event });
@@ -630,13 +639,24 @@ export class AcpWorkerServer {
           result = { ok: true };
           break;
         }
-        case "steerPrompt":
+        case "steerPrompt": {
+          const steerOpts =
+            p.images || p.audios || p.audioFallbackText
+              ? {
+                  ...(p.images ? { images: p.images as PromptImageInput[] } : {}),
+                  ...(p.audios ? { audios: p.audios as PromptAudioInput[] } : {}),
+                  ...(typeof p.audioFallbackText === "string" && p.audioFallbackText
+                    ? { audioFallbackText: p.audioFallbackText }
+                    : {}),
+                }
+              : undefined;
           result = await this.sessionManager.steerPrompt(
             String(p.sessionId),
             String(p.prompt ?? ""),
-            p.images ? { images: p.images as PromptImageInput[] } : undefined,
+            steerOpts,
           );
           break;
+        }
         case "cancelTurn":
           result = await this.sessionManager.cancelTurn(String(p.sessionId));
           break;

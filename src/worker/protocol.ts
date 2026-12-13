@@ -3,6 +3,7 @@ import type {
   DomainResult,
   NormalizedAgentEvent,
   PermissionDecisionOutcome,
+  PromptAudioInput,
   PromptImageInput,
   SessionRuntimeSnapshot,
 } from "../domain/models";
@@ -52,6 +53,8 @@ export interface WorkerStartTurnParams {
   userPrompt: string;
   attachments?: TurnAttachmentDto[];
   images?: PromptImageInput[];
+  audios?: PromptAudioInput[];
+  audioFallbackText?: string;
   startedAt: number;
   channelMeta?: RecoverableTurnChannelMeta;
 }

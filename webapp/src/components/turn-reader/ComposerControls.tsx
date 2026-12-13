@@ -16,6 +16,7 @@ import { QueueStrip } from "@/components/turn-reader/QueueStrip";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
 import { SlashCommandMenu } from "@/components/turn-reader/SlashCommandMenu";
 import { TeleBotToolCard } from "@/components/turn-reader/TeleBotToolCard";
+import { ComposerVoiceButton, VoiceRecordingBar } from "@/components/turn-reader/VoiceRecorderUI";
 import { toCreateAttachment } from "@/lib/attachment-adapter";
 import { haptic } from "@/lib/platform";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -390,6 +391,7 @@ export const StableComposerTop: FC = () => (
     <PendingQuestionCard />
     <QueueStrip />
     <SlashCommandMenu />
+    <VoiceRecordingBar />
   </>
 );
 
@@ -400,4 +402,5 @@ export const THREAD_COMPONENTS = {
   ComposerExtra: StableComposerExtra,
   ComposerTop: StableComposerTop,
   ComposerBusyActions: StableComposerBusyActions,
+  ComposerVoiceAction: ComposerVoiceButton,
 };

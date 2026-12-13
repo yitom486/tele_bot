@@ -39,6 +39,7 @@ import {
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
   PermissionDecisionOutcome,
+  PromptAudioInput,
   SessionMcpAttachment,
   SessionRecord,
 } from "../domain/models";
@@ -101,6 +102,7 @@ export interface AcpClientLike {
   readonly initializeResponse: AgentInitializeResponse | null;
   readonly resourceReport: AppResourceReport | null;
   readonly capabilities?: AcpAgentCapabilities;
+  capabilitiesFor?(sessionId: string): AcpAgentCapabilities;
   connect(): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>>;
   createSession(options?: {
     resumeSessionId?: string | null;
@@ -332,7 +334,7 @@ export class SessionManager {
       this.config.runtimes.overrides[dbRecord.runtimeId],
     );
 
-    const capabilities: RuntimeCapabilities = entry.capabilities ?? {
+    const baseCapabilities: RuntimeCapabilities = entry.capabilities ?? {
       runtimeId: dbRecord.runtimeId,
       protocolVersion: 1,
       supportsResume: false,
@@ -349,6 +351,17 @@ export class SessionManager {
       supportsQuota: false,
       authMethods: [],
     };
+    const liveSessionCaps =
+      entry.handle && entry.client?.isConnected
+        ? entry.client.capabilitiesFor?.(entry.handle.sessionId)
+        : undefined;
+    const capabilities: RuntimeCapabilities = liveSessionCaps?.audioPromptSupport
+      ? {
+          ...baseCapabilities,
+          supportsAudio: liveSessionCaps.audioPromptSupport === "supported",
+          audioPromptSupport: liveSessionCaps.audioPromptSupport,
+        }
+      : baseCapabilities;
 
     const meta = extractSessionMeta(entry.configOptions);
 
@@ -1228,6 +1241,8 @@ export class SessionManager {
           idleTimeoutMs?: number;
           maxDurationMs?: number;
           images?: Array<{ mimeType: string; data: string }>;
+          audios?: PromptAudioInput[];
+          audioFallbackText?: string;
           blocks?: AcpPromptContentBlock[];
         }
       | undefined,
@@ -1247,16 +1262,32 @@ export class SessionManager {
     entry.activeTurnSink = sink ?? null;
     entry.lastActivityAt = Date.now();
 
+    let resolvedBlocks = options?.blocks;
+    if (!resolvedBlocks && options?.audios && options.audios.length > 0) {
+      const blocks: AcpPromptContentBlock[] = [];
+      if (promptText.trim()) {
+        blocks.push({ type: "text", text: promptText });
+      }
+      for (const img of options.images ?? []) {
+        blocks.push({ type: "image", mimeType: img.mimeType, data: img.data });
+      }
+      for (const aud of options.audios) {
+        blocks.push({ type: "audio", mimeType: aud.mimeType, data: aud.data });
+      }
+      resolvedBlocks = blocks;
+    }
+
     const promptOptions = {
       idleTimeoutMs: options?.idleTimeoutMs ?? this.config.session.promptIdleTimeoutMs,
       maxDurationMs: options?.maxDurationMs ?? this.config.session.promptMaxDurationMs,
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      ...(options?.images !== undefined ? { images: options.images } : {}),
-      ...(options?.blocks !== undefined ? { blocks: options.blocks } : {}),
+      ...(!resolvedBlocks && options?.images !== undefined ? { images: options.images } : {}),
+      ...(resolvedBlocks !== undefined ? { blocks: resolvedBlocks } : {}),
+      ...(options?.audioFallbackText ? { audioFallbackText: options.audioFallbackText } : {}),
     };
 
     try {
-      const res = await entry.handle.prompt(promptText, promptOptions);
+      const res = await entry.handle.prompt(resolvedBlocks ? "" : promptText, promptOptions);
       entry.lastActivityAt = Date.now();
       if (!res.ok) {
         entry.lastError = formatAcpErrorWithGuidance(res.error);
@@ -1282,7 +1313,7 @@ export class SessionManager {
   async steerPrompt(
     sessionId: string,
     promptText: string,
-    options?: AcpSteerOptions,
+    options?: AcpSteerOptions & { audios?: PromptAudioInput[]; audioFallbackText?: string },
   ): Promise<Result<unknown, AppError>> {
     const entry = this.managed.get(sessionId);
     if (!entry?.handle || !entry.client?.isConnected) {
@@ -1304,7 +1335,24 @@ export class SessionManager {
       };
     }
     entry.lastActivityAt = Date.now();
-    const res = await maybeSteer.call(entry.handle, promptText, options);
+    let steerOptions: AcpSteerOptions | undefined = options;
+    let steerText = promptText;
+    if (options?.audios && options.audios.length > 0 && !options.blocks) {
+      const blocks: AcpPromptContentBlock[] = [];
+      if (promptText.trim()) blocks.push({ type: "text", text: promptText });
+      for (const img of options.images ?? []) {
+        blocks.push({ type: "image", mimeType: img.mimeType, data: img.data });
+      }
+      for (const aud of options.audios) {
+        blocks.push({ type: "audio", mimeType: aud.mimeType, data: aud.data });
+      }
+      steerText = "";
+      steerOptions = {
+        blocks,
+        ...(options.audioFallbackText ? { audioFallbackText: options.audioFallbackText } : {}),
+      };
+    }
+    const res = await maybeSteer.call(entry.handle, steerText, steerOptions);
     if (!res.ok) {
       entry.lastError = formatAcpErrorWithGuidance(res.error);
     }

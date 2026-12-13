@@ -42,7 +42,13 @@ export interface QueuedPromptDto {
   createdAt: number;
 }
 
-export type AttachmentKindDto = "image" | "file";
+export type AttachmentKindDto = "image" | "audio" | "file";
+
+export type AudioPromptSupportDto =
+  | "supported"
+  | "unsupported"
+  | "unknown"
+  | "transport-unavailable";
 
 export interface TurnAttachmentDto {
   id: string;
@@ -378,6 +384,9 @@ export interface SessionRuntimeViewDto {
     supportsResume: boolean;
     supportsLoad: boolean;
     supportsImages: boolean;
+    supportsAudio?: boolean;
+    audioPromptSupport?: AudioPromptSupportDto;
+    sttConfigured?: boolean;
     supportsCodeMode: boolean;
     supportsModelSwitch: boolean;
     supportsThinkingSwitch: boolean;

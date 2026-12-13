@@ -39,11 +39,15 @@ const SendPromptBodySchema = z
   .object({
     prompt: z.string().optional().default(""),
     attachmentIds: z.array(z.string().trim().min(1)).max(10).optional(),
+    audioFallbackText: z.string().trim().max(20_000).optional(),
     requestId: z.string().trim().min(1).max(128).optional(),
     whenBusy: z.enum(["follow_up", "steer", "reject"]).optional(),
   })
   .refine(
-    (v) => Boolean(v.prompt.trim()) || (v.attachmentIds?.length ?? 0) > 0,
+    (v) =>
+      Boolean(v.prompt.trim()) ||
+      (v.attachmentIds?.length ?? 0) > 0 ||
+      Boolean(v.audioFallbackText?.trim()),
     { message: "Prompt or at least one attachment is required", path: ["prompt"] },
   );
 
@@ -389,6 +393,7 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
       sessionId: session.id,
       promptText: (body.prompt ?? "").trim(),
       attachmentIds: body.attachmentIds,
+      audioFallbackText: body.audioFallbackText,
       requestId: body.requestId,
       whenBusy: body.whenBusy ?? "follow_up",
     });

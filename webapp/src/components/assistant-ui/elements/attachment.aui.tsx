@@ -17,6 +17,7 @@ import {
   ImageIcon,
   CameraIcon,
   FileUpIcon,
+  MicIcon,
 } from "lucide-react";
 import {
   AttachmentPrimitive,
@@ -111,7 +112,10 @@ const AttachmentPreviewDialog: FC<AttachmentPreviewDialogProps> = ({
   );
 };
 
-const AttachmentThumb: FC<{ src: string | undefined }> = ({ src }) => {
+const AttachmentThumb: FC<{ src: string | undefined; isAudio?: boolean }> = ({
+  src,
+  isAudio,
+}) => {
   return (
     <Avatar className="aui-attachment-tile-avatar h-full w-full rounded-none after:hidden">
       <AvatarImage
@@ -120,7 +124,11 @@ const AttachmentThumb: FC<{ src: string | undefined }> = ({ src }) => {
         className="aui-attachment-tile-image rounded-none object-cover"
       />
       <AvatarFallback>
-        <FileText className="aui-attachment-tile-fallback-icon text-muted-foreground/80 size-6 stroke-[1.5]" />
+        {isAudio ? (
+          <MicIcon className="aui-attachment-tile-fallback-icon text-primary/80 size-5 stroke-[1.75]" />
+        ) : (
+          <FileText className="aui-attachment-tile-fallback-icon text-muted-foreground/80 size-6 stroke-[1.5]" />
+        )}
       </AvatarFallback>
     </Avatar>
   );
@@ -131,12 +139,31 @@ const AttachmentUI: FC = () => {
     isComposer,
     src,
     isImage,
+    isAudio,
+    audioSrc,
     name,
     typeLabel,
     isUploading,
     isError,
     errorMessage,
   } = useAttachmentState();
+
+  if (!isComposer && isAudio && audioSrc) {
+    return (
+      <AttachmentPrimitive.Root className="aui-attachment-root aui-attachment-audio relative">
+        <div className="flex items-center gap-2 rounded-xl border border-primary/25 bg-muted/60 px-2.5 py-1.5 shadow-2xs">
+          <MicIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <audio
+            controls
+            preload="none"
+            src={audioSrc}
+            aria-label={`语音消息 ${name}`}
+            className="h-8 w-52 max-w-[65vw]"
+          />
+        </div>
+      </AttachmentPrimitive.Root>
+    );
+  }
 
   return (
     <TooltipProvider>
@@ -175,7 +202,7 @@ const AttachmentUI: FC = () => {
                 />
               }
             >
-              <AttachmentThumb src={src} />
+              <AttachmentThumb src={src} isAudio={isAudio} />
               {isUploading && (
                 <div
                   aria-hidden="true"

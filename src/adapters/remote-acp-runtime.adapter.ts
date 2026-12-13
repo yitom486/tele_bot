@@ -8,6 +8,7 @@ import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema"
 import type {
   DomainResult,
   PermissionDecisionOutcome,
+  PromptAudioInput,
   PromptImageInput,
   RuntimeBasicInfo,
   SessionRuntimeSnapshot,
@@ -596,7 +597,11 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
   async sendPrompt(
     sessionId: string,
     prompt: string,
-    options?: { images?: PromptImageInput[] },
+    options?: {
+      images?: PromptImageInput[];
+      audios?: PromptAudioInput[];
+      audioFallbackText?: string;
+    },
     sink?: TurnEventSink,
   ): Promise<DomainResult<unknown>> {
     const turnId = crypto.randomUUID();
@@ -606,6 +611,8 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
       prompt,
       userPrompt: prompt,
       images: options?.images,
+      audios: options?.audios,
+      audioFallbackText: options?.audioFallbackText,
       startedAt: Date.now(),
     });
     if (!started.ok) return started;
@@ -633,12 +640,18 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
   async steerPrompt(
     sessionId: string,
     prompt: string,
-    options?: { images?: PromptImageInput[] },
+    options?: {
+      images?: PromptImageInput[];
+      audios?: PromptAudioInput[];
+      audioFallbackText?: string;
+    },
   ): Promise<DomainResult<unknown>> {
     return this.call<DomainResult<unknown>>("steerPrompt", {
       sessionId,
       prompt,
-      images: options?.images,
+      ...(options?.images ? { images: options.images } : {}),
+      ...(options?.audios ? { audios: options.audios } : {}),
+      ...(options?.audioFallbackText ? { audioFallbackText: options.audioFallbackText } : {}),
     });
   }
 

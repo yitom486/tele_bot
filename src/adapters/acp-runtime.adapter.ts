@@ -5,6 +5,7 @@ import type {
   ApprovalMode,
   CodeModeSetting,
   DomainResult,
+  PromptAudioInput,
   PromptImageInput,
   RuntimeBasicInfo,
   SessionRuntimeSnapshot,
@@ -73,7 +74,11 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
   sendPrompt(
     sessionId: string,
     prompt: string,
-    options?: { images?: PromptImageInput[] },
+    options?: {
+      images?: PromptImageInput[];
+      audios?: PromptAudioInput[];
+      audioFallbackText?: string;
+    },
     sink?: TurnEventSink,
   ): Promise<DomainResult<unknown>> {
     return this.sessionManager.sendPrompt(sessionId, prompt, options, sink);
@@ -82,7 +87,11 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
   steerPrompt(
     sessionId: string,
     prompt: string,
-    options?: { images?: PromptImageInput[] },
+    options?: {
+      images?: PromptImageInput[];
+      audios?: PromptAudioInput[];
+      audioFallbackText?: string;
+    },
   ): Promise<DomainResult<unknown>> {
     return this.sessionManager.steerPrompt(sessionId, prompt, options);
   }

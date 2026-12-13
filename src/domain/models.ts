@@ -1,6 +1,7 @@
 import type {
   AcpConfigOptionDto,
   ApprovalModeDto,
+  AudioPromptSupportDto,
   ChannelId,
   CodeModeDto,
   ConnectionStatusDto,
@@ -306,6 +307,11 @@ export interface PromptImageInput {
   data: string;
 }
 
+export interface PromptAudioInput {
+  mimeType: string;
+  data: string;
+}
+
 export interface ToolAutoApproveInfo {
   id?: string;
   title?: string;
@@ -472,6 +478,8 @@ export interface SessionRuntimeSnapshot {
     supportsListSessions?: boolean;
     supportsImages: boolean;
     supportsAudio?: boolean;
+    audioPromptSupport?: AudioPromptSupportDto;
+    sttConfigured?: boolean;
     supportsEmbeddedContext?: boolean;
     supportsCodeMode: boolean;
     supportsConfigOptions?: boolean;

@@ -99,7 +99,16 @@ export function compactTurnForBootstrap(
   return changed ? { ...turn, toolsJson: JSON.stringify(compacted) } : turn;
 }
 
-function toSessionRuntimeViewDto(view: SessionRuntimeSnapshot): SessionRuntimeViewDto {
+function isMediaSttConfigured(config: AppConfig): boolean {
+  const stt = config.media?.stt;
+  if (!stt?.enabled) return false;
+  return stt.provider === "command" ? Boolean(stt.command?.trim()) : Boolean(stt.baseUrl?.trim());
+}
+
+function toSessionRuntimeViewDto(
+  view: SessionRuntimeSnapshot,
+  sttConfigured = false,
+): SessionRuntimeViewDto {
   return {
     record: {
       id: view.record.id,
@@ -129,6 +138,13 @@ function toSessionRuntimeViewDto(view: SessionRuntimeSnapshot): SessionRuntimeVi
       supportsResume: view.capabilities.supportsResume,
       supportsLoad: view.capabilities.supportsLoad,
       supportsImages: view.capabilities.supportsImages,
+      ...(view.capabilities.supportsAudio !== undefined
+        ? { supportsAudio: view.capabilities.supportsAudio }
+        : {}),
+      ...(view.capabilities.audioPromptSupport
+        ? { audioPromptSupport: view.capabilities.audioPromptSupport }
+        : {}),
+      ...(sttConfigured || view.capabilities.sttConfigured ? { sttConfigured: true } : {}),
       supportsCodeMode: view.capabilities.supportsCodeMode,
       supportsModelSwitch: view.capabilities.supportsModelSwitch,
       supportsThinkingSwitch: view.capabilities.supportsThinkingSwitch,
@@ -255,7 +271,9 @@ export class SessionService implements SessionUseCases {
         .map((t) => compactTurnForBootstrap(t));
       initialQueuedPrompts = this.deps.repo.listPendingPrompts(initialSessionId).map(toQueuedPromptDto);
       const view = this.deps.runtime.getRuntimeView(initialSessionId);
-      initialSessionState = view ? toSessionRuntimeViewDto(view) : null;
+      initialSessionState = view
+        ? toSessionRuntimeViewDto(view, isMediaSttConfigured(this.deps.config))
+        : null;
     }
 
     const browseRoots = this.deps.workspace.getBrowseRoots();
@@ -819,7 +837,18 @@ export class SessionService implements SessionUseCases {
     if (opts?.connect) {
       await this.deps.runtime.openOrRestoreSession(sessionId);
     }
-    return this.deps.runtime.getRuntimeView(sessionId);
+    const view = this.deps.runtime.getRuntimeView(sessionId);
+    if (!view) return null;
+    if (!isMediaSttConfigured(this.deps.config) || view.capabilities.sttConfigured) {
+      return view;
+    }
+    return {
+      ...view,
+      capabilities: {
+        ...view.capabilities,
+        sttConfigured: true,
+      },
+    };
   }
 
   async renameSession(

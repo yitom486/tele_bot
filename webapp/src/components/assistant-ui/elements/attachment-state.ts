@@ -9,8 +9,23 @@ export function useAttachmentState() {
   const src = useAttachmentSrc();
 
   const isImage = useAuiState((s) => s.attachment.type === "image");
+  const isAudio = useAuiState((s) => {
+    const ct = s.attachment.contentType ?? "";
+    if (ct.toLowerCase().startsWith("audio/")) return true;
+    return /\.(ogg|oga|opus|webm|mp3|m4a|wav|flac|aac)$/i.test(s.attachment.name);
+  });
+  const audioSrc = useAuiState((s) => {
+    const part = s.attachment.content?.find((p) => p.type === "file");
+    if (part && part.type === "file" && typeof part.data === "string" && part.data.length > 0) {
+      return part.data;
+    }
+    return undefined;
+  });
   const name = useAuiState((s) => s.attachment.name);
   const typeLabel = useAuiState((s) => {
+    if ((s.attachment.contentType ?? "").toLowerCase().startsWith("audio/")) {
+      return "Audio";
+    }
     const type = s.attachment.type;
     switch (type) {
       case "image":
@@ -50,6 +65,8 @@ export function useAttachmentState() {
     isComposer,
     src,
     isImage,
+    isAudio,
+    audioSrc,
     name,
     typeLabel,
     isUploading,

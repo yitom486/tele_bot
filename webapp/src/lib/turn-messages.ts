@@ -42,6 +42,23 @@ export function toCompleteAttachments(
         ],
       };
     }
+    if (att.kind === "audio") {
+      return {
+        id: att.id,
+        type: "file",
+        name: att.name,
+        contentType: att.mimeType,
+        status: { type: "complete" },
+        content: [
+          {
+            type: "file",
+            data: buildAttachmentUrl(sessionId, att.id),
+            mimeType: att.mimeType,
+            filename: att.name,
+          },
+        ],
+      };
+    }
     return {
       id: att.id,
       type: "file",

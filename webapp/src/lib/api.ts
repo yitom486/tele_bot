@@ -254,6 +254,7 @@ export const api = {
       | {
           prompt?: string;
           attachmentIds?: string[];
+          audioFallbackText?: string;
           requestId?: string;
           whenBusy?: PromptBusyModeDto;
         },

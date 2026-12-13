@@ -28,6 +28,7 @@ import {
   formatAcpErrorWithGuidance,
   formatConfigOptionCurrentLabel,
 } from "../shared/acp-format";
+import type { AudioPromptSupportDto } from "../shared/contracts";
 import { isCodexNativeRuntime, runtimeSupportsQuota } from "./runtime-catalog";
 
 export { formatAcpErrorWithGuidance, formatConfigOptionCurrentLabel };
@@ -44,6 +45,7 @@ export interface RuntimeCapabilities {
   supportsListSessions?: boolean;
   supportsImages: boolean;
   supportsAudio: boolean;
+  audioPromptSupport?: AudioPromptSupportDto;
   supportsEmbeddedContext: boolean;
   supportsCodeMode: boolean;
   supportsConfigOptions: boolean;
@@ -269,6 +271,13 @@ export function probeRuntimeCapabilities(params: {
       hasSessionCapability(caps, "list") || Boolean(agentCapabilities?.listSessions),
     supportsImages: Boolean(promptCaps.image || agentCapabilities?.imagePrompts),
     supportsAudio: Boolean(promptCaps.audio || agentCapabilities?.audioPrompts),
+    ...(agentCapabilities?.audioPromptSupport
+      ? { audioPromptSupport: agentCapabilities.audioPromptSupport }
+      : promptCaps.audio === true
+        ? { audioPromptSupport: "supported" as const }
+        : promptCaps.audio === false
+          ? { audioPromptSupport: "unsupported" as const }
+          : {}),
     supportsEmbeddedContext: Boolean(
       promptCaps.embeddedContext || agentCapabilities?.embeddedContext,
     ),

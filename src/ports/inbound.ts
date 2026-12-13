@@ -7,6 +7,7 @@ import type {
   ExternalChatId,
   ExternalThreadId,
   PrincipalId,
+  PromptAudioInput,
   PromptImageInput,
   SessionRecord,
   SessionRuntimeSnapshot,
@@ -112,6 +113,8 @@ export interface ExecuteTurnParams {
   promptText: string;
   displayPrompt?: string;
   images?: PromptImageInput[];
+  audios?: PromptAudioInput[];
+  audioFallbackText?: string;
   attachments?: TurnAttachmentDto[];
   attachmentIds?: string[];
   replyToMessageId?: string | number;

@@ -17,6 +17,7 @@ import type {
   PendingPromptRecord,
   PermissionPromptPayload,
   PrincipalId,
+  PromptAudioInput,
   PromptImageInput,
   RecentWorkspaceStat,
   RuntimeBasicInfo,
@@ -157,6 +158,8 @@ export interface StartDetachedTurnParams {
   userPrompt: string;
   attachments?: TurnAttachmentDto[];
   images?: PromptImageInput[];
+  audios?: PromptAudioInput[];
+  audioFallbackText?: string;
   startedAt: number;
   channelMeta?: RecoverableTurnChannelMeta;
 }
@@ -210,13 +213,21 @@ export interface AgentRuntimePort {
   sendPrompt(
     sessionId: string,
     prompt: string,
-    options?: { images?: PromptImageInput[] },
+    options?: {
+      images?: PromptImageInput[];
+      audios?: PromptAudioInput[];
+      audioFallbackText?: string;
+    },
     sink?: TurnEventSink,
   ): Promise<DomainResult<unknown>>;
   steerPrompt?(
     sessionId: string,
     prompt: string,
-    options?: { images?: PromptImageInput[] },
+    options?: {
+      images?: PromptImageInput[];
+      audios?: PromptAudioInput[];
+      audioFallbackText?: string;
+    },
   ): Promise<DomainResult<unknown>>;
   compactSession?(
     sessionId: string,
@@ -422,7 +433,7 @@ export interface WorkspaceFsPort {
     attachmentId: string,
   ): Promise<{
     id: string;
-    kind: "image" | "file";
+    kind: "image" | "audio" | "file";
     absPath: string;
     relPath: string;
     fileName: string;
@@ -430,6 +441,17 @@ export interface WorkspaceFsPort {
     size: number;
     data: Buffer;
   } | null>;
+}
+
+export interface SpeechToTextPort {
+  readonly isConfigured: boolean;
+  readonly alwaysTranscribe?: boolean;
+  transcribe(input: {
+    data: Buffer;
+    mimeType: string;
+    fileName: string;
+    absPath?: string;
+  }): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
 }
 
 export interface PermissionBridgePort {

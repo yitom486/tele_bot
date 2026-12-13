@@ -313,7 +313,10 @@ export function createTeleBotAttachmentAdapter(
         content: [
           {
             type: "file",
-            data: buildAttachmentUrl(sessionId, uploaded.id, { download: true }),
+            data:
+              uploaded.kind === "audio"
+                ? url
+                : buildAttachmentUrl(sessionId, uploaded.id, { download: true }),
             mimeType: uploaded.mimeType,
             filename: uploaded.name,
           },

@@ -27,6 +27,22 @@ telegram:
   # Optional persistent bottom quick bar keyboard for mobile
   replyKeyboardQuickBar: false
 
+# Media & WeChat-style small-model Speech-to-Text fallback for non-audio models (Codex / Claude / OpenCode)
+media:
+  stt:
+    enabled: false
+    # "openai_compatible" (OpenAI / Groq / SiliconFlow SenseVoiceSmall / local whisper.cpp server) or "command" (local CLI)
+    provider: "openai_compatible"
+    # baseUrl: "https://api.openai.com/v1"            # or https://api.groq.com/openai/v1 or http://127.0.0.1:8080/v1
+    # apiKey: "${STT_API_KEY:-}"
+    # model: "gpt-4o-mini-transcribe"                 # or whisper-large-v3-turbo / FunAudioLLM/SenseVoiceSmall
+    # language: "zh"
+    # timeoutMs: 30000
+    # alwaysTranscribe: false                         # true = also show transcript even for native-audio models
+    # Local CLI example (provider: "command"):
+    # command: "whisper-cli"
+    # args: ["-m", "/path/to/ggml-small.bin", "-l", "zh", "--no-timestamps", "-f", "{file}"]
+
 workspaces:
   defaultWorkspace: "/path/to/projects/tele_bot"
   presets:

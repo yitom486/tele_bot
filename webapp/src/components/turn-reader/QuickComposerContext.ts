@@ -1,4 +1,5 @@
 import { createContext, type KeyboardEvent, type MutableRefObject } from "react";
+import type { VoiceRecorderController } from "@/hooks/use-voice-recorder";
 import type { PendingQuestionSpec } from "@/lib/pending-question";
 import type {
   ApprovalModeDto,
@@ -18,6 +19,7 @@ export interface QuickComposerContextValue {
   uploadStatus: { state: "uploading" | "done" | "error"; label?: string } | null;
   queuedItems: QueuedPromptDto[];
   pendingQuestion: PendingQuestionSpec | null;
+  voice: VoiceRecorderController | null;
   slashKeyHandlerRef: MutableRefObject<
     ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null
   > | null;
@@ -50,6 +52,7 @@ export const QuickComposerContext = createContext<QuickComposerContextValue>({
   uploadStatus: null,
   queuedItems: [],
   pendingQuestion: null,
+  voice: null,
   slashKeyHandlerRef: null,
   onRequestConnectCommands: () => undefined,
   onUpdateConfig: () => undefined,

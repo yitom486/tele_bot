@@ -26,6 +26,7 @@ import { Card } from "@/components/ui/card";
 import { useSessionMutations, useSessionState, useSessionTurns } from "@/hooks/use-queries";
 import { probeRealtimeConnection } from "@/hooks/use-realtime";
 import { useTurnStalenessWatchdog } from "@/hooks/use-turn-staleness-watchdog";
+import { useVoiceRecorder } from "@/hooks/use-voice-recorder";
 import { api, type BootstrapResponse } from "@/lib/api";
 import { connection } from "@/lib/connection";
 import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
@@ -766,6 +767,69 @@ export function TurnReaderView({
     [sessionId, upsertLiveStream, sendPrompt, upsertQueuedPrompt, clearLiveStream],
   );
 
+  const handleVoiceRecorded = useCallback(
+    async ({ file, transcript }: { file: File; transcript?: string }) => {
+      if (!sessionId) return;
+      setSendError(null);
+      const { attachment: uploaded } = await api.uploadAttachment(sessionId, file);
+      const wasRunning = Boolean(useWorkbenchStore.getState().liveStreams[sessionId]);
+      const requestId = createRequestId();
+      const cleanedTranscript = transcript?.trim();
+      const displayPrompt = cleanedTranscript ? `🎙️ ${cleanedTranscript}` : "🎙️ 语音消息";
+
+      probeRealtimeConnection(3000);
+      if (!wasRunning) {
+        setScrollToBottomSignal((n) => n + 1);
+        upsertLiveStream({
+          sessionId,
+          userPrompt: displayPrompt,
+          attachments: [uploaded],
+          startedAt: Date.now(),
+          phase: "thinking",
+          elapsedSec: 0,
+          thoughtLength: 0,
+          thoughtText: "",
+          toolCount: 0,
+          tools: [],
+          answerLength: 0,
+          answerMarkdown: "",
+          answerPreview: "",
+        });
+      }
+
+      try {
+        const res = await sendPrompt.mutateAsync({
+          prompt: "",
+          attachmentIds: [uploaded.id],
+          ...(cleanedTranscript ? { audioFallbackText: cleanedTranscript } : {}),
+          requestId,
+          whenBusy: "follow_up",
+        });
+        if (res.queued) {
+          if (res.item) upsertQueuedPrompt(sessionId, res.item);
+          if (!wasRunning) clearLiveStream(sessionId);
+        }
+      } catch (err) {
+        if (!wasRunning) clearLiveStream(sessionId);
+        setSendError(err instanceof Error ? err.message : "语音发送失败，请重试");
+      }
+    },
+    [sessionId, sendPrompt, upsertLiveStream, clearLiveStream, upsertQueuedPrompt],
+  );
+
+  const voiceRecorder = useVoiceRecorder({
+    capabilities: view?.capabilities,
+    onRecorded: handleVoiceRecorded,
+    onError: setSendError,
+  });
+
+  const cancelVoiceRef = useRef(voiceRecorder.cancelRecording);
+  cancelVoiceRef.current = voiceRecorder.cancelRecording;
+
+  useEffect(() => {
+    cancelVoiceRef.current();
+  }, [sessionId]);
+
   const quickComposerValue = useMemo<QuickComposerContextValue>(
     () => ({
       sessionId,
@@ -781,6 +845,7 @@ export function TurnReaderView({
       uploadStatus,
       queuedItems,
       pendingQuestion,
+      voice: voiceRecorder,
       slashKeyHandlerRef,
       onRequestConnectCommands: handleRequestConnectCommands,
       onUpdateConfig: handleQuickUpdateConfig,
@@ -805,6 +870,7 @@ export function TurnReaderView({
       uploadStatus,
       queuedItems,
       pendingQuestion,
+      voiceRecorder,
       handleRequestConnectCommands,
       handleQuickUpdateConfig,
       handleBusySubmit,

@@ -98,9 +98,30 @@ export const TelegramConfigSchema = z
     }
   });
 
+export const MediaSttConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  provider: z.enum(["openai_compatible", "command"]).default("openai_compatible"),
+  /** OpenAI-compatible base URL (e.g. https://api.openai.com/v1, https://api.groq.com/openai/v1, http://127.0.0.1:8080/v1). */
+  baseUrl: z.string().trim().optional(),
+  apiKey: z.string().trim().optional(),
+  /** Small transcription model name (e.g. gpt-4o-mini-transcribe, whisper-large-v3-turbo, FunAudioLLM/SenseVoiceSmall). */
+  model: z.string().trim().default("whisper-1"),
+  /** Optional ISO-639-1 language hint (e.g. zh, en). */
+  language: z.string().trim().optional(),
+  /** Local CLI binary for provider="command" (e.g. whisper-cli, faster-whisper). */
+  command: z.string().trim().optional(),
+  /** CLI arguments; `{file}` is replaced with the audio file path. */
+  args: z.array(z.string()).default([]),
+  timeoutMs: z.number().int().min(3_000).max(180_000).default(30_000),
+  /** When true, also transcribe voice messages even if the model supports native audio. */
+  alwaysTranscribe: z.boolean().default(false),
+});
+export type MediaSttConfig = z.infer<typeof MediaSttConfigSchema>;
+
 export const MediaConfigSchema = z.object({
   renderMermaidDiagrams: z.boolean().optional(),
   mermaidTheme: z.enum(["dark", "light"]).optional(),
+  stt: MediaSttConfigSchema.default({}),
 });
 
 export const WorkspacesConfigSchema = z.object({

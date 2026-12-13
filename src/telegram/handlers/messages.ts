@@ -207,7 +207,49 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
       }
     }
 
+    if (ctx.message.voice || ctx.message.audio) {
+      try {
+        const voiceOrAudio = ctx.message.voice ?? ctx.message.audio!;
+        const file = await bot.api.getFile(voiceOrAudio.file_id);
+        if (file.file_path) {
+          const buf = await downloadTelegramFileBuffer(config.telegram.botToken, file.file_path);
+          const audioMime =
+            voiceOrAudio.mime_type || (ctx.message.voice ? "audio/ogg" : "audio/mpeg");
+          const defaultFileName =
+            "file_name" in voiceOrAudio && typeof voiceOrAudio.file_name === "string" && voiceOrAudio.file_name
+              ? voiceOrAudio.file_name
+              : ctx.message.voice
+                ? `voice-${Date.now()}.ogg`
+                : `audio-${Date.now()}.mp3`;
+          const saved = await saveWorkspaceAttachment(session.workspaceRoot, {
+            fileName: defaultFileName,
+            mimeType: audioMime,
+            data: buf,
+          });
+          attachments.push({
+            id: saved.id,
+            kind: saved.kind,
+            name: saved.name,
+            mimeType: saved.mimeType,
+            size: saved.size,
+            relPath: saved.relPath,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        await sendRichMessageSafe(bot.api, {
+          chatId,
+          threadId,
+          richMessage: { markdown: `❌ **语音保存失败**：${msg}` },
+          fallbackPlain: `❌ 语音保存失败：${msg}`,
+          preferRich: config.telegram.preferRichMessages,
+        });
+        return;
+      }
+    }
+
     const cleanDisplayPrompt = text.trim();
+    const audioAttachmentIds = attachments.filter((a) => a.kind === "audio").map((a) => a.id);
     const finalPrompt = [cleanDisplayPrompt, ...appendedRefs].filter(Boolean).join("\n\n");
     if (!finalPrompt && images.length === 0 && attachments.length === 0) return;
 
@@ -215,14 +257,17 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
       chatId,
       inboundThreadId: threadId,
       sessionId: session.id,
-      promptText: finalPrompt || "请查看附图",
+      promptText: finalPrompt,
       displayPrompt:
         cleanDisplayPrompt ||
-        (images.length > 0 || attachments.some((a) => a.kind === "image")
-          ? "请查看附图"
-          : "请查看附件"),
+        (audioAttachmentIds.length > 0
+          ? ""
+          : images.length > 0 || attachments.some((a) => a.kind === "image")
+            ? "请查看附图"
+            : "请查看附件"),
       images,
       attachments: attachments.length > 0 ? attachments : undefined,
+      attachmentIds: audioAttachmentIds.length > 0 ? audioAttachmentIds : undefined,
       replyToMessageId: ctx.message.message_id,
     });
   });

@@ -285,6 +285,15 @@ function guessMimeType(fileName: string, fallback = "application/octet-stream"):
     ".go": "text/plain; charset=utf-8",
     ".rs": "text/plain; charset=utf-8",
     ".zip": "application/zip",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".webm": "audio/webm",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
   };
   return map[ext] ?? fallback;
 }
@@ -304,13 +313,39 @@ function sanitizeAttachmentFileName(rawName: string, mimeType: string): string {
     const sub = mimeType.split("/")[1]?.split("+")[0]?.toLowerCase();
     if (sub === "jpeg") ext = ".jpg";
     else if (sub && /^[a-z0-9]{2,6}$/.test(sub)) ext = `.${sub}`;
+  } else if (!ext && mimeType.startsWith("audio/")) {
+    const sub = mimeType.split("/")[1]?.split("+")[0]?.toLowerCase();
+    if (sub === "mpeg") ext = ".mp3";
+    else if (sub === "mp4" || sub === "x-m4a") ext = ".m4a";
+    else if (sub === "opus") ext = ".ogg";
+    else if (sub && /^[a-z0-9]{2,6}$/.test(sub)) ext = `.${sub}`;
   }
   return `${stem || "upload"}${ext}`;
 }
 
+const AUDIO_ATTACHMENT_MIMES = new Set([
+  "audio/ogg",
+  "audio/opus",
+  "audio/webm",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/mp4",
+  "audio/m4a",
+  "audio/x-m4a",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/flac",
+  "audio/aac",
+]);
+
 export function isRasterImageMime(mimeType: string): boolean {
   const clean = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
   return RASTER_IMAGE_MIMES.has(clean);
+}
+
+export function isAudioAttachmentMime(mimeType: string): boolean {
+  const clean = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return AUDIO_ATTACHMENT_MIMES.has(clean);
 }
 
 export async function saveWorkspaceAttachment(
@@ -318,7 +353,7 @@ export async function saveWorkspaceAttachment(
   input: { fileName: string; mimeType: string; data: Buffer; prefix?: "att" | "out" },
 ): Promise<{
   id: string;
-  kind: "image" | "file";
+  kind: "image" | "audio" | "file";
   name: string;
   mimeType: string;
   size: number;
@@ -331,7 +366,11 @@ export async function saveWorkspaceAttachment(
     rawMime && rawMime !== "application/octet-stream"
       ? rawMime
       : guessMimeType(safeName, "application/octet-stream").split(";")[0]!.trim().toLowerCase();
-  const kind: "image" | "file" = isRasterImageMime(mimeType) ? "image" : "file";
+  const kind: "image" | "audio" | "file" = isRasterImageMime(mimeType)
+    ? "image"
+    : isAudioAttachmentMime(mimeType)
+      ? "audio"
+      : "file";
   const maxBytes = kind === "image" ? MAX_IMAGE_UPLOAD_BYTES : MAX_FILE_UPLOAD_BYTES;
 
   if (input.data.byteLength === 0) {
@@ -368,7 +407,7 @@ export async function resolveWorkspaceAttachment(
   attachmentId: string,
 ): Promise<{
   id: string;
-  kind: "image" | "file";
+  kind: "image" | "audio" | "file";
   absPath: string;
   relPath: string;
   fileName: string;
@@ -399,7 +438,11 @@ export async function resolveWorkspaceAttachment(
 
   return {
     id: attachmentId,
-    kind: isRasterImageMime(cleanMime) ? "image" : "file",
+    kind: isRasterImageMime(cleanMime)
+      ? "image"
+      : isAudioAttachmentMime(cleanMime)
+        ? "audio"
+        : "file",
     absPath,
     relPath: `${UPLOADS_DIR_NAME}/${match}`,
     fileName,

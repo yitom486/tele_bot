@@ -2,6 +2,7 @@ import {
   SessionAccessDeniedError,
   type PendingPromptRecord,
   type PrincipalId,
+  type PromptAudioInput,
   type PromptImageInput,
   type SessionRuntimeSnapshot,
   type TurnRecord,
@@ -19,9 +20,11 @@ import type {
   EventBusPort,
   RecoverableWorkerTurn,
   SessionRepositoryPort,
+  SpeechToTextPort,
   WorkspaceFsPort,
 } from "../ports/outbound";
 import type {
+  AudioPromptSupportDto,
   QueuedPromptDto,
   TurnAttachmentDto,
   TurnOutputImageDto,
@@ -31,6 +34,7 @@ import { TurnStreamCoordinator } from "./turn-stream-coordinator";
 export type { ExecuteTurnParams, SubmitPromptResult };
 
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_INLINE_AUDIO_BYTES = 15 * 1024 * 1024;
 const INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 function parseJsonArraySafe<T>(raw?: string | null): T[] {
@@ -87,6 +91,7 @@ export interface TurnServiceDeps {
   channels?: ChannelRegistryPort;
   eventBus: EventBusPort;
   workspace?: WorkspaceFsPort;
+  speechToText?: SpeechToTextPort;
   maxSavedTurnsPerSession?: number;
   persistWithinMs?: number;
 }
@@ -513,19 +518,27 @@ export class TurnService implements TurnUseCases {
     workspaceRoot: string,
     attachmentIds: string[],
     supportsImages: boolean,
+    audioSupport?: AudioPromptSupportDto,
+    callerAudioFallbackText?: string,
+    options?: { transcribeAudio?: boolean },
   ): Promise<{
     attachments: TurnAttachmentDto[];
     images: PromptImageInput[];
+    audios: PromptAudioInput[];
+    transcripts: string[];
     appendedRefs: string[];
     missingIds: string[];
   }> {
     const attachments: TurnAttachmentDto[] = [];
     const images: PromptImageInput[] = [];
+    const audios: PromptAudioInput[] = [];
+    const transcripts: string[] = [];
     const appendedRefs: string[] = [];
     const missingIds: string[] = [];
+    const shouldTranscribe = options?.transcribeAudio !== false;
 
     if (!this.deps.workspace || attachmentIds.length === 0) {
-      return { attachments, images, appendedRefs, missingIds };
+      return { attachments, images, audios, transcripts, appendedRefs, missingIds };
     }
 
     const uniqueIds = [...new Set(attachmentIds)].slice(0, 10);
@@ -560,12 +573,52 @@ export class TurnService implements TurnUseCases {
         });
       } else if (file.kind === "image") {
         appendedRefs.push(`[用户上传图片已保存至: ${file.absPath}]`);
+      } else if (file.kind === "audio") {
+        const canSendNativeAudio =
+          file.data.byteLength <= MAX_INLINE_AUDIO_BYTES &&
+          audioSupport !== "unsupported" &&
+          audioSupport !== "transport-unavailable";
+        const stt = this.deps.speechToText;
+        let transcribedText = "";
+
+        if (shouldTranscribe && stt?.isConfigured && (!canSendNativeAudio || stt.alwaysTranscribe)) {
+          const sttRes = await stt.transcribe({
+            data: file.data,
+            mimeType: file.mimeType,
+            fileName: file.fileName,
+            absPath: file.absPath,
+          });
+          if (sttRes.ok) {
+            transcribedText = sttRes.text;
+            transcripts.push(sttRes.text);
+          } else if (!canSendNativeAudio && !callerAudioFallbackText?.trim()) {
+            appendedRefs.push(
+              `[用户发送了语音消息 (${file.fileName})，已保存至: ${file.absPath}；语音转写失败: ${sttRes.error}]`,
+            );
+          }
+        }
+
+        if (canSendNativeAudio) {
+          audios.push({
+            mimeType: file.mimeType,
+            data: file.data.toString("base64"),
+          });
+        } else if (
+          shouldTranscribe &&
+          !transcribedText &&
+          !callerAudioFallbackText?.trim() &&
+          !stt?.isConfigured
+        ) {
+          appendedRefs.push(
+            `[用户发送了语音消息 (${file.fileName})，已保存至: ${file.absPath}；当前模型不支持原生音频，可在 config.yaml 配置 media.stt 语音转文字小模型]`,
+          );
+        }
       } else {
         appendedRefs.push(`[用户上传文件已保存至: ${file.absPath}]`);
       }
     }
 
-    return { attachments, images, appendedRefs, missingIds };
+    return { attachments, images, audios, transcripts, appendedRefs, missingIds };
   }
 
   async submitPrompt(params: ExecuteTurnParams): Promise<SubmitPromptResult> {
@@ -605,6 +658,7 @@ export class TurnService implements TurnUseCases {
     // fail fast with HTTP 400 instead of entering the queue and being silently dropped on dequeue.
     const runtimeView = this.deps.runtime.getRuntimeView(params.sessionId);
     const supportsImages = Boolean(runtimeView?.capabilities.supportsImages);
+    const audioSupport = runtimeView?.capabilities.audioPromptSupport;
     let mergedAttachments: TurnAttachmentDto[] | undefined = params.attachments?.length
       ? [...params.attachments]
       : undefined;
@@ -612,16 +666,27 @@ export class TurnService implements TurnUseCases {
       | {
           attachments: TurnAttachmentDto[];
           images: PromptImageInput[];
+          audios: PromptAudioInput[];
+          transcripts: string[];
           appendedRefs: string[];
           missingIds: string[];
         }
       | undefined;
+
+    const isImmediateNativeSteer =
+      this.runningSessions.has(params.sessionId) &&
+      (params.whenBusy ?? "follow_up") === "steer" &&
+      Boolean(this.deps.runtime.steerPrompt) &&
+      Boolean(runtimeView?.capabilities.supportsNativeSteer);
 
     if (params.attachmentIds?.length && this.deps.workspace) {
       resolvedForSteer = await this.resolvePromptAttachmentIds(
         session.workspaceRoot,
         params.attachmentIds,
         supportsImages,
+        audioSupport,
+        params.audioFallbackText,
+        { transcribeAudio: isImmediateNativeSteer },
       );
       if (resolvedForSteer.missingIds.length > 0) {
         return {
@@ -655,13 +720,17 @@ export class TurnService implements TurnUseCases {
 
       const displayPrompt =
         (params.displayPrompt ?? params.promptText).trim() ||
-        (params.images?.length || mergedAttachments?.some((a) => a.kind === "image")
-          ? "请查看附图"
-          : mergedAttachments?.length || params.attachmentIds?.length
-            ? "请查看附件"
-            : "");
+        (mergedAttachments?.some((a) => a.kind === "audio") || params.audios?.length
+          ? params.audioFallbackText?.trim()
+            ? `🎙️ ${params.audioFallbackText.trim()}`
+            : "🎙️ 语音消息"
+          : params.images?.length || mergedAttachments?.some((a) => a.kind === "image")
+            ? "请查看附图"
+            : mergedAttachments?.length || params.attachmentIds?.length
+              ? "请查看附件"
+              : "");
 
-      // Prefer native mid-turn steering (acp-client@^0.4.0) when supported — including resolved images & file refs
+      // Prefer native mid-turn steering (acp-client@^0.4.0) when supported — including resolved images, audio & file refs
       if (
         busyMode === "steer" &&
         this.deps.runtime.steerPrompt &&
@@ -671,13 +740,35 @@ export class TurnService implements TurnUseCases {
           ...(params.images ?? []),
           ...(resolvedForSteer?.images ?? []),
         ];
+        const steerAudios: PromptAudioInput[] = [
+          ...(params.audios ?? []),
+          ...(resolvedForSteer?.audios ?? []),
+        ];
+        const steerFallbackText = [
+          params.audioFallbackText?.trim(),
+          ...(resolvedForSteer?.transcripts ?? []),
+        ]
+          .filter(Boolean)
+          .join("\n");
         const steerRefs = resolvedForSteer?.appendedRefs ?? [];
-        const steerPromptText =
-          [params.promptText.trim(), ...steerRefs].filter(Boolean).join("\n\n") || displayPrompt;
+        const steerTextParts = [params.promptText.trim()];
+        if (steerAudios.length === 0 && steerFallbackText) {
+          steerTextParts.push(steerFallbackText);
+        }
+        steerTextParts.push(...steerRefs);
+        const steerPromptText = steerTextParts.filter(Boolean).join("\n\n") || displayPrompt;
+        const steerOpts =
+          steerImages.length || steerAudios.length || steerFallbackText
+            ? {
+                ...(steerImages.length ? { images: steerImages } : {}),
+                ...(steerAudios.length ? { audios: steerAudios } : {}),
+                ...(steerFallbackText ? { audioFallbackText: steerFallbackText } : {}),
+              }
+            : undefined;
         const steerRes = await this.deps.runtime.steerPrompt(
           params.sessionId,
           steerPromptText,
-          steerImages.length ? { images: steerImages } : undefined,
+          steerOpts,
         );
         if (steerRes.ok) {
           return { status: "steered" };
@@ -829,11 +920,15 @@ export class TurnService implements TurnUseCases {
     // Telegram panel refresh so dequeued prompts hand off into the live thread with zero gap.
     const bootstrapDisplayPrompt =
       (params.displayPrompt ?? params.promptText).trim() ||
-      (params.images?.length || params.attachments?.some((a) => a.kind === "image")
-        ? "请查看附图"
-        : params.attachments?.length || params.attachmentIds?.length
-          ? "请查看附件"
-          : "");
+      (params.audios?.length || params.attachments?.some((a) => a.kind === "audio")
+        ? params.audioFallbackText?.trim()
+          ? `🎙️ ${params.audioFallbackText.trim()}`
+          : "🎙️ 语音消息"
+        : params.images?.length || params.attachments?.some((a) => a.kind === "image")
+          ? "请查看附图"
+          : params.attachments?.length || params.attachmentIds?.length
+            ? "请查看附件"
+            : "");
     eventBus.emit({
       type: "turn.delta",
       payload: {
@@ -874,15 +969,19 @@ export class TurnService implements TurnUseCases {
       const channel = channels?.get(view.record.channel);
 
       const resolvedImages: PromptImageInput[] = [...(params.images ?? [])];
+      const resolvedAudios: PromptAudioInput[] = [...(params.audios ?? [])];
       const resolvedAttachments: TurnAttachmentDto[] = [...(params.attachments ?? [])];
       const seenAttachmentIds = new Set(resolvedAttachments.map((a) => a.id));
       const appendedRefs: string[] = [];
+      const transcripts: string[] = [];
 
       if (params.attachmentIds?.length && this.deps.workspace) {
         const resolved = await this.resolvePromptAttachmentIds(
           view.record.workspaceRoot,
           params.attachmentIds,
           view.capabilities.supportsImages,
+          view.capabilities.audioPromptSupport,
+          params.audioFallbackText,
         );
         for (const att of resolved.attachments) {
           if (!seenAttachmentIds.has(att.id)) {
@@ -891,19 +990,41 @@ export class TurnService implements TurnUseCases {
           }
         }
         resolvedImages.push(...resolved.images);
+        resolvedAudios.push(...resolved.audios);
+        transcripts.push(...resolved.transcripts);
         appendedRefs.push(...resolved.appendedRefs);
       }
 
+      const combinedAudioFallbackText = [params.audioFallbackText?.trim(), ...transcripts]
+        .filter(Boolean)
+        .join("\n");
+      const hasAudioAttachment =
+        resolvedAudios.length > 0 || resolvedAttachments.some((a) => a.kind === "audio");
+
       const cleanDisplayPrompt =
         (params.displayPrompt ?? params.promptText).trim() ||
-        (resolvedAttachments.some((a) => a.kind === "image") || resolvedImages.length > 0
-          ? "请查看附图"
-          : resolvedAttachments.length > 0
-            ? "请查看附件"
-            : "");
+        (hasAudioAttachment
+          ? combinedAudioFallbackText
+            ? `🎙️ ${combinedAudioFallbackText}`
+            : "🎙️ 语音消息"
+          : resolvedAttachments.some((a) => a.kind === "image") || resolvedImages.length > 0
+            ? "请查看附图"
+            : resolvedAttachments.length > 0
+              ? "请查看附件"
+              : "");
+
+      const promptParts: string[] = [params.promptText.trim()];
+      if (resolvedAudios.length === 0 && combinedAudioFallbackText) {
+        promptParts.push(
+          params.promptText.trim()
+            ? `[语音转写]\n${combinedAudioFallbackText}`
+            : combinedAudioFallbackText,
+        );
+      }
+      promptParts.push(...appendedRefs);
       const finalAcpPrompt =
-        [params.promptText.trim(), ...appendedRefs].filter(Boolean).join("\n\n") ||
-        cleanDisplayPrompt;
+        promptParts.filter(Boolean).join("\n\n") ||
+        (resolvedAudios.length > 0 ? "" : cleanDisplayPrompt);
 
       runtime.ensureInitialAutoTitle(params.sessionId, cleanDisplayPrompt);
 
@@ -962,6 +1083,8 @@ export class TurnService implements TurnUseCases {
             userPrompt: cleanDisplayPrompt,
             attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
             images: resolvedImages.length ? resolvedImages : undefined,
+            audios: resolvedAudios.length ? resolvedAudios : undefined,
+            ...(combinedAudioFallbackText ? { audioFallbackText: combinedAudioFallbackText } : {}),
             startedAt,
             channelMeta: {
               channel: inboundTarget.channel,
@@ -994,10 +1117,20 @@ export class TurnService implements TurnUseCases {
             this.attachedTurnIds.delete(coordinator.turnId);
           }
         } else {
+          const promptOpts =
+            resolvedImages.length || resolvedAudios.length || combinedAudioFallbackText
+              ? {
+                  ...(resolvedImages.length ? { images: resolvedImages } : {}),
+                  ...(resolvedAudios.length ? { audios: resolvedAudios } : {}),
+                  ...(combinedAudioFallbackText
+                    ? { audioFallbackText: combinedAudioFallbackText }
+                    : {}),
+                }
+              : undefined;
           const promptRes = await runtime.sendPrompt(
             params.sessionId,
             finalAcpPrompt,
-            resolvedImages.length ? { images: resolvedImages } : undefined,
+            promptOpts,
             {
               onEvent: (ev) => coordinator.onEvent(ev),
               onAutoApproved: (info) => coordinator.onAutoApproved(info),
