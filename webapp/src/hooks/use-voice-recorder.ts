@@ -230,6 +230,13 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
   }, []);
 
   useEffect(() => {
+    if (state === "idle") {
+      releaseIntentRef.current = defaultIntent;
+      setReleaseIntent(defaultIntent);
+    }
+  }, [state, defaultIntent]);
+
+  useEffect(() => {
     bindSharedMicCleanup();
     return () => {
       holdActiveRef.current = false;
@@ -359,15 +366,17 @@ export function useVoiceRecorder(options: UseVoiceRecorderOptions): VoiceRecorde
       sharedWarmMicStream = stream;
     }
 
-    // If Telegram Android permission dialog popped up and cancelled the pointer gesture while
-    // awaiting getUserMedia, keep the freshly granted stream warm (muted) so the very next tap/hold
-    // starts recording instantly with ZERO popup!
+    // If Telegram Android permission dialog popped up and fired pointercancel while awaiting
+    // getUserMedia, once the user taps "允许" we smoothly enter hands-free recording right away
+    // instead of aborting with a red banner — so first-tap dictation feels completely seamless!
     if (!holdActiveRef.current && !handsFreeRef.current) {
-      setStreamTracksEnabled(stream, false);
       if (freshlyAcquired) {
-        onErrorRef.current?.("已获得麦克风权限，现在可以按住或轻点麦克风开始说话了。");
+        handsFreeRef.current = true;
+        setIsHandsFree(true);
+      } else {
+        setStreamTracksEnabled(stream, false);
+        return;
       }
-      return;
     }
 
     const mimeInfo = pickBestRecordingMime();

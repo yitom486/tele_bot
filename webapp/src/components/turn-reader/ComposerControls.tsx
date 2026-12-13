@@ -162,7 +162,7 @@ export const ComposerDraftBridge: FC<{
     };
   }, [busySubmitTriggerRef, onBusySubmit]);
 
-  // Consume external snippet drafts (e.g. "引用到对话")
+  // Consume external snippet drafts (e.g. "引用到对话" or voice dictation into composer)
   useEffect(() => {
     if (!pendingDraft) return;
     try {
@@ -170,6 +170,19 @@ export const ComposerDraftBridge: FC<{
       const merged = current.trim() ? `${current.trimEnd()}\n${pendingDraft}` : pendingDraft;
       auiRef.current.composer().setText(merged);
       setComposerDraft(sessionId, merged);
+      // Smoothly return focus and caret to the composer input box so users can edit or send immediately
+      window.requestAnimationFrame(() => {
+        const textarea = document.querySelector<HTMLTextAreaElement>(".aui-composer-input");
+        if (textarea) {
+          textarea.focus();
+          const end = textarea.value.length;
+          try {
+            textarea.setSelectionRange(end, end);
+          } catch {
+            // ignore on non-selectable inputs
+          }
+        }
+      });
     } finally {
       setPendingDraft(null);
     }

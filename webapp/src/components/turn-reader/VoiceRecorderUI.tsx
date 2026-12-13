@@ -44,10 +44,14 @@ export const ComposerVoiceButton = memo(function ComposerVoiceButton() {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     e.preventDefault();
 
-    // Second tap in hands-free mode finishes immediately
+    // Second tap in hands-free mode finishes immediately and returns to composer input
     if (isRecording && voice.isHandsFree) {
       haptic("medium");
-      void voice.beginHold();
+      if (isDictateDefault) {
+        void voice.stopAndTranscribe();
+      } else {
+        void voice.stopAndSend();
+      }
       return;
     }
 
