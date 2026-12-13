@@ -27,10 +27,21 @@ function inferAudioExt(mimeType: string, fileName: string): string {
   return map[clean] ?? ".ogg";
 }
 
+const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_EMPTY_SENTINEL = "[[EMPTY_AUDIO]]";
+
 function normalizeTranscriptionEndpoint(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
   if (/\/audio\/transcriptions$/i.test(trimmed)) return trimmed;
   return `${trimmed}/audio/transcriptions`;
+}
+
+function normalizeGeminiEndpoint(baseUrl: string | undefined, model: string): string {
+  const trimmed = (baseUrl?.trim() || DEFAULT_GEMINI_BASE_URL).replace(/\/+$/, "");
+  if (/:generateContent$/i.test(trimmed)) return trimmed;
+  const cleanModel = model.replace(/^models\//i, "");
+  return `${trimmed}/models/${encodeURIComponent(cleanModel)}:generateContent`;
 }
 
 export interface SpeechToTextAdapterDeps {
@@ -44,6 +55,7 @@ export interface SpeechToTextAdapterDeps {
  * Supports:
  * - `openai_compatible`: any OpenAI `/v1/audio/transcriptions` server (OpenAI gpt-4o-mini-transcribe,
  *   Groq whisper-large-v3-turbo, SiliconFlow SenseVoiceSmall, local whisper.cpp / faster-whisper server)
+ * - `gemini`: Google Gemini Flash-Lite (`generativelanguage.googleapis.com` `generateContent` with inline audio)
  * - `command`: local CLI binary (e.g. `whisper-cli`, `faster-whisper`, `mlx_whisper`)
  */
 export class SpeechToTextAdapter implements SpeechToTextPort {
@@ -60,6 +72,9 @@ export class SpeechToTextAdapter implements SpeechToTextPort {
     if (!this.config.enabled) return false;
     if (this.config.provider === "command") {
       return Boolean(this.config.command?.trim());
+    }
+    if (this.config.provider === "gemini") {
+      return Boolean(this.config.apiKey?.trim());
     }
     return Boolean(this.config.baseUrl?.trim());
   }
@@ -84,7 +99,101 @@ export class SpeechToTextAdapter implements SpeechToTextPort {
     if (this.config.provider === "command") {
       return this.transcribeViaCommand(input);
     }
+    if (this.config.provider === "gemini") {
+      return this.transcribeViaGemini(input);
+    }
     return this.transcribeViaOpenAiCompatible(input);
+  }
+
+  private async transcribeViaGemini(input: {
+    data: Buffer;
+    mimeType: string;
+    fileName: string;
+  }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+    const apiKey = this.config.apiKey?.trim();
+    if (!apiKey) {
+      return { ok: false, error: "media.stt.apiKey 未配置" };
+    }
+
+    const configuredModel = this.config.model?.trim();
+    const model =
+      !configuredModel || configuredModel === "whisper-1"
+        ? DEFAULT_GEMINI_MODEL
+        : configuredModel;
+    const endpoint = normalizeGeminiEndpoint(this.config.baseUrl, model);
+    const cleanMime = input.mimeType.split(";")[0]?.trim().toLowerCase() || "audio/ogg";
+    const langHint = this.config.language?.trim()
+      ? ` Primary language hint: ${this.config.language.trim()} (keep mixed English/technical terms intact).`
+      : "";
+    const instruction =
+      `Transcribe the user's speech in this audio verbatim into clean text with proper punctuation.` +
+      `${langHint} Preserve code identifiers, file paths, CLI commands, and English technical terms accurately.` +
+      ` Output ONLY the transcription text — do NOT answer, explain, translate, or add quotes/prefixes.` +
+      ` If there is no intelligible speech, output exactly ${GEMINI_EMPTY_SENTINEL}.`;
+
+    const generationConfig: Record<string, unknown> = { temperature: 0 };
+    if (/^gemini-[34]/i.test(model.replace(/^models\//i, ""))) {
+      generationConfig.thinkingConfig = { thinkingLevel: "MINIMAL" };
+    }
+
+    try {
+      const resp = await this.fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { text: instruction },
+                {
+                  inline_data: {
+                    mime_type: cleanMime,
+                    data: input.data.toString("base64"),
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig,
+        }),
+        signal: AbortSignal.timeout(this.config.timeoutMs),
+      });
+      const rawText = await resp.text();
+      if (!resp.ok) {
+        return {
+          ok: false,
+          error: `Gemini 语音转写返回 HTTP ${resp.status}: ${rawText.slice(0, 200)}`,
+        };
+      }
+
+      const parsed = JSON.parse(rawText) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ text?: unknown; thought?: unknown }>;
+          };
+        }>;
+      };
+      const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+      const transcript = parts
+        .filter((p) => p && p.thought !== true && typeof p.text === "string")
+        .map((p) => String(p.text))
+        .join("")
+        .trim();
+
+      if (!transcript || transcript === GEMINI_EMPTY_SENTINEL) {
+        return { ok: false, error: "语音转写结果为空（未识别到人声）" };
+      }
+      return { ok: true, text: transcript };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Gemini 语音转写请求失败: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
   }
 
   private async transcribeViaOpenAiCompatible(input: {

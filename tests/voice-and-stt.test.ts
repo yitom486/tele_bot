@@ -132,6 +132,67 @@ describe("SpeechToTextAdapter", () => {
     }
   });
 
+  test("gemini provider posts inline_data with x-goog-api-key and skips thought parts", async () => {
+    let seenKey = "";
+    let seenPath = "";
+    let seenMime = "";
+    let seenThinkingLevel = "";
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        seenPath = url.pathname;
+        seenKey = req.headers.get("x-goog-api-key") ?? "";
+        const body = (await req.json()) as {
+          contents?: Array<{ parts?: Array<{ inline_data?: { mime_type?: string; data?: string } }> }>;
+          generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+        };
+        seenMime = body.contents?.[0]?.parts?.[1]?.inline_data?.mime_type ?? "";
+        seenThinkingLevel = body.generationConfig?.thinkingConfig?.thinkingLevel ?? "";
+        return Response.json({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: "internal reasoning", thought: true },
+                  { text: "帮我检查一下 tele_bot 的 CI 状态" },
+                ],
+              },
+            },
+          ],
+        });
+      },
+    });
+
+    try {
+      const adapter = new SpeechToTextAdapter({
+        enabled: true,
+        provider: "gemini",
+        baseUrl: `http://127.0.0.1:${server.port}/v1beta`,
+        apiKey: "gemini-test-key",
+        model: "gemini-3.5-flash-lite",
+        language: "zh",
+        args: [],
+        timeoutMs: 10_000,
+        alwaysTranscribe: true,
+      });
+      expect(adapter.isConfigured).toBe(true);
+      expect(adapter.alwaysTranscribe).toBe(true);
+      const res = await adapter.transcribe({
+        data: Buffer.from("fake-ogg-bytes"),
+        mimeType: "audio/ogg; codecs=opus",
+        fileName: "voice.ogg",
+      });
+      expect(res).toEqual({ ok: true, text: "帮我检查一下 tele_bot 的 CI 状态" });
+      expect(seenPath).toBe("/v1beta/models/gemini-3.5-flash-lite:generateContent");
+      expect(seenKey).toBe("gemini-test-key");
+      expect(seenMime).toBe("audio/ogg");
+      expect(seenThinkingLevel).toBe("MINIMAL");
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("command provider substitutes {file} and returns stdout", async () => {
     const dir = makeTmpDir();
     const audioPath = path.join(dir, "sample.ogg");

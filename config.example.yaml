@@ -31,14 +31,14 @@ telegram:
 media:
   stt:
     enabled: false
-    # "openai_compatible" (OpenAI / Groq / SiliconFlow SenseVoiceSmall / local whisper.cpp server) or "command" (local CLI)
-    provider: "openai_compatible"
-    # baseUrl: "https://api.openai.com/v1"            # or https://api.groq.com/openai/v1 or http://127.0.0.1:8080/v1
-    # apiKey: "${STT_API_KEY:-}"
-    # model: "gpt-4o-mini-transcribe"                 # or whisper-large-v3-turbo / FunAudioLLM/SenseVoiceSmall
+    # "gemini" (Gemini Flash-Lite), "openai_compatible" (OpenAI / Groq / SiliconFlow SenseVoiceSmall / local whisper server), or "command" (local CLI)
+    provider: "gemini"
+    # apiKey: "${TELE_BOT_STT_API_KEY:-}"
+    # model: "gemini-3.5-flash-lite"                  # or gpt-4o-mini-transcribe / whisper-large-v3-turbo / FunAudioLLM/SenseVoiceSmall
+    # baseUrl: "https://api.openai.com/v1"            # required for openai_compatible; optional for gemini
     # language: "zh"
     # timeoutMs: 30000
-    # alwaysTranscribe: false                         # true = also show transcript even for native-audio models
+    # alwaysTranscribe: true                          # true = also show transcript in chat even for native-audio models
     # Local CLI example (provider: "command"):
     # command: "whisper-cli"
     # args: ["-m", "/path/to/ggml-small.bin", "-l", "zh", "--no-timestamps", "-f", "{file}"]

@@ -100,11 +100,11 @@ export const TelegramConfigSchema = z
 
 export const MediaSttConfigSchema = z.object({
   enabled: z.boolean().default(false),
-  provider: z.enum(["openai_compatible", "command"]).default("openai_compatible"),
-  /** OpenAI-compatible base URL (e.g. https://api.openai.com/v1, https://api.groq.com/openai/v1, http://127.0.0.1:8080/v1). */
+  provider: z.enum(["openai_compatible", "gemini", "command"]).default("openai_compatible"),
+  /** Base URL (OpenAI-compatible e.g. https://api.openai.com/v1 or Gemini e.g. https://generativelanguage.googleapis.com/v1beta). */
   baseUrl: z.string().trim().optional(),
   apiKey: z.string().trim().optional(),
-  /** Small transcription model name (e.g. gpt-4o-mini-transcribe, whisper-large-v3-turbo, FunAudioLLM/SenseVoiceSmall). */
+  /** Small transcription model name (e.g. gemini-3.5-flash-lite, gpt-4o-mini-transcribe, whisper-large-v3-turbo, FunAudioLLM/SenseVoiceSmall). */
   model: z.string().trim().default("whisper-1"),
   /** Optional ISO-639-1 language hint (e.g. zh, en). */
   language: z.string().trim().optional(),
