@@ -160,6 +160,11 @@ export interface SessionRuntimeView {
   lastError?: string;
 }
 
+interface LocalProbeResult {
+  items: RawLocalRuntimeSessionItem[];
+  status: LocalRuntimeDiscoveryStatusDto;
+}
+
 interface ManagedSession extends SessionPermissionState {
   record: SessionRecord;
   client: AcpClientLike | null;
@@ -979,7 +984,8 @@ export class SessionManager {
       return { ok: false, error: { code: "INVALID_STATE", message: "当前会话正在生成中，请先停止或等待完成" } };
     }
 
-    entry.activeTurnSink = sink ?? null;
+    const resources = entry.resources;
+    entry.activeTurnSink = sink ?? { onEvent() {} };
     entry.lastActivityAt = Date.now();
 
     let resolvedBlocks = options?.blocks;
@@ -1008,6 +1014,7 @@ export class SessionManager {
 
     try {
       const res = await entry.handle.prompt(resolvedBlocks ? "" : promptText, promptOptions);
+      if (entry.resources !== resources) return res;
       entry.lastActivityAt = Date.now();
       if (!res.ok) {
         entry.lastError = formatAcpErrorWithGuidance(res.error);
@@ -1016,8 +1023,10 @@ export class SessionManager {
       }
       return res;
     } finally {
-      entry.activeTurnSink = null;
-      this.abortPendingPermissions(entry);
+      if (entry.resources === resources) {
+        entry.activeTurnSink = null;
+        this.abortPendingPermissions(entry);
+      }
     }
   }
 
@@ -1657,6 +1666,7 @@ export class SessionManager {
     entry.client = null;
     entry.handle = null;
     entry.resources = null;
+    entry.activeTurnSink = null;
     this.abortPendingPermissions(entry);
     await resources?.close(client, reason, options);
   }
@@ -1723,14 +1733,11 @@ export class SessionManager {
     }
   }
 
-  private readonly localSessionsCache = new Map<
-    string,
-    {
-      expiresAt: number;
-      items: RawLocalRuntimeSessionItem[];
-      status: LocalRuntimeDiscoveryStatusDto;
-    }
-  >();
+  private readonly localSessionsCache = new Map<string, LocalProbeResult & { expiresAt: number }>();
+  private readonly localProbes = new Map<string, {
+    result: Promise<LocalProbeResult>;
+    stop: (reason: string) => Promise<void>;
+  }>();
 
   async listLocalSessions(options: {
     runtimeId?: string;
@@ -1739,6 +1746,14 @@ export class SessionManager {
     limitPerRuntime?: number;
     forceRefresh?: boolean;
   } = {}): Promise<ListLocalSessionsPortResult> {
+    if (this.disposed) return { items: [], runtimes: [] };
+    const now = Date.now();
+    for (const [key, cached] of this.localSessionsCache) {
+      if (cached.expiresAt <= now) this.localSessionsCache.delete(key);
+    }
+    const queryCwds = options.cwd
+      ? [options.cwd]
+      : [...new Set((options.cwds ?? []).filter(Boolean))].slice(0, 6);
     const rawTargetRuntimeIds = options.runtimeId
       ? [options.runtimeId]
       : [...new Set(this.config.runtimes.enabled)];
@@ -1752,12 +1767,7 @@ export class SessionManager {
     const probeTimeoutMs = isSingleRuntime ? 10_000 : 6_000;
     const CACHE_TTL_MS = 30_000;
 
-    const probeOneRuntime = async (
-      runtimeId: string,
-    ): Promise<{
-      items: RawLocalRuntimeSessionItem[];
-      status: LocalRuntimeDiscoveryStatusDto;
-    }> => {
+    const probeOneRuntime = async (runtimeId: string): Promise<LocalProbeResult> => {
       const runtimeInfo = resolveRuntimeInfo(runtimeId, this.config.runtimes.overrides[runtimeId]);
       const runtimeName = runtimeInfo?.name ?? runtimeId;
       if (!runtimeInfo) {
@@ -1767,7 +1777,10 @@ export class SessionManager {
         };
       }
 
-      const cacheKey = `${runtimeId}|${options.cwd ?? "__all__"}`;
+      const cacheKey = JSON.stringify([runtimeId, options.cwd, queryCwds, limitPerRuntime]);
+      const probeKey = JSON.stringify([cacheKey, probeTimeoutMs]);
+      const pending = this.localProbes.get(probeKey);
+      if (pending) return pending.result;
       if (!options.forceRefresh) {
         const cached = this.localSessionsCache.get(cacheKey);
         if (cached && Date.now() < cached.expiresAt) {
@@ -1806,17 +1819,21 @@ export class SessionManager {
       }
 
       let tempClient: AcpClientLike | null = null;
-      let timedOut = false;
-      const runProbe = async (): Promise<{
-        items: RawLocalRuntimeSessionItem[];
-        status: LocalRuntimeDiscoveryStatusDto;
-      }> => {
+      let stopped = false;
+      let closing: Promise<void> | undefined;
+      const closeTemporary = async (reason: string) => {
+        if (tempClient) {
+          closing ??= tempClient.disconnect(reason).catch(() => undefined);
+          await closing;
+        }
+      };
+      const runProbe = async (): Promise<LocalProbeResult> => {
         try {
           let client = reusableClient;
           if (!client) {
             const override = this.config.runtimes.overrides[runtimeId];
             const probeCwd =
-              options.cwd ?? options.cwds?.[0] ?? this.config.workspaces.defaultWorkspace;
+              queryCwds[0] ?? this.config.workspaces.defaultWorkspace;
             const probeRuntimeEnv = withUnifiedRuntimeAuthEnv(runtimeId, override?.env);
             tempClient = this.clientFactory({
               runtime: runtimeInfo,
@@ -1829,11 +1846,11 @@ export class SessionManager {
               requestTimeoutMs: probeTimeoutMs,
             });
             const connectRes = await tempClient.connect();
-            if (timedOut) {
-              return {
-                items: [],
-                status: { runtimeId, runtimeName, status: "error", count: 0, error: "探测超时" },
-              };
+            if (stopped) {
+              // A connect can finish after an earlier disconnect found no running process.
+              await closing;
+              if (tempClient.isConnected) await tempClient.disconnect("closed").catch(() => undefined);
+              return cancelled;
             }
             if (!connectRes.ok) {
               return {
@@ -1873,10 +1890,6 @@ export class SessionManager {
             }
           };
 
-          const queryCwds = options.cwd
-            ? [options.cwd]
-            : [...new Set((options.cwds ?? []).filter(Boolean))].slice(0, 6);
-
           if (options.cwd) {
             const listed = await client.listSessions({ cwd: options.cwd });
             if (!listed.ok) {
@@ -1908,7 +1921,7 @@ export class SessionManager {
               let lastErr: string | undefined = globalRes.ok ? undefined : globalRes.error.message;
               let anyOk = globalRes.ok;
               for (const dir of queryCwds) {
-                if (timedOut) break;
+                if (stopped) break;
                 const res = await client.listSessions({ cwd: dir });
                 if (res.ok) {
                   anyOk = true;
@@ -1932,15 +1945,10 @@ export class SessionManager {
           }
 
           const items = [...deduped.values()].slice(0, limitPerRuntime);
-          const result = {
+          return {
             items,
-            status: { runtimeId, runtimeName, status: "ok" as const, count: items.length },
+            status: { runtimeId, runtimeName, status: "ok", count: items.length },
           };
-          this.localSessionsCache.set(cacheKey, {
-            expiresAt: Date.now() + CACHE_TTL_MS,
-            ...result,
-          });
-          return result;
         } catch (err) {
           return {
             items: [],
@@ -1953,41 +1961,39 @@ export class SessionManager {
             },
           };
         } finally {
-          if (tempClient) {
-            await tempClient.disconnect("listSessions complete").catch(() => undefined);
-          }
+          await closeTemporary("listSessions complete");
         }
       };
 
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const timeoutPromise = new Promise<{
-        items: RawLocalRuntimeSessionItem[];
-        status: LocalRuntimeDiscoveryStatusDto;
-      }>((resolve) => {
-        timer = setTimeout(() => {
-          timedOut = true;
-          if (tempClient) {
-            void tempClient.disconnect("listSessions timeout").catch(() => undefined);
+      const cancelled: LocalProbeResult = {
+        items: [],
+        status: { runtimeId, runtimeName, status: "error", count: 0, error: "探测已取消" },
+      };
+      const cancellation = Promise.withResolvers<LocalProbeResult>();
+      const stop = (reason: string) => {
+        stopped = true;
+        if (reason === "listSessions timeout") {
+          cancelled.status.error = `探测超时 (${Math.round(probeTimeoutMs / 1000)}s)`;
+        }
+        cancellation.resolve(cancelled);
+        return closeTemporary(reason);
+      };
+      const timer = setTimeout(() => void stop("listSessions timeout"), probeTimeoutMs);
+      timer.unref?.();
+      const result = Promise.race([runProbe(), cancellation.promise])
+        .then((value) => {
+          if (stopped || this.disposed) return cancelled;
+          if (value.status.status === "ok") {
+            this.localSessionsCache.set(cacheKey, { ...value, expiresAt: Date.now() + CACHE_TTL_MS });
           }
-          resolve({
-            items: [],
-            status: {
-              runtimeId,
-              runtimeName,
-              status: "error",
-              count: 0,
-              error: `探测超时 (${Math.round(probeTimeoutMs / 1000)}s)`,
-            },
-          });
-        }, probeTimeoutMs);
-        timer.unref?.();
-      });
-
-      try {
-        return await Promise.race([runProbe(), timeoutPromise]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+          return value;
+        })
+        .finally(() => {
+          clearTimeout(timer);
+          this.localProbes.delete(probeKey);
+        });
+      this.localProbes.set(probeKey, { result, stop });
+      return result;
     };
 
     const settled = await Promise.all(targetRuntimeIds.map((id) => probeOneRuntime(id)));
@@ -2000,7 +2006,8 @@ export class SessionManager {
   async disposeAll(): Promise<void> {
     this.disposed = true;
     this.stopHealthLoop();
-    const tasks: Promise<void>[] = [];
+    this.localSessionsCache.clear();
+    const tasks = [...this.localProbes.values()].map((probe) => probe.stop("shutdown"));
     for (const sessionId of this.managed.keys()) {
       tasks.push(this.disconnectSession(sessionId, "shutdown"));
     }

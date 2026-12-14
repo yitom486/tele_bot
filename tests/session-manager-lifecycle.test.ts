@@ -103,4 +103,118 @@ describe("ACP session lifecycle", () => {
     expect((await opening).ok).toBe(false);
     expect(h.repo.getSessionById(h.id)?.acpSessionId).toBeNull();
   });
+
+  test("a prompt without event callbacks stays busy and cannot be reaped or overlapped", async () => {
+    await using h = setup();
+    h.acp.resetGate();
+    h.acp.nextScript = { waitForGate: true };
+    const pending = h.manager.sendPrompt(h.id, "working", undefined);
+    await h.acp.waitUntilGateEntered();
+    try {
+      expect(h.manager.getRuntimeView(h.id)?.isTurnRunning).toBe(true);
+      h.acp.nextScript = {};
+      expect((await h.manager.sendPrompt(h.id, "duplicate", undefined)).ok).toBe(false);
+      await h.manager.invalidateRuntimeAuth("codex-native");
+      expect(h.acp.spawned[0].disconnectedReasons).toEqual([]);
+    } finally {
+      h.acp.releaseGate();
+      await pending;
+    }
+    expect(h.manager.getRuntimeView(h.id)?.isTurnRunning).toBe(false);
+  });
+
+  test("a retired prompt cannot clear the running flag of a replacement connection", async () => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let first = true;
+    await using h = setup([], (factory) => (opts) => {
+      const client = factory(opts);
+      if (!first) return client;
+      first = false;
+      const create = client.createSession.bind(client);
+      client.createSession = async () => {
+        const opened = await create();
+        if (opened.ok) {
+          opened.value.prompt = async () => {
+            started.resolve();
+            await finish.promise;
+            return { ok: false, error: { code: "CANCELLED", message: "old connection" } };
+          };
+        }
+        return opened;
+      };
+      return client;
+    });
+    const old = h.manager.sendPrompt(h.id, "old", undefined);
+    await started.promise;
+    await h.manager.reconnectSession(h.id);
+    h.acp.resetGate();
+    h.acp.nextScript = { waitForGate: true };
+    const current = h.manager.sendPrompt(h.id, "current", undefined);
+    await h.acp.waitUntilGateEntered();
+    try {
+      finish.resolve();
+      await old;
+      const view = h.manager.getRuntimeView(h.id);
+      expect(view?.isTurnRunning).toBe(true);
+      expect(view?.lastError).toBeUndefined();
+    } finally {
+      h.acp.releaseGate();
+      await current;
+    }
+  });
+
+  test("local discovery shares identical probes but respects the workspace list and limit", async () => {
+    await using h = setup([], (factory) => (opts) => {
+      const client = factory(opts);
+      client.listSessions = async (params) => ({
+        ok: true,
+        value: {
+          sessions: params?.cwd ? ["a", "b"].map((sessionId) => ({ sessionId, cwd: params.cwd! })) : [],
+          nextCursor: null,
+        },
+      });
+      return client;
+    });
+    const request = { runtimeId: "codex-native", cwds: ["/first"], limitPerRuntime: 1 };
+    const [a, b] = await Promise.all([
+      h.manager.listLocalSessions(request),
+      h.manager.listLocalSessions(request),
+    ]);
+    expect(a.items).toEqual(b.items);
+    expect(a.items).toHaveLength(1);
+    expect(h.acp.spawned).toHaveLength(1);
+    expect(h.acp.spawned[0].disconnectedReasons).toHaveLength(1);
+    const more = await h.manager.listLocalSessions({ ...request, limitPerRuntime: 2 });
+    expect(more.items).toHaveLength(2);
+    const other = await h.manager.listLocalSessions({ ...request, cwds: ["/second"] });
+    expect(other.items[0].cwd).toBe("/second");
+  });
+
+  test("shutdown stops temporary discovery clients and ignores late results", async () => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    await using h = setup([], (factory) => (opts) => {
+      const client = factory(opts);
+      client.listSessions = async () => {
+        started.resolve();
+        await finish.promise;
+        return { ok: true, value: { sessions: [{ sessionId: "late", cwd: "/test" }], nextCursor: null } };
+      };
+      return client;
+    });
+    const request = { runtimeId: "codex-native" };
+    const pending = h.manager.listLocalSessions(request);
+    await started.promise;
+    try {
+      await h.manager.disposeAll();
+      expect(h.acp.spawned[0].disconnectedReasons).toEqual(["shutdown"]);
+      expect((await pending).items).toEqual([]);
+    } finally {
+      finish.resolve();
+    }
+    await h.manager.listLocalSessions({ ...request, forceRefresh: true });
+    expect(h.acp.spawned).toHaveLength(1);
+    expect(h.acp.spawned[0].disconnectedReasons).toHaveLength(1);
+  });
 });
