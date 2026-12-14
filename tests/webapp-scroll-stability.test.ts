@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { mergeBootstrapTurns, type MergeableTurnLike } from "../webapp/src/lib/realtime-sync";
-import { computeAnchorScrollDelta } from "../webapp/src/lib/scroll-follow";
+import { computeAnchorScrollDelta, firstPositionAfter, pairMessageReplies } from "../webapp/src/lib/scroll-follow";
 import {
   createTouchScrubGesture,
   engageTouchScrubOnHold,
@@ -77,6 +77,32 @@ describe("mergeBootstrapTurns", () => {
     expect(merged).toHaveLength(30);
     expect(merged[0]?.answerMarkdown).toBe("updated-30-final");
     expect(merged[29]?.id).toBe("turn-1");
+  });
+});
+
+describe("long conversation navigation", () => {
+  test("finds the first edge strictly past the viewport threshold with logarithmic layout reads", () => {
+    const edges = [0, 8, 8, 15, 40];
+    for (const threshold of [-1, 0, 7, 8, 9, 40, 100]) {
+      const expected = edges.filter((edge) => edge <= threshold).length;
+      expect(firstPositionAfter(edges.length, threshold, (i) => edges[i])).toBe(expected);
+    }
+    let reads = 0;
+    expect(firstPositionAfter(2000, 1988, (index) => {
+      reads++;
+      return index;
+    })).toBe(1989);
+    expect(reads).toBeLessThanOrEqual(11);
+  });
+
+  test("pairs a question only with its own first response and skips non-message rows", () => {
+    const rows = ["user", "assistant", "assistant", "user", "user", "tool", "assistant", "user"]
+      .map((from) => ({ dataset: { from } }));
+    const replies = pairMessageReplies(rows);
+    expect(replies.get(rows[0])).toBe(rows[1]);
+    expect(replies.get(rows[3])).toBeUndefined();
+    expect(replies.get(rows[4])).toBe(rows[6]);
+    expect(replies.get(rows[7])).toBeUndefined();
   });
 });
 

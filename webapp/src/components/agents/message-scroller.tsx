@@ -19,7 +19,12 @@ import {
 import { Tooltip } from "@/components/motion/tooltip";
 import { EASE_OUT } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
-import { computeAnchorScrollDelta, getNextFollowScrollTop } from "@/lib/scroll-follow";
+import {
+  computeAnchorScrollDelta,
+  firstPositionAfter,
+  getNextFollowScrollTop,
+  pairMessageReplies,
+} from "@/lib/scroll-follow";
 import { cn } from "@/lib/utils";
 
 // The jump button rises in from the bottom edge and drops back out, faster.
@@ -40,6 +45,8 @@ export type MessageScrollerMessages = typeof messageScrollerMessages;
 
 const PREVIEW_TITLE_LENGTH = 56;
 const PREVIEW_DESCRIPTION_LENGTH = 88;
+// Include one space and the character needed to decide whether to append an ellipsis.
+const PREVIEW_TEXT_LIMIT = PREVIEW_TITLE_LENGTH + PREVIEW_DESCRIPTION_LENGTH + 2;
 
 function truncateMessageText(text: string, limit: number) {
   if (text.length <= limit) return text;
@@ -48,27 +55,32 @@ function truncateMessageText(text: string, limit: number) {
   return `${excerpt.slice(0, boundary > limit * 0.65 ? boundary : limit).trim()}…`;
 }
 
-function getMessageText(message: HTMLElement) {
+function getMessageText(message: HTMLElement, cache: WeakMap<HTMLElement, string>) {
+  const cached = cache.get(message);
+  if (cached !== undefined) return cached;
   const surface =
     message.querySelector<HTMLElement>('[data-slot="message-bubble-content"]') ??
     message.querySelector<HTMLElement>('[data-slot="message-content"]') ??
     message;
-  return (surface.textContent ?? "").replace(/\s+/g, " ").trim();
+  const text = (surface.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, PREVIEW_TEXT_LIMIT);
+  cache.set(message, text);
+  return text;
 }
 
 function getMessagePreview(
   message: HTMLElement,
   emptyLabel: string,
+  cache: WeakMap<HTMLElement, string>,
   assistantResponse?: HTMLElement,
 ) {
-  const text = getMessageText(message);
+  const text = getMessageText(message, cache);
   if (!text) {
     return { label: emptyLabel, description: undefined };
   }
 
   if (text.length <= PREVIEW_TITLE_LENGTH) {
     const responseText = assistantResponse
-      ? getMessageText(assistantResponse)
+      ? getMessageText(assistantResponse, cache)
       : "";
     return {
       label: text,
@@ -86,7 +98,7 @@ function getMessagePreview(
       : PREVIEW_TITLE_LENGTH;
   const label = `${text.slice(0, titleEnd).trim()}…`;
   const responseText = assistantResponse
-    ? getMessageText(assistantResponse)
+    ? getMessageText(assistantResponse, cache)
     : text.slice(titleEnd).trim();
   return {
     label,
@@ -198,7 +210,8 @@ export function MessageScroller({
   const railFrameRef = useRef<number | undefined>(undefined);
   const railIdRef = useRef(new WeakMap<HTMLElement, string>());
   const railIdCounterRef = useRef(0);
-  const railTargetsRef = useRef(new Map<string, HTMLElement>());
+  const railTargetsRef = useRef<Array<[string, HTMLElement]>>([]);
+  const previewTextRef = useRef(new WeakMap<HTMLElement, string>());
   const [railItems, setRailItems] = useState<PreviewRailItem[]>([]);
   const [activeRailId, setActiveRailId] = useState("");
   const [railOverflowing, setRailOverflowing] = useState(false);
@@ -231,13 +244,12 @@ export function MessageScroller({
     firstMessageElRef.current = first;
     firstMessageOffsetTopRef.current = first.getBoundingClientRect().top - viewportRect.top;
 
-    let anchorEl = messages[messages.length - 1]!;
-    for (const candidate of messages) {
-      if (candidate.getBoundingClientRect().bottom > viewportRect.top + 8) {
-        anchorEl = candidate;
-        break;
-      }
-    }
+    const anchorIndex = firstPositionAfter(
+      messages.length,
+      viewportRect.top + 8,
+      (index) => messages[index].getBoundingClientRect().bottom,
+    );
+    const anchorEl = messages[Math.min(anchorIndex, messages.length - 1)];
     anchorRef.current = {
       el: anchorEl,
       offsetTop: anchorEl.getBoundingClientRect().top - viewportRect.top,
@@ -270,7 +282,7 @@ export function MessageScroller({
   const updateActiveRailItem = useCallback(() => {
     if (navigation !== "rail") return;
     const viewport = viewportRef.current;
-    const targets = [...railTargetsRef.current.entries()];
+    const targets = railTargetsRef.current;
     if (!viewport || targets.length === 0) return;
 
     const viewportRect = viewport.getBoundingClientRect();
@@ -293,14 +305,12 @@ export function MessageScroller({
       // top has crossed the upper 40% of the viewport so reading a long
       // assistant reply stays anchored to the question that triggered it.
       const thresholdY = viewportRect.top + viewportRect.height * 0.4;
-      let activeId = targets[0]?.[0] ?? "";
-      for (const [id, element] of targets) {
-        if (element.getBoundingClientRect().top <= thresholdY) {
-          activeId = id;
-        } else {
-          break;
-        }
-      }
+      const after = firstPositionAfter(
+        targets.length,
+        thresholdY,
+        (index) => targets[index][1].getBoundingClientRect().top,
+      );
+      const activeId = targets[Math.max(0, after - 1)][0];
       setActiveRailId((current) => (current === activeId ? current : activeId));
       return;
     }
@@ -339,7 +349,8 @@ export function MessageScroller({
         : allMessages;
     const displayMessages =
       filteredMessages.length > 0 ? filteredMessages : allMessages;
-    const targets = new Map<string, HTMLElement>();
+    const replies = pairMessageReplies(allMessages);
+    const targets: Array<[string, HTMLElement]> = [];
     const nextItems = displayMessages.map((message, index) => {
       let id = railIdRef.current.get(message);
       if (!id) {
@@ -347,19 +358,13 @@ export function MessageScroller({
         id = `message-rail-${railIdCounterRef.current}`;
         railIdRef.current.set(message, id);
       }
-      targets.set(id, message);
+      targets.push([id, message]);
       const sender = message.dataset.from ?? "conversation";
-      const allIndex = allMessages.indexOf(message);
-      const assistantResponse =
-        sender === "user" && allIndex >= 0
-          ? allMessages
-              .slice(allIndex + 1)
-              .find((candidate) => candidate.dataset.from === "assistant")
-          : undefined;
       const preview = getMessagePreview(
         message,
         tRef.current("preview"),
-        assistantResponse,
+        previewTextRef.current,
+        replies.get(message),
       );
       const labelWithIndex =
         railFilter === "user" && displayMessages.length > 1
@@ -719,7 +724,7 @@ export function MessageScroller({
 
   useEffect(() => {
     if (navigation !== "rail") {
-      railTargetsRef.current.clear();
+      railTargetsRef.current = [];
       setRailItems([]);
       setRailOverflowing(false);
       return;
@@ -729,6 +734,7 @@ export function MessageScroller({
     const viewport = viewportRef.current;
     if (!content || !viewport) return;
 
+    previewTextRef.current = new WeakMap();
     scheduleRailSync();
     let previewTimer: number | undefined;
     const schedulePreview = () => {
@@ -745,7 +751,15 @@ export function MessageScroller({
     const mutationObserver =
       typeof MutationObserver === "undefined"
         ? null
-        : new MutationObserver(schedulePreview);
+        : new MutationObserver((changes) => {
+            for (const change of changes) {
+              const node = change.target;
+              const element = node instanceof Element ? node : node.parentElement;
+              const message = element?.closest<HTMLElement>('[data-slot="message"]');
+              if (message) previewTextRef.current.delete(message);
+            }
+            schedulePreview();
+          });
     mutationObserver?.observe(content, {
       childList: true,
       characterData: true,
@@ -783,7 +797,7 @@ export function MessageScroller({
   const scrollToRailItem = useCallback(
     (item: PreviewRailItem) => {
       const viewport = viewportRef.current;
-      const target = railTargetsRef.current.get(item.id);
+      const target = railTargetsRef.current.find(([id]) => id === item.id)?.[1];
       if (!viewport || !target) return;
 
       const lastItem = railItems.at(-1)?.id === item.id;

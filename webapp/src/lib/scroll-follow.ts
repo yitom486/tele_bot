@@ -20,3 +20,29 @@ export function computeAnchorScrollDelta(
   const delta = currentTopInViewport - savedOffsetTop;
   return Math.abs(delta) > deadzonePx ? delta : 0;
 }
+
+/** Rows are laid out vertically. Read only the positions needed to locate the viewport. */
+export function firstPositionAfter(length: number, threshold: number, read: (index: number) => number) {
+  let low = 0;
+  let high = length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (read(middle) <= threshold) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+export function pairMessageReplies<T extends { dataset: { from?: string } }>(messages: T[]) {
+  const replies = new Map<T, T>();
+  let question: T | undefined;
+  for (const message of messages) {
+    if (message.dataset.from === "user") {
+      question = message;
+    } else if (question && message.dataset.from === "assistant") {
+      replies.set(question, message);
+      question = undefined;
+    }
+  }
+  return replies;
+}
