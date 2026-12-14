@@ -32,6 +32,7 @@ import {
   encodeWireMessage,
   NdjsonDecoder,
   SocketWriteQueue,
+  WORKER_PROTOCOL_VERSION,
   type WorkerFileDeliveryRequestDto,
   type WorkerFileDeliveryResult,
   type WorkerHelloResponse,
@@ -50,7 +51,7 @@ export interface RemoteRuntimeListener {
     message: string;
   }) => void;
   onConfigOrMetaChanged?: (sessionId: string) => void | Promise<void>;
-  onReconnected?: (hello: WorkerHelloResponse) => void | Promise<void>;
+  onConnected?: (hello: WorkerHelloResponse) => void;
 }
 
 interface PendingRpcCall {
@@ -90,14 +91,12 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
   private connectPromise: Promise<void> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
-  private hasConnectedOnce = false;
   private readonly decoder = new NdjsonDecoder();
   private readonly writeQueue = new SocketWriteQueue();
   private readonly pendingRpc = new Map<string, PendingRpcCall>();
   private readonly snapshots = new Map<string, SessionRuntimeSnapshot>();
   private readonly turnSubs = new Map<string, LocalTurnSubscription>();
   private readonly permissionAborts = new Map<string, AbortController>();
-  private lastHello: WorkerHelloResponse | null = null;
 
   constructor(
     private readonly config: AppConfig,
@@ -113,8 +112,8 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
 
   async connect(): Promise<void> {
     if (this.disposed) return;
-    if (this.socket) return;
     if (this.connectPromise) return this.connectPromise;
+    if (this.socket) return;
 
     this.connectPromise = (async () => {
       const sock = await Bun.connect({
@@ -124,7 +123,8 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
             this.decoder.reset();
             this.writeQueue.clear();
           },
-          data: (_socket, data) => {
+          data: (socket, data) => {
+            if (this.socket !== socket) return;
             const messages = this.decoder.push(data);
             for (const msg of messages) {
               if (msg.type === "res") {
@@ -135,28 +135,45 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
             }
           },
           drain: (socket) => {
+            if (this.socket !== socket) return;
             try {
               this.writeQueue.drain(socket);
             } catch {
               // handled by close/error
             }
           },
-          close: () => {
-            this.handleSocketClosed("Worker socket closed");
+          close: (socket) => {
+            if (this.socket === socket) this.handleSocketClosed("Worker socket closed");
           },
-          error: (_socket, err) => {
-            this.handleSocketClosed(`Worker socket error: ${err.message}`);
+          error: (socket, err) => {
+            if (this.socket === socket) this.handleSocketClosed(`Worker socket error: ${err.message}`);
           },
         },
       });
 
+      if (this.disposed) {
+        sock.end();
+        return;
+      }
       this.socket = sock;
-      const hello = (await this.call("hello", {})) as WorkerHelloResponse;
-      this.lastHello = hello;
+      const hello = await this.call<WorkerHelloResponse>("hello");
+      if (this.disposed || this.socket !== sock) return;
+      if (hello.protocolVersion !== WORKER_PROTOCOL_VERSION || !Array.isArray(hello.activeTurns)) {
+        throw new Error("Incompatible ACP worker handshake");
+      }
+      this.snapshots.clear();
       for (const snap of hello.snapshots) {
         this.snapshots.set(snap.record.id, snap);
       }
 
+      // A worker restart or cancellation while offline can invalidate outstanding prompts.
+      const pendingIds = new Set(hello.pendingPermissions.map((perm) => perm.requestId));
+      for (const [id, controller] of this.permissionAborts) {
+        if (!pendingIds.has(id)) {
+          this.permissionAborts.delete(id);
+          controller.abort();
+        }
+      }
       // Forward any pending permission prompts that survived gateway restart
       for (const perm of hello.pendingPermissions) {
         this.dispatchPermissionPrompt(perm);
@@ -169,18 +186,23 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
         }
       }
 
-      const wasReconnect = this.hasConnectedOnce;
-      this.hasConnectedOnce = true;
-      if (wasReconnect) {
-        void this.listener.onReconnected?.(hello);
-      }
+      this.listener.onConnected?.(hello);
     })();
 
     try {
       await this.connectPromise;
+    } catch (err) {
+      this.closeFailedConnection();
+      throw err;
     } finally {
       this.connectPromise = null;
     }
+  }
+
+  private closeFailedConnection(): void {
+    const failed = this.socket;
+    this.handleSocketClosed("Worker handshake failed");
+    failed?.end();
   }
 
   private handleSocketClosed(reason: string): void {
@@ -225,7 +247,7 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
     if (this.disposed) {
       throw new Error("RemoteAcpRuntimeAdapter is disposed");
     }
-    if (!this.socket) {
+    if (this.connectPromise || !this.socket) {
       await this.connect();
     }
   }
@@ -568,12 +590,7 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
   }
 
   async listRecoverableTurns(): Promise<RecoverableWorkerTurn[]> {
-    try {
-      await this.ensureConnected();
-      return await this.call<RecoverableWorkerTurn[]>("listRecoverableTurns", {});
-    } catch {
-      return this.lastHello?.activeTurns ?? [];
-    }
+    return this.call<RecoverableWorkerTurn[]>("listRecoverableTurns");
   }
 
   async startDetachedTurn(params: StartDetachedTurnParams): Promise<DomainResult<void>> {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { AcpClientLike } from "../src/acp/session-manager";
 import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema, type AppConfig } from "../src/config/schema";
+import { FakeAcpController } from "./integration/harness";
 import { AcpWorkerServer } from "../src/worker/acp-worker-server";
 
 interface Deferred<T = void> {
@@ -75,6 +76,60 @@ function createTestConfig(rootDir: string, socketPath: string): AppConfig {
 }
 
 describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => {
+  test("waits for a late worker before marking turns interrupted or consuming the durable queue", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tele-bot-late-worker-"));
+    const socketPath = join(tmp, "acp-worker.sock");
+    const dbPath = join(tmp, "data", "tele_bot.sqlite");
+    const config = createTestConfig(tmp, socketPath);
+    const acp = new FakeAcpController();
+    const gateway = createAppContainer({ config, dbPath });
+    let worker: AcpWorkerServer | undefined;
+    try {
+      const { id } = gateway.repo.createSessionRecord({
+        chatId: 1001,
+        ownerUserId: 1001,
+        threadId: 0,
+        runtimeId: "antigravity-cli",
+        workspaceRoot: config.workspaces.defaultWorkspace,
+        title: "Worker startup",
+      });
+      const partial = gateway.repo.saveTurnRecord({
+        sessionId: id,
+        userPrompt: "earlier",
+        answerMarkdown: "partial",
+        thoughtText: "",
+        tools: [],
+        plan: [],
+        modelLabel: "test",
+        thinkingLabel: "",
+        modeLabel: "",
+        phase: "answering",
+        elapsedSec: 1,
+      });
+      gateway.repo.enqueuePendingPrompt({
+        sessionId: id,
+        requestId: "late-1",
+        mode: "follow_up",
+        promptText: "run once",
+        displayPrompt: "run once",
+      });
+      await gateway.start();
+      expect(gateway.repo.listPendingPrompts(id)).toHaveLength(1);
+      expect(gateway.repo.getTurnById(partial.id)?.phase).toBe("answering");
+
+      worker = new AcpWorkerServer({ config, socketPath, dbPath, acpClientFactory: acp.createFactory() });
+      await worker.start();
+      await waitUntil(() => gateway.turnService.listTurns(id).some((turn) => turn.phase === "done"));
+      expect(gateway.repo.getTurnById(partial.id)?.phase).toBe("interrupted");
+      expect(gateway.repo.listPendingPrompts(id)).toHaveLength(0);
+      expect(acp.spawned.flatMap((client) => client.prompts)).toEqual(["run once"]);
+    } finally {
+      await gateway.stop();
+      await worker?.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("survives mid-turn gateway restart, buffers missed chunks while gateway is down, and streams live continuation to WebSocket", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "tele-bot-worker-dur-"));
     const socketPath = join(tmp, "acp-worker.sock");

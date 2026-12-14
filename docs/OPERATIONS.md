@@ -310,6 +310,8 @@ journalctl --user -u tele-bot.service -f
 
 > **独立 ACP Worker 模式（`runtimeHost.mode: worker_socket`）**：`tele-bot-worker.service` 独立托管所有 ACP 子进程（`agy`/`codex`/`claude`/`opencode`）并通过本地 `0600` Unix Domain Socket 缓冲活跃回合的 `seq` 事件流与待决权限请求。升级重启网关 `tele-bot.service` 时无需等待长任务结束、也**不会中断正在执行的 ACP 任务**；网关重启 1~2 秒后自动重连并 re-attach 活跃回合，Mini App 前端自动续接实时流式输出。
 
+若网关先于 Worker 启动，日志中可能出现 `Initial ACP worker connection failed`。网关会在后台重试，握手成功前暂缓启动恢复，保留未完成回合和待执行队列。若持续无法恢复，请核对两个服务的运行状态、套接字路径、访问权限和协议版本。Worker 本身重启会丢失内存中的任务和事件。网关收到新快照后会将缺失的未完成回合标记为中断，随后处理排队指令。
+
 ### 4.2 代码更新与无痛热更新发布流程
 
 `tele_bot` 支持**前端零停机原子切换**与**后端优雅排空重连（`SIGUSR2`）**：

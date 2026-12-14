@@ -167,23 +167,29 @@ export class TurnService implements TurnUseCases {
     this.runningSessions.clear();
   }
 
-  async reattachActiveTurns(): Promise<{
+  async reattachActiveTurns() {
+    const { runtime } = this.deps;
+    // A failed read must never be treated as evidence that all tasks have stopped.
+    const turns = runtime.listRecoverableTurns ? await runtime.listRecoverableTurns() : [];
+    return this.recoverFromSnapshot(turns);
+  }
+
+  recoverFromSnapshot(recoverable: readonly RecoverableWorkerTurn[]): {
     reattachedTurns: number;
     interruptedTurns: number;
     pendingSessions: string[];
-  }> {
+  } {
     const { runtime, repo } = this.deps;
     const activeTurnIds: string[] = [];
     let reattachedTurns = 0;
 
-    if (runtime.listRecoverableTurns && runtime.subscribeTurn) {
-      const recoverable = await runtime.listRecoverableTurns().catch(() => []);
+    if (runtime.subscribeTurn) {
       for (const turn of recoverable) {
         activeTurnIds.push(turn.turnId);
         if (this.attachedTurnIds.has(turn.turnId)) continue;
         const session = repo.getSessionById(turn.sessionId);
         if (!session || session.archived) {
-          await runtime.ackTurn?.(turn.turnId).catch(() => undefined);
+          void runtime.ackTurn?.(turn.turnId).catch(() => undefined);
           continue;
         }
         reattachedTurns += 1;

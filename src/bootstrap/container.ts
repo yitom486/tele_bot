@@ -40,6 +40,7 @@ import type {
 } from "../ports/inbound";
 import type {
   AgentRuntimePort,
+  RecoverableWorkerTurn,
   ChannelHttpMount,
   ChannelPluginPort,
   ChannelRegistryPort,
@@ -129,7 +130,6 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
         : null;
 
   let notificationServiceRef: NotificationService | null = null;
-  let turnServiceRef: TurnService | null = null;
   let mediaExportServiceRef: MediaExportService | null = null;
   const deliverWorkspaceFileToChat = async (req: {
     sessionId: string;
@@ -182,9 +182,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
         }
         eventBus.emit({ type: "session.updated", sessionId });
       },
-      onReconnected: async () => {
-        await turnServiceRef?.reattachActiveTurns().catch(() => undefined);
-      },
+      onConnected: (hello) => recoverTurns(hello.activeTurns),
     });
   } else {
     sessionManager = new SessionManager(
@@ -238,7 +236,19 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     speechToText: speechToTextAdapter,
     maxSavedTurnsPerSession: config.session.maxSavedTurnsPerSession,
   });
-  turnServiceRef = turnService;
+
+  function recoverTurns(activeTurns: readonly RecoverableWorkerTurn[]): void {
+    const recovered = turnService.recoverFromSnapshot(activeTurns);
+    if (
+      recovered.reattachedTurns > 0 ||
+      recovered.interruptedTurns > 0 ||
+      recovered.pendingSessions.length > 0
+    ) {
+      console.info(
+        `[tele_bot] Startup durable recovery: reattachedTurns=${recovered.reattachedTurns}, interruptedTurns=${recovered.interruptedTurns}, resumingQueuedSessions=${recovered.pendingSessions.length}`,
+      );
+    }
+  }
 
   const workspaceService = new WorkspaceService({
     repo,
@@ -407,16 +417,8 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     httpServer.start();
     await webrtcRelay?.start?.(httpServer.port ?? config.webapp.port, httpServer.getInstanceId());
 
-    const recovered = await turnService.reattachActiveTurns();
-    if (
-      recovered.reattachedTurns > 0 ||
-      recovered.interruptedTurns > 0 ||
-      recovered.pendingSessions.length > 0
-    ) {
-      console.info(
-        `[tele_bot] Startup durable recovery: reattachedTurns=${recovered.reattachedTurns}, interruptedTurns=${recovered.interruptedTurns}, resumingQueuedSessions=${recovered.pendingSessions.length}`,
-      );
-    }
+    // External recovery is driven by hello, including when the worker starts after us.
+    if (!useExternalWorker) recoverTurns([]);
 
     console.info(
       `[tele_bot] Starting bot (channels=${plugins.map((p) => p.channelId).join(",") || "web-only"}, runtimeHost=${config.runtimeHost.mode}, defaultRuntime=${config.runtimes.defaultRuntime}, enabled=${config.runtimes.enabled.join(",")}, approval=${config.session.defaultApprovalMode})`,
