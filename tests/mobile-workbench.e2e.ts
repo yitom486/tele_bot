@@ -60,10 +60,26 @@ async function exerciseComposer(page: Page, distDir: string, offlineHandoff: boo
     // Disconnect the real chat socket during handoff. Both turns can finish before the next hello.
     let disconnect: (() => Promise<void>) | undefined;
     let connections = 0;
+    let stalledConnection = 0;
+    let stalledPings = 0;
+    const recovered = Promise.withResolvers<void>();
     if (offlineHandoff) {
       await page.routeWebSocket(/\/ws(?:\?|$)/, (client) => {
         const server = client.connectToServer();
-        connections++;
+        const index = ++connections;
+        client.onMessage((frame) => {
+          if (index === stalledConnection && typeof frame === "string" && JSON.parse(frame).type === "ping") {
+            stalledPings++;
+            return;
+          }
+          server.send(frame);
+        });
+        server.onMessage((frame) => {
+          if (index === stalledConnection) return;
+          client.send(frame);
+          if (stalledConnection && index > stalledConnection && typeof frame === "string" &&
+              JSON.parse(frame).type === "hello") recovered.resolve();
+        });
         disconnect = async () => {
           await client.close({ code: 1001 });
           await server.close();
@@ -100,6 +116,20 @@ async function exerciseComposer(page: Page, distDir: string, offlineHandoff: boo
     await page.setViewportSize({ width: 360, height: 760 });
     await search.waitFor({ state: "detached" });
     await composer.waitFor();
+    if (offlineHandoff) {
+      stalledConnection = connections;
+      await page.evaluate(() => {
+        for (let i = 0; i < 5; i++) window.dispatchEvent(new Event("online"));
+      });
+      await Promise.race([
+        recovered.promise,
+        once(AbortSignal.timeout(8000), "abort").then(() => {
+          throw new Error("Stalled chat socket did not recover");
+        }),
+      ]);
+      assert.equal(stalledPings, 1, "Concurrent probes must share one heartbeat");
+      assert.equal(connections, stalledConnection + 1);
+    }
     assert.deepEqual(errors, []);
     const handoff = offlineHandoff ? "offline handoff and reconnect" : "live handoff";
     console.log(`PASS mobile composer: draft, send, queue, withdraw, ${handoff}, session list, resize`);
@@ -108,6 +138,64 @@ async function exerciseComposer(page: Page, distDir: string, offlineHandoff: boo
     throw error;
   } finally {
     h.acp.releaseGate();
+    await h.dispose();
+  }
+}
+
+async function exerciseHistory(page: Page, distDir: string) {
+  const h = await createIntegrationHarness({ distDir });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === h.baseUrl ? route.continue() : route.abort(),
+  );
+  try {
+    await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+    const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
+    for (let i = 1; i <= 90; i++) {
+      h.container.repo.saveTurnRecord({
+        sessionId: session.id, userPrompt: `问题 ${i}`, answerMarkdown: `**回答 ${i}**\n\n${"历史正文".repeat(40)}`,
+        thoughtText: "", tools: [], plan: [], modelLabel: "mock", thinkingLabel: "", modeLabel: "",
+        phase: "done", elapsedSec: 1,
+      });
+    }
+    await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
+    const questions = page.locator('[data-slot="message"][data-from="user"]');
+    const earlier = page.locator('[data-slot="aui_thread-load-earlier"]');
+    await questions.first().waitFor({ state: "attached" });
+    for (let pageIndex = 0; pageIndex < 4 && await questions.count() < 90; pageIndex++) {
+      const count = await questions.count();
+      await earlier.click();
+      await questions.nth(count).waitFor({ state: "attached" });
+    }
+    assert.equal(await questions.count(), 90);
+    const viewport = page.locator('[data-slot="message-scroller"] section');
+    const rendered = page.locator('[data-slot="message-content"] .tele-streamdown');
+    const jump = async (edge: "first" | "last", answer: string) => {
+      await viewport.evaluate((el, where) => {
+        el.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+        el.scrollTop = where === "first" ? 0 : el.scrollHeight;
+      }, edge);
+      await page.waitForFunction((label) => {
+        const viewport = document.querySelector('[data-slot="message-scroller"] section')?.getBoundingClientRect();
+        const title = Array.from(document.querySelectorAll(".tele-streamdown p"))
+          .find((node) => node.textContent === label)?.getBoundingClientRect();
+        return viewport && title && title.top >= viewport.top && title.bottom <= viewport.bottom;
+      }, answer);
+    };
+    await jump("last", "回答 90");
+    await jump("first", "回答 1");
+    await jump("last", "回答 90");
+    assert.equal(await questions.count(), 90);
+    await page.waitForFunction(() =>
+      document.querySelectorAll('[data-slot="message-content"] .tele-streamdown').length < 45,
+    );
+    const mounted = await rendered.count();
+    assert(mounted < 45, `Expected old Markdown renderers to be released, found ${mounted}/90`);
+    assert.deepEqual(errors, []);
+    console.log(`PASS long history: 90 turns, ${mounted} mounted Markdown renderers, top and bottom navigation`);
+  } finally {
     await h.dispose();
   }
 }
@@ -126,6 +214,11 @@ try {
   const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
   const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
   try {
+    const historyPage = await browser.newPage({
+      viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
+    });
+    await exerciseHistory(historyPage, distDir);
+    await historyPage.close();
     for (const offlineHandoff of [false, true]) {
       const page = await browser.newPage({
         viewport: { width: 360, height: 760 },

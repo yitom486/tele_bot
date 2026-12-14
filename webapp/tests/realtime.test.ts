@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { computeReconnectInvalidations } from "../src/lib/realtime-sync";
+import { computeReconnectInvalidations, reconnectDelay } from "../src/lib/realtime-sync";
 import { useWorkbenchStore as store, type LiveStreamState } from "../src/stores/workbench-store";
 
 afterEach(() => store.setState(store.getInitialState(), true));
@@ -53,4 +53,11 @@ test("hello atomically replaces live state and blocks a late queue read even for
   } finally {
     unsubscribe();
   }
+});
+
+test("repeated handshake failures back off with jitter and a bounded delay", () => {
+  expect(reconnectDelay(0, 500, 0.5)).toBe(500);
+  expect(reconnectDelay(1, 500, 0.5)).toBe(1000);
+  expect(reconnectDelay(2, 2500, 0)).toBeLessThan(reconnectDelay(2, 2500, 1));
+  expect(reconnectDelay(100, 2500, 1)).toBeLessThanOrEqual(30_000);
 });

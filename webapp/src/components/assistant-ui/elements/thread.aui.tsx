@@ -757,6 +757,33 @@ const MessageError: FC = () => {
 
 const COT_NARRATION_PATH: readonly ThreadGroupKey[] = ["group-chainOfThought"];
 
+// Let the browser preserve measured heights and find-in-page while older replies are offscreen.
+// WebViews without the visibility event keep rendering the complete thread.
+function useHistoricalReplyVisibility(running: boolean) {
+  const historical = useAuiState((s) => s.thread.messages.length - s.message.index > 16);
+  const enabled = historical && !running && typeof ContentVisibilityAutoStateChangeEvent !== "undefined";
+  const contentRef = useRef<HTMLDivElement>(null);
+  const [skipped, setSkipped] = useState(false);
+
+  useLayoutEffect(() => {
+    const node = contentRef.current;
+    if (!enabled || !node) return;
+    const onChange = (event: Event) => {
+      if (event.target !== node) return;
+      const hidden = (event as ContentVisibilityAutoStateChangeEvent).skipped;
+      // Keep diagram controls and in-progress file exports alive across scrolling.
+      if (hidden && node.querySelector('[data-streamdown="mermaid-block"], [data-slot="tele-referenced-files"]')) {
+        return;
+      }
+      setSkipped(hidden);
+    };
+    node.addEventListener("contentvisibilityautostatechange", onChange);
+    return () => node.removeEventListener("contentvisibilityautostatechange", onChange);
+  }, [enabled]);
+
+  return { contentRef, enabled, skipped: enabled && skipped };
+}
+
 const AssistantMessage: FC = () => {
   const {
     Indicator,
@@ -767,6 +794,7 @@ const AssistantMessage: FC = () => {
   } = useContext(ThreadComponentsContext);
   const messageParts = useAuiState((s) => s.message.parts);
   const isMessageRunning = useAuiState((s) => s.message.status?.type === "running");
+  const visibility = useHistoricalReplyVisibility(isMessageRunning);
   const interimTextParts = useMemo(() => {
     const indices = classifyInterimNarrationIndices(messageParts, { isMessageRunning });
     const set = new Set<unknown>();
@@ -802,8 +830,12 @@ const AssistantMessage: FC = () => {
       className="fade-in slide-in-from-bottom-1 animate-in relative min-w-0 max-w-full -mb-7.5 pb-7.5 duration-150"
     >
       <div
+        ref={visibility.contentRef}
         data-slot="message-content"
-        className="text-foreground min-w-0 max-w-full px-2 leading-relaxed wrap-break-word"
+        className={cn(
+          "text-foreground min-w-0 max-w-full px-2 leading-relaxed wrap-break-word",
+          visibility.enabled && "[content-visibility:auto] [contain-intrinsic-block-size:auto_180px]",
+        )}
       >
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
           {({ part, children }) => {
@@ -842,7 +874,7 @@ const AssistantMessage: FC = () => {
                 );
               }
               case "text":
-                return <MarkdownText />;
+                return visibility.skipped ? part.text : <MarkdownText />;
               case "reasoning":
                 return <Reasoning {...part} />;
               case "tool-call":

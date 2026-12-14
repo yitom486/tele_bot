@@ -205,7 +205,7 @@ sequenceDiagram
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
 5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.4.8` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `1_800_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流；会话初始化时的配额探针采用短宽限窗口非阻塞后台回填，并经由 `src/shared/quota-format.ts` 统一格式化多池窗口与重置倒计时。
-6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerPrincipalId` 隔离推送），前端收到成功的 `hello` 后一次更新连接状态、活跃回合、待审批请求和排队指令。重连时对照前后回合 ID，旧帧缺少 ID 时用开始时间辅助判断。已结束或切换回合的后台会话会刷新历史与运行状态。队列读取同时检查快照版本和会话队列版本，丢弃过期响应。Mini App 的状态徽标本地刷新计时，思考或工具调用静默时无需重复推送完整快照。连接探活使用 `ping`/`pong`，长时间没有实际进展时由 `useTurnStalenessWatchdog` 校准后台状态。无论回合成功、被 `/stop` 中断或异常失败，结束路径均触发 `turn.finished`。
+6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerPrincipalId` 隔离推送），前端收到成功的 `hello` 后一次更新连接状态、活跃回合、待审批请求和排队指令。重连时对照前后回合 ID，旧帧缺少 ID 时用开始时间辅助判断。已结束或切换回合的后台会话会刷新历史与运行状态。队列读取同时检查快照版本和会话队列版本，丢弃过期响应。Mini App 的状态徽标本地刷新计时，思考或工具调用静默时无需重复推送完整快照。连接探活使用 `ping`/`pong`，并发探测共用最早的等待截止时间。连续握手失败时重试间隔逐步增加并加入随机偏移，成功收到 `hello` 后重置。长时间没有实际进展时由 `useTurnStalenessWatchdog` 校准后台状态。无论回合成功、被 `/stop` 中断或异常失败，结束路径均触发 `turn.finished`。
 
 ---
 
@@ -252,6 +252,7 @@ flowchart TD
 - **HTML 阶段并行预取 `/api/bootstrap`**：`webapp/index.html` 内联无依赖早期预取脚本（配合 `webapp/src/lib/early-bootstrap.ts` 与 `api.ts` 一次性消费），在浏览器下载解析前端 JS 的同时提前发出 `/api/bootstrap`，重叠跨洋网络往返耗时；
 - **按需加载视图与 Markdown**。窄屏在打开会话页时加载 `SessionsPanel`，桌面布局直接挂载侧栏。`ControlsPanel`、`WorkspaceExplorer`、`WorkspaceTerminal` 仍按需加载。空会话不预热 `StreamdownRenderer`，首次渲染正文时加载渲染器，代码、数学公式与 Mermaid 插件按语法加载。
 - **长对话定位**。消息列表按纵向顺序排列。`MessageScroller` 用二分查找定位视口锚点和当前问题，单次遍历匹配问题与回答。导航预览按消息节点缓存短文本，正文变化时清除对应缓存。
+- **历史 Markdown 渲染**。支持 `contentvisibilityautostatechange` 的浏览器会保留消息节点和已测量高度，将远离视口的旧回答切换为文本，返回视口附近时重新挂载 Streamdown。正在生成的回答和最近 16 条消息保持渲染，已挂载的 Mermaid 控件与文件操作栏也会保留。不支持该事件的 WebView 沿用完整渲染。
 - **历史缓存**。最近三个会话的阅读器保持挂载，保留已加载的分页。每个阅读器按回合对象复用消息转换结果，切换会话或附件来源后重新生成。`webapp/src/lib/history-cache.ts` 将无人订阅的 TanStack Query 历史缓存限制为最近八个会话，每个最多保留最新 30 轮。迟到的分页响应不能重建已淘汰的缓存或跳过缺失页。此策略不修改 SQLite 记录。
 - **工作区文件预览与多级导航**：使用 `@tanstack/markdown` 渲染工作区 Markdown（支持源码切换、相对路径链接跳转、语法高亮、以及关闭按钮 / `Esc` / Telegram `BackButton` 多级退回）；
 - **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()` / 回落直发当前对话。

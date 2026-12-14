@@ -8,7 +8,7 @@ import type {
 import { isAuthRequiredMessage } from "@shared/acp-format";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, type SessionRuntimeView, type SessionSummary } from "@/lib/api";
-import { computeReconnectInvalidations } from "@/lib/realtime-sync";
+import { computeReconnectInvalidations, reconnectDelay } from "@/lib/realtime-sync";
 import { connection } from "@/lib/connection";
 import type { SocketLike } from "@/lib/webrtc-transport";
 import { appendAuthQueryParams, haptic } from "@/lib/platform";
@@ -56,6 +56,8 @@ export function useRealtimeSocket(): void {
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let pongTimer: ReturnType<typeof setTimeout> | null = null;
+    let pongDeadline = 0;
+    let failures = 0;
     let hiddenAt: number | null = null;
     let pendingDeltas: LiveStreamDeltaDto[] = [];
     let deltaFlushRaf: number | null = null;
@@ -102,7 +104,7 @@ export function useRealtimeSocket(): void {
       retryTimer = setTimeout(() => {
         retryTimer = null;
         connect();
-      }, delayMs);
+      }, reconnectDelay(failures++, delayMs));
     };
 
     const sendPing = (timeoutMs = PONG_TIMEOUT_MS) => {
@@ -118,23 +120,24 @@ export function useRealtimeSocket(): void {
       }
       if (current.readyState !== WebSocket.OPEN) return;
 
+      const deadline = performance.now() + timeoutMs;
       if (pongTimer) {
+        // A foreground probe can shorten the background deadline, never extend it.
+        if (deadline >= pongDeadline) return;
         clearTimeout(pongTimer);
-        pongTimer = null;
-      }
-      try {
-        current.send('{"type":"ping"}');
-      } catch {
-        setWsConnected(false);
+      } else {
         try {
-          current.close();
+          current.send('{"type":"ping"}');
         } catch {
-          // ignore
+          ws = null;
+          clearHeartbeatTimers();
+          setWsConnected(false);
+          scheduleReconnect(300);
+          current.close();
+          return;
         }
-        scheduleReconnect(300);
-        return;
       }
-
+      pongDeadline = deadline;
       pongTimer = setTimeout(() => {
         pongTimer = null;
         if (ws === current && !closed) {
@@ -144,14 +147,11 @@ export function useRealtimeSocket(): void {
             void connection.keepAlive();
           }
           // Half-open zombie socket: force close and immediately reconnect
-          setWsConnected(false);
-          try {
-            current.close();
-          } catch {
-            // ignore
-          }
           ws = null;
+          clearHeartbeatTimers();
+          setWsConnected(false);
           scheduleReconnect(200);
+          current.close();
           if (socketRouteKey !== "webrtc") connection.failed(socketRouteKey);
         }
       }, timeoutMs);
@@ -160,9 +160,11 @@ export function useRealtimeSocket(): void {
     const connect = () => {
       if (closed) return;
       clearHeartbeatTimers();
-      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      const previous = ws;
+      ws = null;
+      if (previous && (previous.readyState === WebSocket.OPEN || previous.readyState === WebSocket.CONNECTING)) {
         try {
-          ws.close();
+          previous.close();
         } catch {
           // ignore
         }
@@ -171,7 +173,16 @@ export function useRealtimeSocket(): void {
       const params = new URLSearchParams();
       appendAuthQueryParams(params);
 
-      const opened = connection.openSocket("/ws", params);
+      socketRouteKey = connection.routeKey();
+      let opened: ReturnType<typeof connection.openSocket>;
+      try {
+        opened = connection.openSocket("/ws", params);
+      } catch {
+        setWsConnected(false);
+        scheduleReconnect(500);
+        connection.failed(socketRouteKey, "聊天连接建立失败");
+        return;
+      }
       socketRouteKey = opened.routeKey;
       const socket = opened.socket;
       ws = socket;
@@ -267,6 +278,7 @@ export function useRealtimeSocket(): void {
             flushPendingDeltas();
             const storeSnapshot = useWorkbenchStore.getState();
             applyRealtimeSnapshot(data);
+            failures = 0;
             clearTimeout(handshakeTimer);
             const sync = computeReconnectInvalidations({
               isReconnect: hasConnectedOnce,

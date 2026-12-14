@@ -128,3 +128,9 @@ export function computeReconnectInvalidations(params: {
     sessionIdsToRefresh: [...toRefresh],
   };
 }
+
+/** Keep the first reconnect fast, then spread repeated failures over at most 30 seconds. */
+export function reconnectDelay(failures: number, baseMs: number, random = Math.random()): number {
+  const delay = Math.min(25_000, baseMs * 2 ** Math.min(8, failures));
+  return Math.round(delay * (0.8 + random * 0.4));
+}

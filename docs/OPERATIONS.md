@@ -90,7 +90,7 @@
 
    Mini App 收到成功的 `hello` 后才显示已连接。重连时同步当前用户的活跃回合、待审批请求和队列，并刷新当前会话及断线期间结束或换轮的后台会话。
 
-   回合计时从服务端受理请求开始。Mini App 本地刷新耗时显示，WebSocket 在回合开始、内容或状态变化、重连恢复以及回合结束时同步。重连的 `hello` 提供当前耗时，最终耗时随回合记录保存。WebSocket 探活及 Telegram 草稿保活使用各自的机制。
+   回合计时从服务端受理请求开始。Mini App 本地刷新耗时显示，WebSocket 在回合开始、内容或状态变化、重连恢复以及回合结束时同步。重连的 `hello` 提供当前耗时，最终耗时随回合记录保存。WebSocket 探活及 Telegram 草稿保活使用各自的机制。聊天连接同时只等待一次心跳回复，回到前台可缩短等待时间。握手连续失败时自动重试间隔最长为 30 秒，网络恢复通知可触发立即重连。
 
 2. **会话工作区交互式终端（`/ws/terminal?sessionId=...&initData=...&cols=80&rows=24`）**：
    - 基于 `Bun.Terminal` 原生 POSIX PTY 在绑定会话 `workspaceRoot` 下启动交互式登录 Shell（`SHELL -il`，可通过 `webapp.enableTerminal: false` 关闭；通过 Telegram `initData` 自动鉴权，打开终端**无需再输入密码**）。启动子进程前会剥离网关/部署密钥（`TELEGRAM_BOT_TOKEN`、`TUNNEL_TOKEN`、全部 `TELE_BOT_*` 等），同时保留 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`CURSOR_API_KEY` 等运行时密钥。切换页签保留 64 KB 回放缓冲、15 分钟无连接自动清理、归档会话立即回收。
@@ -352,7 +352,7 @@ bun run web:publish "$artifact_dir" --ssh your-ssh-alias /absolute/path/to/tele_
 
 ### 4.3 移动端浏览器回归
 
-安装根目录和 `webapp/` 的依赖后，运行 `bun run test:mobile`。脚本在临时目录构建前端，退出时清理产物，不切换线上版本。也可用 `bun run test:mobile webapp/dist` 检查已有构建，CI 使用这一方式。测试需要本机回环监听权限和 Chrome 或 Chromium，自动查找 `google-chrome`、`chromium`，也可用 `CHROME_PATH` 指定浏览器可执行文件。脚本分别验证在线交接和断开聊天 WebSocket 后的排队交接与重连恢复，检查草稿、刷新和撤回，还会从 360 像素宽的会话页切换到 1024 像素宽的桌面布局，检查侧栏和输入框，然后切回窄屏。浏览器使用测试凭据和临时工作区，真实 Telegram 客户端的软键盘及安全区行为仍需真机验证。
+安装根目录和 `webapp/` 的依赖后，运行 `bun run test:mobile`。脚本在临时目录构建前端，退出时清理产物，不切换线上版本。也可用 `bun run test:mobile webapp/dist` 检查已有构建，CI 使用这一方式。测试需要本机回环监听权限和 Chrome 或 Chromium，自动查找 `google-chrome`、`chromium`，也可用 `CHROME_PATH` 指定浏览器可执行文件。脚本加载 90 轮历史并往返首尾，检查回答可见性和挂载的 Markdown 渲染器数量。移动端测试覆盖草稿、刷新、撤回、在线及断线交接、重复网络恢复通知下的心跳超时重连，以及 360 与 1024 像素之间的布局切换。浏览器使用测试凭据和临时工作区，真实 Telegram 客户端的软键盘及安全区行为仍需真机验证。
 
 ## 5. 常用诊断与排障速查
 
