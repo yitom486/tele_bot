@@ -66,9 +66,11 @@
 | `GET` | `/api/turns/:turnId` | Telegram `initData` | 获取单个回合完整正文、思考文本、工具轨迹与所属会话快照 |
 | `GET` | `/api/sessions/:id/files` | Telegram `initData` | 只读列出工作区子目录（`?path=`，防逃逸校验） |
 | `GET` | `/api/sessions/:id/file` | Telegram `initData` | 只读读取工作区文件内容（`?path=`，拦截二进制与大文件截断） |
+| `GET` | `/api/sessions/:id/file/raw` | Telegram `initData` | 只读读取工作区原始文件（`?path=`，上限 10 MB，用于 Mini App 沙箱 HTML/图片完整预览，附带 `CSP: sandbox` 与 `nosniff`） |
 | `GET` | `/api/sessions/:id/git-diff` | Telegram `initData` | 读取工作区当前 Git 分支、状态行与 Diff（校验会话归属权） |
 | `POST` | `/api/export/mermaid` | Telegram `initData` | 生成签名 PNG/SVG/MMD 临时下载链接，支持 `deliverToChat: true` 直发对话 |
-| `GET` | `/dl/:token/:fileName` | 一次性高熵 Token | 原生 HTTPS 文件下载（`Content-Disposition: attachment`，5 分钟 TTL） |
+| `POST` | `/api/export/workspace-file` | Telegram `initData` | 校验工作区路径与会话归属权，生成签名文件临时下载链接（<= 25 MB），支持 `deliverToChat: true` 直发 Telegram 文档 |
+| `GET` | `/dl/:token/:fileName` | 一次性高熵 Token | 原生 HTTPS 文件下载（RFC 5987 UTF-8 `Content-Disposition: attachment` + `CSP: sandbox`，5 分钟 TTL） |
 | `GET` | `/*` | 公开静态资源 | 托管 `webapp/dist/` 构建产物（SPA Fallback 至 `index.html`） |
 
 > **兼容说明**：若同时开启旧版独立端口通知配置 `notifications.webhook.enabled: true`（默认 `127.0.0.1:8787`），`NotificationBus` 仍会额外监听 `GET /health` 与 `POST /notify`。常规部署推荐直接使用统一端口 `8788` 上的 `POST /webhook/notify`。

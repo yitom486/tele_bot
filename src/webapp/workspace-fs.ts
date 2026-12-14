@@ -141,6 +141,129 @@ function guessLanguage(filePath: string): string {
   return map[ext] ?? "plaintext";
 }
 
+export interface WorkspaceRawFile {
+  absPath: string;
+  relPath: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  data: Buffer;
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".markdown": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".csv": "text/csv; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+  ".yaml": "application/yaml; charset=utf-8",
+  ".yml": "application/yaml; charset=utf-8",
+  ".svg": "image/svg+xml; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+  ".gz": "application/gzip",
+  ".tar": "application/x-tar",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".mp4": "video/mp4",
+  ".ts": "text/plain; charset=utf-8",
+  ".tsx": "text/plain; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".py": "text/plain; charset=utf-8",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+export function guessMimeTypeFromFileName(fileName: string): string {
+  const ext = extname(fileName).toLowerCase();
+  return MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
+/**
+ * Resolves a user- or agent-supplied path (relative to `workspaceRoot`, absolute inside
+ * `workspaceRoot`, or `file://` URI inside `workspaceRoot`) into a normalized relative path.
+ * Throws if the path escapes `workspaceRoot`.
+ */
+export function resolveWorkspaceInputPath(workspaceRoot: string, rawInput: string): {
+  absPath: string;
+  relPath: string;
+} {
+  let trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error("File path is required");
+  }
+  if (/^file:\/\//i.test(trimmed)) {
+    const hashIdx = trimmed.indexOf("#");
+    trimmed = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).replace(/^file:\/\//i, "");
+    try {
+      trimmed = decodeURIComponent(trimmed);
+    } catch {
+      // keep raw path on malformed percent encoding
+    }
+  }
+
+  const normRoot = realpathSync(resolve(workspaceRoot));
+  const rootWithSep = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+
+  let candidateRel = trimmed;
+  if (trimmed.startsWith("/") || /^[A-Za-z]:[/\\]/.test(trimmed)) {
+    const resolvedInput = resolve(trimmed);
+    const realInput = existsSync(resolvedInput) ? realpathSync(resolvedInput) : resolvedInput;
+    if (realInput !== normRoot && !realInput.startsWith(rootWithSep)) {
+      throw new Error("Path escapes workspace root");
+    }
+    candidateRel = relative(normRoot, realInput);
+  }
+
+  const absPath = resolveInsideWorkspace(normRoot, candidateRel);
+  const relPath = relative(normRoot, absPath).replace(/\\/g, "/");
+  if (!relPath || relPath.startsWith("..")) {
+    throw new Error("Path escapes workspace root");
+  }
+  return { absPath, relPath };
+}
+
+export async function readWorkspaceFileRaw(
+  workspaceRoot: string,
+  inputPath: string,
+  maxBytes = MAX_FILE_UPLOAD_BYTES,
+): Promise<WorkspaceRawFile> {
+  const { absPath, relPath } = resolveWorkspaceInputPath(workspaceRoot, inputPath);
+  if (!existsSync(absPath)) {
+    throw new Error("File not found");
+  }
+  const st = await stat(absPath);
+  if (st.isDirectory()) {
+    throw new Error("Target path is a directory");
+  }
+  if (st.size > maxBytes) {
+    const mb = Math.round(maxBytes / (1024 * 1024));
+    throw new Error(`File exceeds ${mb} MB limit`);
+  }
+  const data = await readFile(absPath);
+  const fileName = basename(absPath);
+  return {
+    absPath,
+    relPath,
+    fileName,
+    mimeType: guessMimeTypeFromFileName(fileName),
+    size: data.byteLength,
+    data,
+  };
+}
+
 export async function readWorkspaceFile(
   workspaceRoot: string,
   relPath: string,

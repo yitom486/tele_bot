@@ -4,6 +4,7 @@ import type { Socket, SocketListener } from "bun";
 import type { Database } from "bun:sqlite";
 import { SessionManager, type AcpClientFactory, type PermissionPromptRequest } from "../acp/session-manager";
 import { CodemodeMcpProvider } from "../adapters/codemode-mcp.adapter";
+import { FileDeliveryMcpProvider } from "../adapters/file-delivery-mcp.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
@@ -24,6 +25,8 @@ import {
   NdjsonDecoder,
   SocketWriteQueue,
   WORKER_PROTOCOL_VERSION,
+  type WorkerFileDeliveryRequestDto,
+  type WorkerFileDeliveryResult,
   type WorkerHelloResponse,
   type WorkerPendingPermissionDto,
   type WorkerPushEvent,
@@ -62,7 +65,13 @@ interface PendingPermissionEntry {
   cleanup: () => void;
 }
 
+interface PendingFileDeliveryEntry {
+  resolve: (result: WorkerFileDeliveryResult) => void;
+  cleanup: () => void;
+}
+
 const FINISHED_TURN_TTL_MS = 30 * 60_000;
+const FILE_DELIVERY_TIMEOUT_MS = 30_000;
 const MAX_BUFFERED_EVENTS_PER_TURN = 20_000;
 
 export interface AcpWorkerServerOptions {
@@ -94,6 +103,7 @@ export class AcpWorkerServer {
   private readonly turns = new Map<string, WorkerTurnJournal>();
   private readonly activeTurnBySession = new Map<string, string>();
   private readonly pendingPermissions = new Map<string, PendingPermissionEntry>();
+  private readonly pendingFileDeliveries = new Map<string, PendingFileDeliveryEntry>();
   private pruneTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
 
@@ -110,6 +120,10 @@ export class AcpWorkerServer {
 
     this.mcpProviders = [
       new CodemodeMcpProvider(config),
+      new FileDeliveryMcpProvider({
+        supportsSession: (session) => session.channel === "telegram",
+        deliverFile: (req) => this.handleFileDeliveryRequest(req),
+      }),
       ...(options.mcpProviders ?? []),
     ];
 
@@ -215,6 +229,11 @@ export class AcpWorkerServer {
       this.pendingPermissions.delete(reqId);
       entry.cleanup();
       entry.resolve({ outcome: "cancelled" });
+    }
+    for (const [reqId, entry] of this.pendingFileDeliveries) {
+      this.pendingFileDeliveries.delete(reqId);
+      entry.cleanup();
+      entry.resolve({ ok: false, error: "ACP worker shutting down" });
     }
 
     for (const socket of this.clients) {
@@ -333,6 +352,68 @@ export class AcpWorkerServer {
       this.broadcast({
         type: "evt",
         event: "permission_prompt",
+        payload: dto,
+      });
+    });
+  }
+
+  private handleFileDeliveryRequest(req: {
+    sessionId: string;
+    relPath: string;
+    fileName: string;
+    mimeType: string;
+    size: number;
+    caption?: string;
+    signal?: AbortSignal;
+  }): Promise<WorkerFileDeliveryResult> {
+    if (this.clients.size === 0) {
+      return Promise.resolve({ ok: false, error: "网关未连接，暂时无法发送文件至聊天" });
+    }
+    if (req.signal?.aborted) {
+      return Promise.resolve({ ok: false, error: "文件发送请求已取消" });
+    }
+
+    const requestId = crypto.randomUUID();
+    const dto: WorkerFileDeliveryRequestDto = {
+      requestId,
+      sessionId: req.sessionId,
+      relPath: req.relPath,
+      fileName: req.fileName,
+      mimeType: req.mimeType,
+      size: req.size,
+      ...(req.caption ? { caption: req.caption } : {}),
+    };
+
+    return new Promise<WorkerFileDeliveryResult>((resolve) => {
+      const finish = (outcome: WorkerFileDeliveryResult) => {
+        const entry = this.pendingFileDeliveries.get(requestId);
+        if (!entry) return;
+        this.pendingFileDeliveries.delete(requestId);
+        entry.cleanup();
+        resolve(outcome);
+      };
+
+      const timer = setTimeout(() => {
+        finish({ ok: false, error: "等待网关发送文件超时" });
+      }, FILE_DELIVERY_TIMEOUT_MS);
+      timer.unref?.();
+
+      const onAbort = () => {
+        finish({ ok: false, error: "文件发送请求已取消" });
+      };
+      req.signal?.addEventListener("abort", onAbort, { once: true });
+
+      this.pendingFileDeliveries.set(requestId, {
+        resolve,
+        cleanup: () => {
+          clearTimeout(timer);
+          req.signal?.removeEventListener("abort", onAbort);
+        },
+      });
+
+      this.broadcast({
+        type: "evt",
+        event: "file_delivery_requested",
         payload: dto,
       });
     });
@@ -798,6 +879,19 @@ export class AcpWorkerServer {
             this.pendingPermissions.delete(reqId);
             entry.cleanup();
             entry.resolve(p.outcome as PermissionDecisionOutcome);
+            result = { ok: true, resolved: true };
+          } else {
+            result = { ok: true, resolved: false };
+          }
+          break;
+        }
+        case "respondFileDelivery": {
+          const reqId = String(p.requestId);
+          const entry = this.pendingFileDeliveries.get(reqId);
+          if (entry) {
+            this.pendingFileDeliveries.delete(reqId);
+            entry.cleanup();
+            entry.resolve(p.outcome as WorkerFileDeliveryResult);
             result = { ok: true, resolved: true };
           } else {
             result = { ok: true, resolved: false };

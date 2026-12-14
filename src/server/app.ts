@@ -440,7 +440,10 @@ export class AppHttpServer {
             !canSendIncremental ||
             prevEntry?.delta.liveNotice?.text !== ev.payload.liveNotice?.text ||
             prevEntry?.delta.liveNotice?.level !== ev.payload.liveNotice?.level ||
-            prevEntry?.delta.liveNotice?.resetsAt !== ev.payload.liveNotice?.resetsAt;
+            prevEntry?.delta.liveNotice?.resetsAt !== ev.payload.liveNotice?.resetsAt ||
+            prevEntry?.delta.liveNotice?.attempt !== ev.payload.liveNotice?.attempt ||
+            prevEntry?.delta.liveNotice?.willRetry !== ev.payload.liveNotice?.willRetry ||
+            prevEntry?.delta.liveNotice?.retryAction !== ev.payload.liveNotice?.retryAction;
           const includeProposedPlan =
             !canSendIncremental || prevEntry?.delta.proposedPlan !== ev.payload.proposedPlan;
 

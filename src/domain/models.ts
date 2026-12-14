@@ -334,7 +334,15 @@ export interface DomainAuthMethod {
 
 export type NormalizedAgentEvent =
   | { type: "thought_delta"; sessionId: string; text: string }
-  | { type: "message_delta"; sessionId: string; text: string }
+  | { type: "message_delta"; sessionId: string; text: string; messageId?: string }
+  | {
+      type: "message_item";
+      sessionId: string;
+      messageId: string;
+      phase: "started" | "completed";
+      messagePhase?: string;
+      text?: string;
+    }
   | { type: "image_output"; sessionId: string; mimeType: string; data: string; uri?: string }
   | {
       type: "tool_call";
@@ -396,7 +404,18 @@ export type NormalizedAgentEvent =
       goal: ThreadGoalDto | null;
     }
   | { type: "plan_proposed"; sessionId: string; text: string }
-  | { type: "notice"; sessionId: string; text: string; level?: string; resetsAt?: number }
+  | {
+      type: "notice";
+      sessionId: string;
+      text: string;
+      level?: string;
+      resetsAt?: number;
+      willRetry?: boolean;
+      retryAction?: "reset_pending_message" | "none";
+      attempt?: number;
+      maxAttempts?: number;
+      code?: string;
+    }
   | { type: "unknown"; sessionId: string; kind: string; raw: Record<string, unknown> };
 
 export interface TurnEventSink {

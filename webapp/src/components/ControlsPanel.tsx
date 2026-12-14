@@ -398,7 +398,13 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                   typeof view.contextUsage.costUsd === "number") && (
                   <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
                     {typeof view.contextUsage.cachedReadTokens === "number" && (
-                      <span>缓存命中：{formatTokens(view.contextUsage.cachedReadTokens)}</span>
+                      <span>
+                        缓存命中：{formatTokens(view.contextUsage.cachedReadTokens)}
+                        {typeof view.contextUsage.promptTokens === "number" &&
+                        view.contextUsage.promptTokens > 0
+                          ? ` (${Math.min(100, Math.round((view.contextUsage.cachedReadTokens / view.contextUsage.promptTokens) * 100))}%)`
+                          : ""}
+                      </span>
                     )}
                     {typeof view.contextUsage.costUsd === "number" && (
                       <span>估算费用：${view.contextUsage.costUsd.toFixed(4)}</span>

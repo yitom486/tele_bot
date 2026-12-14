@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FC } from "react";
 import { createPortal } from "react-dom";
-import { Check, Download, Loader2, RefreshCw, Send } from "lucide-react";
+import { Check, Download, FileText, Loader2, RefreshCw, Send } from "lucide-react";
 import { cjk } from "@streamdown/cjk";
 import {
   defaultComponents,
@@ -11,6 +11,7 @@ import {
   type PluginConfig,
 } from "streamdown";
 import type { MermaidExportFormat } from "@shared/contracts";
+import { extractWorkspaceFileLinks, type ReferencedWorkspaceFile } from "@shared/markdown-links";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { createStreamdownMarkdownNormalizer } from "@/lib/markdown-preprocess";
@@ -20,8 +21,139 @@ import {
   formatPeleCssVars,
 } from "@/lib/mermaid-config";
 import { haptic, triggerPlatformDownload } from "@/lib/platform";
+import { useSessionState } from "@/hooks/use-queries";
 import { useSmoothStreamText } from "@/hooks/use-smooth-stream-text";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+
+const ReferencedWorkspaceFilesBar = memo(function ReferencedWorkspaceFilesBar({
+  files,
+}: {
+  files: ReferencedWorkspaceFile[];
+}) {
+  const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
+  const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
+  const setOpenFilePath = useWorkbenchStore((s) => s.setOpenFilePath);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [feedbackByPath, setFeedbackByPath] = useState<
+    Record<string, { text: string; isError?: boolean }>
+  >({});
+
+  const showFeedback = useCallback((relPath: string, text: string, isError = false) => {
+    setFeedbackByPath((prev) => ({ ...prev, [relPath]: { text, isError } }));
+    window.setTimeout(() => {
+      setFeedbackByPath((prev) => {
+        if (!(relPath in prev)) return prev;
+        const next = { ...prev };
+        delete next[relPath];
+        return next;
+      });
+    }, 2400);
+  }, []);
+
+  const handleFileExport = useCallback(
+    async (file: ReferencedWorkspaceFile, deliverToChat: boolean) => {
+      if (!selectedSessionId || busyKey) return;
+      const key = `${deliverToChat ? "chat" : "dl"}:${file.relPath}`;
+      setBusyKey(key);
+      haptic("light");
+      try {
+        const res = await api.exportWorkspaceFile({
+          sessionId: selectedSessionId,
+          path: file.relPath,
+          deliverToChat,
+        });
+        if (deliverToChat) {
+          haptic("success");
+          showFeedback(file.relPath, "已发至对话");
+          return;
+        }
+        const dl = await triggerPlatformDownload(res.downloadUrl, res.fileName);
+        if (!dl.ok && dl.method === "unsupported") {
+          await api.exportWorkspaceFile({
+            sessionId: selectedSessionId,
+            path: file.relPath,
+            deliverToChat: true,
+          });
+          haptic("success");
+          showFeedback(file.relPath, "已发至对话");
+          return;
+        }
+        haptic("success");
+        showFeedback(file.relPath, dl.method === "telegram" ? "下载中" : "已保存");
+      } catch (err) {
+        haptic("error");
+        showFeedback(file.relPath, err instanceof Error ? err.message : "导出失败", true);
+      } finally {
+        setBusyKey(null);
+      }
+    },
+    [busyKey, selectedSessionId, showFeedback],
+  );
+
+  if (!selectedSessionId || files.length === 0) return null;
+
+  return (
+    <div
+      data-slot="tele-referenced-files"
+      className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2"
+    >
+      {files.map((file) => {
+        const fb = feedbackByPath[file.relPath];
+        const dlBusy = busyKey === `dl:${file.relPath}`;
+        const chatBusy = busyKey === `chat:${file.relPath}`;
+        return (
+          <div
+            key={file.relPath}
+            className="inline-flex max-w-full items-center gap-0.5 rounded-md border border-border/80 bg-muted/40 px-1.5 py-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                haptic("light");
+                setOpenFilePath(file.relPath);
+                setActiveTab("files");
+              }}
+              title={file.relPath}
+              className="inline-flex min-w-0 max-w-[14rem] items-center gap-1 truncate px-0.5 text-left text-foreground hover:text-primary cursor-pointer"
+            >
+              <FileText className="size-3 shrink-0 text-muted-foreground" />
+              <span className="truncate font-mono">{file.fileName}</span>
+            </button>
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() => void handleFileExport(file, false)}
+              title={`下载 ${file.fileName}`}
+              aria-label={`下载 ${file.fileName}`}
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+            >
+              {dlBusy ? <Loader2 className="size-3 animate-spin" /> : <Download className="size-3" />}
+            </button>
+            <button
+              type="button"
+              disabled={busyKey !== null}
+              onClick={() => void handleFileExport(file, true)}
+              title={`将 ${file.fileName} 发送到 Telegram 对话`}
+              aria-label={`将 ${file.fileName} 发送到 Telegram 对话`}
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 cursor-pointer"
+            >
+              {chatBusy ? <Loader2 className="size-3 animate-spin" /> : <Send className="size-3" />}
+            </button>
+            {fb && (
+              <span
+                className={`px-1 text-[10px] ${
+                  fb.isError ? "text-destructive" : "text-emerald-600 dark:text-emerald-400"
+                }`}
+              >
+                {fb.text}
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
 
 const EMPTY_MERMAID_SOURCES: string[] = [];
 
@@ -357,14 +489,22 @@ export interface StreamdownRendererProps {
   markdown: string;
   isStreaming?: boolean;
   className?: string;
+  workspaceRoot?: string;
 }
 
 export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function StreamdownRenderer({
   markdown,
   isStreaming = false,
   className,
+  workspaceRoot: workspaceRootProp,
 }) {
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
+  const mayHaveFileLinks = !isStreaming && markdown.includes("](");
+  const { data: sessionView } = useSessionState(
+    !workspaceRootProp && mayHaveFileLinks ? selectedSessionId : null,
+  );
+  const resolvedWorkspaceRoot = workspaceRootProp ?? sessionView?.record.workspaceRoot;
   const [mounts, setMounts] = useState<MermaidMountTarget[]>([]);
   const [, setPluginEpoch] = useState(0);
   const [normalize] = useState(() => createStreamdownMarkdownNormalizer());
@@ -385,6 +525,10 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
 
   const smoothMarkdown = useSmoothStreamText(markdown, isStreaming);
   const normalized = useMemo(() => normalize(smoothMarkdown), [normalize, smoothMarkdown]);
+  const referencedFiles = useMemo(
+    () => (mayHaveFileLinks ? extractWorkspaceFileLinks(markdown, resolvedWorkspaceRoot) : []),
+    [mayHaveFileLinks, markdown, resolvedWorkspaceRoot],
+  );
   const mermaidSources = useMemo(
     () => extractMermaidSources(markdown.includes("\r\n") ? markdown.replaceAll("\r\n", "\n") : markdown),
     [markdown],
@@ -550,6 +694,8 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
           m.el,
         );
       })}
+
+      {referencedFiles.length > 0 && <ReferencedWorkspaceFilesBar files={referencedFiles} />}
     </div>
   );
 });

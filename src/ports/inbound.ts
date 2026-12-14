@@ -335,6 +335,12 @@ export interface WorkspaceUseCases {
     relPath: string,
     userId?: PrincipalId | number,
   ): Promise<WorkspaceFileContentDto>;
+  readSessionFileRaw(
+    sessionId: string,
+    relPath: string,
+    userId?: PrincipalId | number,
+    maxBytes?: number,
+  ): Promise<{ fileName: string; relPath: string; mimeType: string; size: number; data: Buffer }>;
   getSessionGitDiff(sessionId: string, userId?: PrincipalId | number): Promise<WorkspaceGitDiffDto>;
   uploadSessionAttachment(
     sessionId: string,
@@ -378,9 +384,30 @@ export interface ExportMermaidInput {
   deliverToChat?: boolean;
 }
 
+export interface ExportWorkspaceFileInput {
+  userId: PrincipalId | number;
+  sessionId: string;
+  relPath: string;
+  deliverToChat?: boolean;
+  caption?: string;
+}
+
 export interface MediaExportUseCases {
   exportMermaid(
     input: ExportMermaidInput,
+  ): Promise<
+    | {
+        ok: true;
+        token: string;
+        fileName: string;
+        mimeType: string;
+        size: number;
+        sentToChat: boolean;
+      }
+    | { ok: false; status: 400 | 403 | 404 | 503; error: string }
+  >;
+  exportWorkspaceFile(
+    input: ExportWorkspaceFileInput,
   ): Promise<
     | {
         ok: true;

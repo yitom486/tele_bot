@@ -37,6 +37,20 @@ export interface WorkerPendingPermissionDto {
   securityWarning?: AcpPermissionSecurityWarning;
 }
 
+export interface WorkerFileDeliveryRequestDto {
+  requestId: string;
+  sessionId: string;
+  relPath: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  caption?: string;
+}
+
+export type WorkerFileDeliveryResult =
+  | { ok: true }
+  | { ok: false; error: string };
+
 export interface WorkerHelloResponse {
   protocolVersion: number;
   pid: number;
@@ -131,6 +145,11 @@ export type WorkerPushEvent =
         requestId: string;
         sessionId: string;
       };
+    }
+  | {
+      type: "evt";
+      event: "file_delivery_requested";
+      payload: WorkerFileDeliveryRequestDto;
     };
 
 export type WorkerWireMessage = WorkerRpcRequest | WorkerRpcResponse | WorkerPushEvent;

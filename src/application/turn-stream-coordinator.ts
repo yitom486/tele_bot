@@ -61,6 +61,15 @@ export class TurnStreamCoordinator {
   private readonly segments: TurnSegmentDto[] = [];
   private readonly segmentToolIds = new Set<string>();
   private segmentSeq = 0;
+  private pendingMessage: {
+    messageId?: string;
+    committedAnswerLength: number;
+    segmentId?: string;
+    receivedDelta: boolean;
+  } | null = null;
+  private activeTextSegmentMessageId?: string;
+  private forceNewTextSegment = false;
+  private readonly completedMessageIds = new Set<string>();
   private phase: TurnPhaseDto = "thinking";
   private cancelledByUser = false;
   private finished = false;
@@ -179,10 +188,14 @@ export class TurnStreamCoordinator {
     );
   }
 
-  private appendTextSegment(kind: "thought" | "text", text: string): TurnSegmentDeltaDto | undefined {
+  private appendTextSegment(
+    kind: "thought" | "text",
+    text: string,
+    forceNew = false,
+  ): TurnSegmentDeltaDto | undefined {
     if (!text) return undefined;
     const last = this.segments[this.segments.length - 1];
-    if (last && last.type === kind) {
+    if (!forceNew && last && last.type === kind) {
       last.text += text;
       return { index: this.segments.length - 1, id: last.id, type: kind, delta: text };
     }
@@ -190,6 +203,74 @@ export class TurnStreamCoordinator {
     const id = `seg-${kind}-${this.segmentSeq}`;
     this.segments.push({ type: kind, id, text });
     return { index: this.segments.length - 1, id, type: kind, delta: text };
+  }
+
+  private appendAssistantText(text: string, messageId?: string): void {
+    if (!text) return;
+    const prevSeg = this.segments[this.segments.length - 1];
+    const messageChanged =
+      Boolean(messageId) &&
+      Boolean(this.activeTextSegmentMessageId) &&
+      messageId !== this.activeTextSegmentMessageId;
+    const shouldStartNewSegment = this.forceNewTextSegment || messageChanged;
+
+    if (!this.pendingMessage || (messageId && this.pendingMessage.messageId !== messageId)) {
+      this.pendingMessage = {
+        ...(messageId ? { messageId } : {}),
+        committedAnswerLength: this.answerMarkdown.length,
+        receivedDelta: false,
+      };
+    }
+
+    const needsParagraphBreak =
+      this.answerMarkdown.length > 0 &&
+      (shouldStartNewSegment || (prevSeg !== undefined && prevSeg.type !== "text")) &&
+      !/\n\s*\n$/.test(this.answerMarkdown) &&
+      !/^\s*\n/.test(text);
+    const answerDelta = needsParagraphBreak ? `\n\n${text}` : text;
+    this.answerMarkdown += answerDelta;
+    const segmentDelta = this.appendTextSegment("text", text, shouldStartNewSegment);
+    this.forceNewTextSegment = false;
+    this.activeTextSegmentMessageId = messageId;
+    if (this.pendingMessage) {
+      this.pendingMessage.receivedDelta = true;
+      if (segmentDelta) {
+        this.pendingMessage.segmentId = segmentDelta.id;
+      }
+    }
+    this.phase = "answering";
+    this.stopThinkingTickTimer();
+    this.scheduleDeferredPersist();
+    this.emitLiveDelta({ answerDelta, segmentDelta });
+    if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+  }
+
+  private rollbackPendingMessage(): boolean {
+    const pending = this.pendingMessage;
+    if (!pending) return false;
+    const hadText =
+      pending.receivedDelta ||
+      this.answerMarkdown.length > pending.committedAnswerLength ||
+      Boolean(pending.segmentId);
+    this.pendingMessage = null;
+    this.activeTextSegmentMessageId = undefined;
+    this.forceNewTextSegment = this.segments.length > 0;
+    if (!hadText) return false;
+
+    this.answerMarkdown = this.answerMarkdown.slice(0, pending.committedAnswerLength);
+    if (pending.segmentId) {
+      const idx = this.segments.findIndex(
+        (seg) => seg.type === "text" && seg.id === pending.segmentId,
+      );
+      if (idx !== -1) {
+        this.segments.splice(idx, 1);
+      }
+    }
+    if (this.phase === "answering") {
+      this.phase = "thinking";
+      this.startThinkingTickTimer();
+    }
+    return true;
   }
 
   private ensureToolSegment(toolCallId: string): void {
@@ -238,21 +319,32 @@ export class TurnStreamCoordinator {
       }
 
       case "message_delta": {
-        const prevSeg = this.segments[this.segments.length - 1];
-        const needsParagraphBreak =
-          this.answerMarkdown.length > 0 &&
-          prevSeg !== undefined &&
-          prevSeg.type !== "text" &&
-          !/\n\s*\n$/.test(this.answerMarkdown) &&
-          !/^\s*\n/.test(event.text);
-        const answerDelta = needsParagraphBreak ? `\n\n${event.text}` : event.text;
-        this.answerMarkdown += answerDelta;
-        const segmentDelta = this.appendTextSegment("text", event.text);
-        this.phase = "answering";
-        this.stopThinkingTickTimer();
-        this.scheduleDeferredPersist();
-        this.emitLiveDelta({ answerDelta, segmentDelta });
-        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+        this.appendAssistantText(event.text, event.messageId);
+        break;
+      }
+
+      case "message_item": {
+        if (event.phase === "started") {
+          this.forceNewTextSegment = this.segments.length > 0;
+          this.pendingMessage = {
+            messageId: event.messageId,
+            committedAnswerLength: this.answerMarkdown.length,
+            receivedDelta: false,
+          };
+          break;
+        }
+        // phase === "completed"
+        const alreadyStreamed =
+          this.pendingMessage?.messageId === event.messageId && this.pendingMessage.receivedDelta;
+        if (!alreadyStreamed && !this.completedMessageIds.has(event.messageId) && event.text) {
+          this.appendAssistantText(event.text, event.messageId);
+        }
+        this.completedMessageIds.add(event.messageId);
+        if (!this.pendingMessage || this.pendingMessage.messageId === event.messageId) {
+          this.pendingMessage = null;
+        }
+        this.activeTextSegmentMessageId = undefined;
+        this.forceNewTextSegment = this.segments.length > 0;
         break;
       }
 
@@ -305,6 +397,10 @@ export class TurnStreamCoordinator {
           if (event.diffPreview) this.tools[idx].diffPreview = event.diffPreview;
           if (event.opsCard) this.tools[idx].opsCard = event.opsCard;
         }
+        if (this.pendingMessage && !this.pendingMessage.messageId) {
+          this.pendingMessage = null;
+          this.activeTextSegmentMessageId = undefined;
+        }
         this.ensureToolSegment(event.toolCallId);
         this.phase = "tooling";
         this.startThinkingTickTimer();
@@ -346,6 +442,10 @@ export class TurnStreamCoordinator {
           } else if (event.detail) {
             this.tools[idx].detail = event.detail;
           }
+        }
+        if (this.pendingMessage && !this.pendingMessage.messageId) {
+          this.pendingMessage = null;
+          this.activeTextSegmentMessageId = undefined;
         }
         this.ensureToolSegment(event.toolCallId);
         if (event.status === "in_progress" || event.status === "pending") {
@@ -466,16 +566,28 @@ export class TurnStreamCoordinator {
       }
 
       case "notice": {
+        const didResetPending =
+          event.retryAction === "reset_pending_message" ? this.rollbackPendingMessage() : false;
         this.liveNotice = {
           text: event.text,
           ...(event.level ? { level: event.level } : {}),
           ...(event.resetsAt !== undefined ? { resetsAt: event.resetsAt } : {}),
+          ...(event.willRetry !== undefined ? { willRetry: event.willRetry } : {}),
+          ...(event.retryAction ? { retryAction: event.retryAction } : {}),
+          ...(event.attempt !== undefined ? { attempt: event.attempt } : {}),
+          ...(event.maxAttempts !== undefined ? { maxAttempts: event.maxAttempts } : {}),
+          ...(event.code ? { code: event.code } : {}),
         };
         const line = `\n[Notice] ${event.text}\n`;
         this.thoughtText += line;
         const segmentDelta = this.appendTextSegment("thought", line);
         this.scheduleDeferredPersist();
-        this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
+        if (didResetPending) {
+          // Force full non-incremental snapshot broadcast so clients drop the rolled-back text fragment
+          this.emitLiveDelta();
+        } else {
+          this.emitLiveDelta({ thoughtDelta: line, segmentDelta });
+        }
         if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
         break;
       }

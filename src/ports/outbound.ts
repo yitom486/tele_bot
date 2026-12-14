@@ -423,6 +423,18 @@ export interface WorkspaceFsPort {
     relPath: string,
   ): Promise<{ relPath: string; entries: WorkspaceDirEntryDto[] }>;
   readFile(workspaceRoot: string, relPath: string): Promise<WorkspaceFileContentDto>;
+  readFileRaw?(
+    workspaceRoot: string,
+    inputPath: string,
+    maxBytes?: number,
+  ): Promise<{
+    absPath: string;
+    relPath: string;
+    fileName: string;
+    mimeType: string;
+    size: number;
+    data: Buffer;
+  }>;
   getGitDiff(workspaceRoot: string): Promise<WorkspaceGitDiffDto>;
   saveSessionAttachment(
     workspaceRoot: string,

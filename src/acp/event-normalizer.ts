@@ -364,7 +364,27 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
         };
       }
       const text = extractTextFromContent(u.content ?? u.delta ?? u.text);
-      return text ? { type: "message_delta", sessionId, text } : null;
+      const messageId = typeof u.messageId === "string" && u.messageId ? u.messageId : undefined;
+      return text
+        ? { type: "message_delta", sessionId, text, ...(messageId ? { messageId } : {}) }
+        : null;
+    }
+
+    case "agent_message_item": {
+      const messageId = typeof u.messageId === "string" && u.messageId ? u.messageId : "";
+      if (!messageId || (u.phase !== "started" && u.phase !== "completed")) {
+        return null;
+      }
+      return {
+        type: "message_item",
+        sessionId,
+        messageId,
+        phase: u.phase,
+        ...(typeof u.messagePhase === "string" && u.messagePhase
+          ? { messagePhase: u.messagePhase }
+          : {}),
+        ...(typeof u.text === "string" ? { text: u.text } : {}),
+      };
     }
 
     case "tool_call": {
@@ -496,8 +516,26 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
         typeof u.resetsAt === "number" || typeof u.resetsAt === "string" ? u.resetsAt : undefined;
       const resetsAt = parseResetTimestampMs(rawResetsAt) ?? undefined;
       const resetNote = formatResetTimestamp(rawResetsAt);
+      const willRetry = typeof u.willRetry === "boolean" ? u.willRetry : undefined;
+      const retryAction =
+        u.retryAction === "reset_pending_message" || u.retryAction === "none"
+          ? u.retryAction
+          : undefined;
+      const attempt =
+        typeof u.attempt === "number" && Number.isFinite(u.attempt) ? u.attempt : undefined;
+      const maxAttempts =
+        typeof u.maxAttempts === "number" && Number.isFinite(u.maxAttempts)
+          ? u.maxAttempts
+          : undefined;
+      const code = typeof u.code === "string" && u.code.trim() ? u.code.trim() : undefined;
       const parts = [message];
       if (detail && detail !== message) parts.push(`(${detail})`);
+      if (attempt !== undefined && maxAttempts !== undefined) {
+        const attemptLabel = `${attempt}/${maxAttempts}`;
+        if (!message.includes(attemptLabel) && !detail.includes(attemptLabel)) {
+          parts.push(`(第 ${attemptLabel} 次重试)`);
+        }
+      }
       if (resetNote) parts.push(`— ${resetNote}`);
       const combined = parts.filter(Boolean).join(" ").trim();
       return combined
@@ -507,6 +545,11 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
             text: combined,
             level: typeof u.kind === "string" ? u.kind : typeof u.level === "string" ? u.level : undefined,
             ...(resetsAt !== undefined ? { resetsAt } : {}),
+            ...(willRetry !== undefined ? { willRetry } : {}),
+            ...(retryAction ? { retryAction } : {}),
+            ...(attempt !== undefined ? { attempt } : {}),
+            ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+            ...(code ? { code } : {}),
           }
         : null;
     }
@@ -564,6 +607,20 @@ export function normalizeSessionUpdate(params: Record<string, unknown>): Normali
  */
 export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgentEvent | null {
   switch (event.type) {
+    case "message_item": {
+      if (!event.messageId || (event.phase !== "started" && event.phase !== "completed")) {
+        return null;
+      }
+      return {
+        type: "message_item",
+        sessionId: event.sessionId,
+        messageId: event.messageId,
+        phase: event.phase,
+        ...(event.messagePhase ? { messagePhase: event.messagePhase } : {}),
+        ...(typeof event.text === "string" ? { text: event.text } : {}),
+      };
+    }
+
     case "provider_notice": {
       const rawResetsAt =
         typeof event.resetsAt === "number" || typeof event.resetsAt === "string"
@@ -571,8 +628,20 @@ export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgen
           : undefined;
       const resetsAt = parseResetTimestampMs(rawResetsAt) ?? undefined;
       const resetNote = formatResetTimestamp(rawResetsAt);
+      const detail = typeof event.detail === "string" ? event.detail.trim() : "";
       const parts = [event.message];
-      if (event.detail && event.detail !== event.message) parts.push(`(${event.detail})`);
+      if (detail && detail !== event.message) parts.push(`(${detail})`);
+      if (
+        typeof event.attempt === "number" &&
+        Number.isFinite(event.attempt) &&
+        typeof event.maxAttempts === "number" &&
+        Number.isFinite(event.maxAttempts)
+      ) {
+        const attemptLabel = `${event.attempt}/${event.maxAttempts}`;
+        if (!event.message.includes(attemptLabel) && !detail.includes(attemptLabel)) {
+          parts.push(`(第 ${attemptLabel} 次重试)`);
+        }
+      }
       if (resetNote) parts.push(`— ${resetNote}`);
       const text = parts.filter(Boolean).join(" ").trim();
       if (!text) return null;
@@ -582,6 +651,15 @@ export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgen
         text,
         level: event.kind,
         ...(resetsAt !== undefined ? { resetsAt } : {}),
+        ...(typeof event.willRetry === "boolean" ? { willRetry: event.willRetry } : {}),
+        ...(event.retryAction ? { retryAction: event.retryAction } : {}),
+        ...(typeof event.attempt === "number" && Number.isFinite(event.attempt)
+          ? { attempt: event.attempt }
+          : {}),
+        ...(typeof event.maxAttempts === "number" && Number.isFinite(event.maxAttempts)
+          ? { maxAttempts: event.maxAttempts }
+          : {}),
+        ...(event.code ? { code: event.code } : {}),
       };
     }
 
@@ -590,6 +668,7 @@ export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgen
         sessionUpdate: "context_usage",
         ...(typeof event.usedTokens === "number" ? { usedTokens: event.usedTokens } : {}),
         ...(typeof event.maxTokens === "number" ? { maxTokens: event.maxTokens } : {}),
+        ...(typeof event.promptTokens === "number" ? { promptTokens: event.promptTokens } : {}),
         ...(typeof event.inputTokens === "number" ? { inputTokens: event.inputTokens } : {}),
         ...(typeof event.outputTokens === "number" ? { outputTokens: event.outputTokens } : {}),
         ...(typeof event.cachedReadTokens === "number"

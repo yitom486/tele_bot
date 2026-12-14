@@ -56,6 +56,36 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     return c.json(file);
   });
 
+  route.get("/sessions/:id/file/raw", async (c) => {
+    const user = c.get("user");
+    const found = await workspaceUseCases.readSessionFileRaw(
+      c.req.param("id"),
+      c.req.query("path") ?? "",
+      user.principalId,
+      10 * 1024 * 1024,
+    );
+    const baseMime = found.mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+    const inlineAllowed = INLINE_SAFE_IMAGE_MIMES.has(baseMime);
+    const safeAsciiName = found.fileName
+      .replace(/["\\\r\n]/g, "_")
+      .replace(/[^\x20-\x7E]/g, "_");
+    const encodedName = encodeURIComponent(found.fileName);
+    const disposition = inlineAllowed
+      ? `inline; filename="${safeAsciiName || "file"}"; filename*=UTF-8''${encodedName}`
+      : `attachment; filename="${safeAsciiName || "file"}"; filename*=UTF-8''${encodedName}`;
+
+    return new Response(new Uint8Array(found.data), {
+      status: 200,
+      headers: {
+        "content-type": found.mimeType,
+        "content-disposition": disposition,
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "sandbox",
+      },
+    });
+  });
+
   route.get("/sessions/:id/git-diff", async (c) => {
     const user = c.get("user");
     const diff = await workspaceUseCases.getSessionGitDiff(c.req.param("id"), user.principalId);

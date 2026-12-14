@@ -29,6 +29,7 @@ import type {
   WorkspaceBrowseResponseDto,
   WorkspaceDirEntryDto,
   WorkspaceFileContentDto,
+  WorkspaceFileExportResponseDto,
   WorkspaceGitDiffDto,
   WorkspaceQuickEntryDto,
 } from "@shared/contracts";
@@ -425,6 +426,28 @@ export const api = {
     apiFetch<WorkspaceFileContent>(
       `/api/sessions/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`,
     ),
+  readFileRawText: async (id: string, path: string): Promise<string> => {
+    const res = await connection.fetchApi(
+      `/api/sessions/${encodeURIComponent(id)}/file/raw?path=${encodeURIComponent(path)}`,
+      { headers: getAuthHeaders() },
+    );
+    if (!res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(json.error || `HTTP ${res.status}`);
+    }
+    return res.text();
+  },
+  readFileRawBlob: async (id: string, path: string): Promise<Blob> => {
+    const res = await connection.fetchApi(
+      `/api/sessions/${encodeURIComponent(id)}/file/raw?path=${encodeURIComponent(path)}`,
+      { headers: getAuthHeaders() },
+    );
+    if (!res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(json.error || `HTTP ${res.status}`);
+    }
+    return res.blob();
+  },
   gitDiff: (id: string) =>
     apiFetch<WorkspaceGitDiff>(`/api/sessions/${encodeURIComponent(id)}/git-diff`),
   browseWorkspaces: (path?: string, showHidden = false) => {
@@ -454,6 +477,16 @@ export const api = {
     deliverToChat?: boolean;
   }) =>
     apiFetch<MermaidExportResponseDto>("/api/export/mermaid", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  exportWorkspaceFile: (payload: {
+    sessionId: string;
+    path: string;
+    deliverToChat?: boolean;
+    caption?: string;
+  }) =>
+    apiFetch<WorkspaceFileExportResponseDto>("/api/export/workspace-file", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

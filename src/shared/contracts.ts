@@ -269,6 +269,7 @@ export interface RuntimeEntryDto {
 export interface ContextUsageDto {
   used: number;
   size?: number;
+  promptTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
   cachedReadTokens?: number;
@@ -625,6 +626,11 @@ export interface TurnNoticeDto {
   text: string;
   level?: string;
   resetsAt?: number;
+  willRetry?: boolean;
+  retryAction?: "reset_pending_message" | "none";
+  attempt?: number;
+  maxAttempts?: number;
+  code?: string;
 }
 
 export interface ToolTraceItemDto {
@@ -705,6 +711,8 @@ export interface MermaidExportResponseDto {
   size: number;
   sentToChat: boolean;
 }
+
+export type WorkspaceFileExportResponseDto = MermaidExportResponseDto;
 
 export type TerminalClientMessage =
   | { type: "input"; data: string }

@@ -31,7 +31,7 @@
     "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@resvg/resvg-js": "^2.6.2",
-    "@yitom/acp-client": "^0.4.7",
+    "@yitom/acp-client": "^0.4.8",
     "grammy": "^1.48.0",
     "hono": "^4.13.23",
     "pele": "^1.13.0",

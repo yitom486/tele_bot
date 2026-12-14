@@ -132,3 +132,81 @@ export function formatLocalFileLink(
   }
   return cleanLabel;
 }
+
+export interface ReferencedWorkspaceFile {
+  relPath: string;
+  fileName: string;
+  lineRange: string | null;
+}
+
+/**
+ * Extracts unique workspace-scoped file links (`file://...`, absolute paths under `workspaceRoot`,
+ * or relative `./...` paths) referenced in Markdown outside fenced and inline code spans.
+ */
+export function extractWorkspaceFileLinks(
+  markdown: string,
+  workspaceRoot?: string,
+  maxItems = 6,
+): ReferencedWorkspaceFile[] {
+  if (!markdown || !markdown.includes("](")) return [];
+  const normRoot = workspaceRoot ? normalizeSlashPath(workspaceRoot) : "";
+  const seen = new Set<string>();
+  const results: ReferencedWorkspaceFile[] = [];
+
+  let fenceMarker = "";
+  let fenceLen = 0;
+
+  for (const line of markdown.split(/\r?\n/)) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (!fenceMarker) {
+        fenceMarker = marker[0] ?? "";
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceMarker && marker.length >= fenceLen) {
+        fenceMarker = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceMarker || !line.includes("](")) continue;
+
+    // Strip inline code spans except backticked link labels `[`foo`](url)`
+    const withoutInlineCode = line.replace(/`[^`]*`/g, (span, offset: number) => {
+      const prev = offset > 0 ? line[offset - 1] : "";
+      const next = line.slice(offset + span.length, offset + span.length + 2);
+      return prev === "[" && next === "](" ? span : "";
+    });
+
+    for (const match of withoutInlineCode.matchAll(/(?<!!)\[[^\]]+\]\(([^)\s]+)\)/g)) {
+      const url = match[1] ?? "";
+      if (!isLocalPathOrFileUrl(url)) continue;
+      const ref = extractLocalFileRef(url);
+      if (!ref.decodedPath || !ref.basename) continue;
+
+      let relPath = "";
+      if (normRoot && ref.decodedPath.startsWith(`${normRoot}/`)) {
+        relPath = ref.decodedPath.slice(normRoot.length + 1);
+      } else if (/^\.\//.test(ref.decodedPath)) {
+        relPath = ref.decodedPath.replace(/^\.\//, "");
+      } else {
+        continue;
+      }
+
+      if (!relPath || relPath.startsWith("..") || relPath.includes("/../") || relPath.endsWith("/")) {
+        continue;
+      }
+      if (seen.has(relPath)) continue;
+      seen.add(relPath);
+      results.push({
+        relPath,
+        fileName: ref.basename,
+        lineRange: ref.lineRange,
+      });
+      if (results.length >= maxItems) {
+        return results;
+      }
+    }
+  }
+
+  return results;
+}

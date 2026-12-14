@@ -1,10 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { isSessionOwnedByUser, sessionToChannelTarget } from "../domain/rules";
-import type { ExportMermaidInput, MediaExportUseCases } from "../ports/inbound";
+import type {
+  ExportMermaidInput,
+  ExportWorkspaceFileInput,
+  MediaExportUseCases,
+} from "../ports/inbound";
 import type {
   ChannelRegistryPort,
   MermaidRenderPort,
   SessionRepositoryPort,
+  WorkspaceFsPort,
 } from "../ports/outbound";
 import type { MermaidExportFormat } from "../shared/contracts";
 
@@ -17,12 +22,14 @@ interface StoredArtifact {
 
 const MAX_ARTIFACTS = 64;
 const ARTIFACT_TTL_MS = 5 * 60_000;
-const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
+const MAX_MERMAID_ARTIFACT_BYTES = 10 * 1024 * 1024;
+const MAX_WORKSPACE_FILE_BYTES = 25 * 1024 * 1024;
 
 export interface MediaExportServiceDeps {
   repo: SessionRepositoryPort;
   mermaid?: MermaidRenderPort;
   channels?: ChannelRegistryPort;
+  workspace?: WorkspaceFsPort;
 }
 
 function sanitizeExportFileName(raw: string | undefined, format: MermaidExportFormat): string {
@@ -117,7 +124,7 @@ export class MediaExportService implements MediaExportUseCases {
       mimeType = "image/png";
     }
 
-    if (data.byteLength > MAX_ARTIFACT_BYTES) {
+    if (data.byteLength > MAX_MERMAID_ARTIFACT_BYTES) {
       return { ok: false, status: 400, error: "导出文件超过 10 MB 上限" };
     }
 
@@ -165,6 +172,96 @@ export class MediaExportService implements MediaExportUseCases {
       fileName,
       mimeType,
       size: data.byteLength,
+      sentToChat,
+    };
+  }
+
+  async exportWorkspaceFile(input: ExportWorkspaceFileInput): Promise<
+    | {
+        ok: true;
+        token: string;
+        fileName: string;
+        mimeType: string;
+        size: number;
+        sentToChat: boolean;
+      }
+    | { ok: false; status: 400 | 403 | 404 | 503; error: string }
+  > {
+    if (!this.deps.workspace?.readFileRaw) {
+      return { ok: false, status: 503, error: "工作区文件导出服务未启用" };
+    }
+    const relPath = input.relPath.trim();
+    if (!relPath) {
+      return { ok: false, status: 400, error: "文件路径不能为空" };
+    }
+    const session = this.deps.repo.getSessionById(input.sessionId);
+    if (!session || session.archived) {
+      return { ok: false, status: 404, error: "目标会话不存在或已归档" };
+    }
+    if (!isSessionOwnedByUser(session, input.userId)) {
+      return { ok: false, status: 403, error: "Forbidden: session belongs to another user" };
+    }
+
+    let file: {
+      absPath: string;
+      relPath: string;
+      fileName: string;
+      mimeType: string;
+      size: number;
+      data: Buffer;
+    };
+    try {
+      file = await this.deps.workspace.readFileRaw(
+        session.workspaceRoot,
+        relPath,
+        MAX_WORKSPACE_FILE_BYTES,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/not found/i.test(msg)) {
+        return { ok: false, status: 404, error: "目标文件不存在" };
+      }
+      return { ok: false, status: 400, error: msg };
+    }
+
+    if (file.size === 0) {
+      return { ok: false, status: 400, error: "文件为空，无法导出或发送" };
+    }
+
+    let sentToChat = false;
+    if (input.deliverToChat) {
+      const channel = this.deps.channels?.get(session.channel);
+      if (!channel?.sendDocument) {
+        return { ok: false, status: 503, error: "当前会话通道不支持文档投递" };
+      }
+      const caption =
+        input.caption?.trim().slice(0, 900) || `📎 ${file.fileName}`;
+      const sent = await channel.sendDocument({
+        target: sessionToChannelTarget(session),
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        data: file.data,
+        caption,
+      });
+      if (!sent.ok) {
+        return { ok: false, status: 503, error: `发送至会话通道失败：${sent.error}` };
+      }
+      sentToChat = true;
+    }
+
+    const token = this.putArtifact({
+      data: file.data,
+      fileName: file.fileName,
+      mimeType: file.mimeType,
+      expiresAt: Date.now() + ARTIFACT_TTL_MS,
+    });
+
+    return {
+      ok: true,
+      token,
+      fileName: file.fileName,
+      mimeType: file.mimeType,
+      size: file.size,
       sentToChat,
     };
   }

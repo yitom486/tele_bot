@@ -10,6 +10,7 @@ import {
   getWorkspaceGitDiff,
   listWorkspaceDir,
   readWorkspaceFile,
+  readWorkspaceFileRaw,
   resolveBrowseRoots,
   resolveWorkspaceAttachment,
   saveWorkspaceAttachment,
@@ -66,6 +67,10 @@ export class LocalWorkspaceFsAdapter implements WorkspaceFsPort {
 
   readFile(workspaceRoot: string, relPath: string) {
     return readWorkspaceFile(workspaceRoot, relPath);
+  }
+
+  readFileRaw(workspaceRoot: string, inputPath: string, maxBytes?: number) {
+    return readWorkspaceFileRaw(workspaceRoot, inputPath, maxBytes);
   }
 
   getGitDiff(workspaceRoot: string) {

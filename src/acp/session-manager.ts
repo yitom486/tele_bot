@@ -1099,7 +1099,8 @@ export class SessionManager {
     if (
       rawObj &&
       (rawSessionUpdate === sdkEvent.type ||
-        (sdkEvent.type === "context_usage" && rawSessionUpdate === "usage_update"))
+        (sdkEvent.type === "context_usage" && rawSessionUpdate === "usage_update") ||
+        (sdkEvent.type === "message_item" && rawSessionUpdate === "agent_message_item"))
     ) {
       entry.handledUpdateRaws.add(rawObj);
     }
@@ -1191,14 +1192,17 @@ export class SessionManager {
       }
     } else if (event.type === "usage_updated") {
       const u = event.usage;
+      const promptTokens = typeof u.promptTokens === "number" ? u.promptTokens : undefined;
       const used =
         typeof u.used === "number"
           ? u.used
           : typeof u.usedTokens === "number"
             ? u.usedTokens
-            : typeof u.inputTokens === "number"
-              ? u.inputTokens + (typeof u.outputTokens === "number" ? u.outputTokens : 0)
-              : undefined;
+            : promptTokens !== undefined
+              ? promptTokens
+              : typeof u.inputTokens === "number"
+                ? u.inputTokens + (typeof u.outputTokens === "number" ? u.outputTokens : 0)
+                : undefined;
       const size =
         typeof u.size === "number"
           ? u.size
@@ -1209,6 +1213,7 @@ export class SessionManager {
         entry.contextUsage = {
           used,
           ...(size !== undefined ? { size } : {}),
+          ...(promptTokens !== undefined ? { promptTokens } : {}),
           ...(typeof u.inputTokens === "number" ? { inputTokens: u.inputTokens } : {}),
           ...(typeof u.outputTokens === "number" ? { outputTokens: u.outputTokens } : {}),
           ...(typeof u.cachedReadTokens === "number" ? { cachedReadTokens: u.cachedReadTokens } : {}),

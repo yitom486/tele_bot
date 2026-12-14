@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { MediaExportUseCases } from "../../ports/inbound";
-import type { MermaidExportResponseDto } from "../../shared/contracts";
+import type { MermaidExportResponseDto, WorkspaceFileExportResponseDto } from "../../shared/contracts";
 import type { AppHonoEnv } from "../middleware/auth";
 import { parseJsonBody } from "../validation";
 
@@ -14,6 +14,13 @@ const ExportMermaidBodySchema = z.object({
   fileName: z.string().trim().max(120).optional(),
   sessionId: z.string().trim().min(1).optional(),
   deliverToChat: z.boolean().optional(),
+});
+
+const ExportWorkspaceFileBodySchema = z.object({
+  sessionId: z.string().trim().min(1, "sessionId is required"),
+  path: z.string().trim().min(1, "File path is required"),
+  deliverToChat: z.boolean().optional(),
+  caption: z.string().trim().max(900).optional(),
 });
 
 export function createExportRoutes(mediaExportUseCases: MediaExportUseCases): Hono<AppHonoEnv> {
@@ -50,6 +57,33 @@ export function createExportRoutes(mediaExportUseCases: MediaExportUseCases): Ho
     return c.json(payload);
   });
 
+  route.post("/export/workspace-file", async (c) => {
+    const user = c.get("user");
+    const body = await parseJsonBody(c, ExportWorkspaceFileBodySchema);
+
+    const res = await mediaExportUseCases.exportWorkspaceFile({
+      userId: user.principalId,
+      sessionId: body.sessionId,
+      relPath: body.path,
+      deliverToChat: body.deliverToChat,
+      caption: body.caption,
+    });
+
+    if (!res.ok) {
+      return c.json({ ok: false, error: res.error }, res.status);
+    }
+
+    const payload: WorkspaceFileExportResponseDto = {
+      ok: true,
+      downloadUrl: `/dl/${res.token}/${encodeURIComponent(res.fileName)}`,
+      fileName: res.fileName,
+      mimeType: res.mimeType,
+      size: res.size,
+      sentToChat: res.sentToChat,
+    };
+    return c.json(payload);
+  });
+
   return route;
 }
 
@@ -67,13 +101,18 @@ export function createDownloadRoutes(mediaExportUseCases: MediaExportUseCases): 
       return c.json({ ok: false, error: "Download link expired or not found" }, 404);
     }
 
+    const safeAsciiName = artifact.fileName
+      .replace(/["\\\r\n]/g, "_")
+      .replace(/[^\x20-\x7E]/g, "_");
+    const encodedName = encodeURIComponent(artifact.fileName);
     return new Response(new Uint8Array(artifact.data), {
       status: 200,
       headers: {
         "content-type": artifact.mimeType,
-        "content-disposition": `attachment; filename="${artifact.fileName}"`,
+        "content-disposition": `attachment; filename="${safeAsciiName || "download"}"; filename*=UTF-8''${encodedName}`,
         "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",
+        "content-security-policy": "sandbox",
       },
     });
   });

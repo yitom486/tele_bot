@@ -32,6 +32,8 @@ import {
   encodeWireMessage,
   NdjsonDecoder,
   SocketWriteQueue,
+  type WorkerFileDeliveryRequestDto,
+  type WorkerFileDeliveryResult,
   type WorkerHelloResponse,
   type WorkerPendingPermissionDto,
   type WorkerPushEvent,
@@ -41,6 +43,7 @@ import {
 
 export interface RemoteRuntimeListener {
   onPermissionPrompt?: (req: PermissionPromptRequest) => Promise<PermissionDecisionOutcome>;
+  onFileDeliveryRequest?: (req: WorkerFileDeliveryRequestDto) => Promise<WorkerFileDeliveryResult>;
   onAsyncAlert?: (alert: {
     sessionId: string;
     kind: "disconnected" | "error" | "quota_warning" | "auth_required" | "session_restore_fallback";
@@ -307,6 +310,10 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
         }
         break;
       }
+      case "file_delivery_requested": {
+        this.dispatchFileDeliveryRequest(msg.payload);
+        break;
+      }
       case "turn_event": {
         const sub = this.turnSubs.get(msg.payload.turnId);
         if (!sub || sub.finished) break;
@@ -368,6 +375,29 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
     } catch {
       // Will retry on next reconnect
     }
+  }
+
+  private dispatchFileDeliveryRequest(req: WorkerFileDeliveryRequestDto): void {
+    void (async () => {
+      let outcome: WorkerFileDeliveryResult;
+      try {
+        if (!this.listener.onFileDeliveryRequest) {
+          outcome = { ok: false, error: "当前网关未启用文件投递处理器" };
+        } else {
+          outcome = await this.listener.onFileDeliveryRequest(req);
+        }
+      } catch (err) {
+        outcome = {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+      try {
+        await this.call("respondFileDelivery", { requestId: req.requestId, outcome }, 15_000);
+      } catch {
+        // Ignore if worker disconnected while delivering
+      }
+    })();
   }
 
   private dispatchPermissionPrompt(perm: WorkerPendingPermissionDto): void {

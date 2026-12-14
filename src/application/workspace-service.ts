@@ -71,6 +71,26 @@ export class WorkspaceService implements WorkspaceUseCases {
     return this.deps.workspace.readFile(session.workspaceRoot, relPath);
   }
 
+  async readSessionFileRaw(
+    sessionId: string,
+    relPath: string,
+    userId?: PrincipalId | number,
+    maxBytes = 10 * 1024 * 1024,
+  ) {
+    const session = this.requireActiveSession(sessionId, userId);
+    if (!this.deps.workspace.readFileRaw) {
+      throw new Error("Raw workspace file reading is not available");
+    }
+    const found = await this.deps.workspace.readFileRaw(session.workspaceRoot, relPath, maxBytes);
+    return {
+      fileName: found.fileName,
+      relPath: found.relPath,
+      mimeType: found.mimeType,
+      size: found.size,
+      data: found.data,
+    };
+  }
+
   getSessionGitDiff(sessionId: string, userId?: PrincipalId | number) {
     const session = this.requireActiveSession(sessionId, userId);
     return this.deps.workspace.getGitDiff(session.workspaceRoot);

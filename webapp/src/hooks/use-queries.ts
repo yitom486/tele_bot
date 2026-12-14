@@ -223,12 +223,44 @@ export function useWorkspaceFiles(sessionId: string | null, relPath: string) {
   });
 }
 
-export function useWorkspaceFile(sessionId: string | null, relPath: string | null) {
+export function useWorkspaceFile(
+  sessionId: string | null,
+  relPath: string | null,
+  enabled = true,
+) {
   return useQuery({
     queryKey: ["workspace-file", sessionId, relPath],
     queryFn: () => api.readFile(sessionId!, relPath!),
-    enabled: Boolean(sessionId && relPath),
+    enabled: Boolean(enabled && sessionId && relPath),
     staleTime: 10_000,
+  });
+}
+
+export function useWorkspaceFileRawText(
+  sessionId: string | null,
+  relPath: string | null,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["workspace-file-raw-text", sessionId, relPath],
+    queryFn: () => api.readFileRawText(sessionId!, relPath!),
+    enabled: Boolean(enabled && sessionId && relPath),
+    staleTime: 10_000,
+    retry: false,
+  });
+}
+
+export function useWorkspaceFileRawBlob(
+  sessionId: string | null,
+  relPath: string | null,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["workspace-file-raw-blob", sessionId, relPath],
+    queryFn: () => api.readFileRawBlob(sessionId!, relPath!),
+    enabled: Boolean(enabled && sessionId && relPath),
+    staleTime: 10_000,
+    retry: false,
   });
 }
 

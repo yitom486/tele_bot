@@ -7,6 +7,7 @@ import { BunTerminalAdapter } from "../adapters/bun-terminal.adapter";
 import { CliRuntimeAuthAdapter } from "../adapters/cli-runtime-auth.adapter";
 import { CodemodeMcpProvider } from "../adapters/codemode-mcp.adapter";
 import { DevBypassWebAuthProvider } from "../adapters/dev-bypass-web-auth.adapter";
+import { FileDeliveryMcpProvider } from "../adapters/file-delivery-mcp.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
 import { NoopChannelAdapter } from "../adapters/noop-channel.adapter";
 import { PeleMermaidAdapter } from "../adapters/pele-mermaid.adapter";
@@ -129,10 +130,42 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
 
   let notificationServiceRef: NotificationService | null = null;
   let turnServiceRef: TurnService | null = null;
+  let mediaExportServiceRef: MediaExportService | null = null;
+  const deliverWorkspaceFileToChat = async (req: {
+    sessionId: string;
+    relPath: string;
+    caption?: string;
+  }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const session = repo.getSessionById(req.sessionId);
+    if (!session || session.archived) {
+      return { ok: false, error: "目标会话不存在或已归档" };
+    }
+    if (!mediaExportServiceRef) {
+      return { ok: false, error: "文件导出服务尚未就绪" };
+    }
+    const res = await mediaExportServiceRef.exportWorkspaceFile({
+      userId: session.ownerPrincipalId,
+      sessionId: req.sessionId,
+      relPath: req.relPath,
+      deliverToChat: true,
+      caption: req.caption,
+    });
+    return res.ok ? { ok: true } : { ok: false, error: res.error };
+  };
   const useExternalWorker = config.runtimeHost.mode === "worker_socket";
   const mcpProviders: McpProviderPort[] = useExternalWorker
     ? []
-    : [new CodemodeMcpProvider(config), ...(options.mcpProviders ?? [])];
+    : [
+        new CodemodeMcpProvider(config),
+        new FileDeliveryMcpProvider({
+          supportsSession: (session) => {
+            const channel = channelRegistry.get(session.channel);
+            return Boolean(channel?.capabilities.supportsDocuments && channel.sendDocument);
+          },
+          deliverFile: (req) => deliverWorkspaceFileToChat(req),
+        }),
+        ...(options.mcpProviders ?? []),
+      ];
 
   let sessionManager: SessionManager | undefined;
   let runtimeAdapter: AgentRuntimePort;
@@ -140,6 +173,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   if (useExternalWorker) {
     runtimeAdapter = new RemoteAcpRuntimeAdapter(config, repo, {
       onPermissionPrompt: (req) => permissionCoordinator.promptUser(req),
+      onFileDeliveryRequest: (req) => deliverWorkspaceFileToChat(req),
       onAsyncAlert: (alert) => notificationServiceRef?.emitSessionAlert(alert),
       onConfigOrMetaChanged: async (sessionId) => {
         const session = repo.getSessionById(sessionId);
@@ -221,7 +255,9 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     repo,
     mermaid: mermaidAdapter,
     channels: channelRegistry,
+    workspace: workspaceAdapter,
   });
+  mediaExportServiceRef = mediaExportService;
 
   const terminalService = new TerminalService({
     config,
