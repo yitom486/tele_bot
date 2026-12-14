@@ -1,6 +1,5 @@
 import {
   SessionAccessDeniedError,
-  type PendingPromptRecord,
   type PrincipalId,
   type PromptAudioInput,
   type PromptImageInput,
@@ -29,6 +28,7 @@ import type {
   TurnAttachmentDto,
   TurnOutputImageDto,
 } from "../shared/contracts";
+import { DurablePromptQueue } from "./durable-prompt-queue";
 import { TurnStreamCoordinator } from "./turn-stream-coordinator";
 
 export type { ExecuteTurnParams, SubmitPromptResult };
@@ -36,54 +36,6 @@ export type { ExecuteTurnParams, SubmitPromptResult };
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_INLINE_AUDIO_BYTES = 15 * 1024 * 1024;
 const INLINE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-
-function parseJsonArraySafe<T>(raw?: string | null): T[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function toQueuedPromptDto(record: PendingPromptRecord): QueuedPromptDto {
-  const attachments = parseJsonArraySafe<TurnAttachmentDto>(record.attachmentsJson);
-  const attachmentIds = parseJsonArraySafe<string>(record.attachmentIdsJson);
-  const images = parseJsonArraySafe<PromptImageInput>(record.imagesJson);
-  return {
-    id: record.id,
-    sessionId: record.sessionId,
-    requestId: record.requestId,
-    mode: record.mode,
-    priority: record.priority,
-    promptText: record.promptText,
-    displayPrompt: record.displayPrompt,
-    attachmentCount: Math.max(attachments.length, attachmentIds.length, images.length),
-    createdAt: record.createdAt,
-  };
-}
-
-function pendingRecordToExecuteParams(record: PendingPromptRecord): ExecuteTurnParams {
-  const attachments = parseJsonArraySafe<TurnAttachmentDto>(record.attachmentsJson);
-  const attachmentIds = parseJsonArraySafe<string>(record.attachmentIdsJson);
-  const images = parseJsonArraySafe<PromptImageInput>(record.imagesJson);
-  return {
-    channel: record.channel,
-    externalChatId: record.externalChatId || undefined,
-    inboundExternalThreadId: record.inboundExternalThreadId || undefined,
-    chatId: record.chatId ?? undefined,
-    inboundThreadId: record.inboundThreadId ?? undefined,
-    sessionId: record.sessionId,
-    promptText: record.promptText,
-    displayPrompt: record.displayPrompt,
-    attachments: attachments.length > 0 ? attachments : undefined,
-    attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
-    images: images.length > 0 ? images : undefined,
-    replyToMessageId: record.replyToMessageId ?? undefined,
-    requestId: record.requestId ?? undefined,
-  };
-}
 
 export interface TurnServiceDeps {
   repo: SessionRepositoryPort;
@@ -101,17 +53,17 @@ export interface TurnServiceDeps {
  * cancellation, and persisted turn queries.
  */
 export class TurnService implements TurnUseCases {
-  private readonly runningSessions = new Set<string>();
-  private readonly runningRequestIds = new Map<string, string>();
+  private readonly queue: DurablePromptQueue;
+  private readonly runningSessions = new Map<string, { requestId?: string; paused?: boolean }>();
   private readonly activeCoordinators = new Map<string, TurnStreamCoordinator>();
   private readonly workerUnsubscribers = new Map<string, () => void>();
   private readonly attachedTurnIds = new Set<string>();
-  private readonly steerPendingSessions = new Set<string>();
-  private readonly manualCancelSessions = new Set<string>();
   private draining = false;
   private readonly drainWaiters = new Set<() => void>();
 
-  constructor(private readonly deps: TurnServiceDeps) {}
+  constructor(private readonly deps: TurnServiceDeps) {
+    this.queue = new DurablePromptQueue(deps.repo, deps.eventBus);
+  }
 
   isSessionTurnRunning(sessionId: string): boolean {
     return this.runningSessions.has(sessionId);
@@ -153,71 +105,39 @@ export class TurnService implements TurnUseCases {
     });
   }
 
-  private emitQueueUpdated(sessionId: string): QueuedPromptDto[] {
-    const items = this.listQueuedPrompts(sessionId);
-    this.deps.eventBus.emit({ type: "queue.updated", sessionId, items });
-    return items;
-  }
-
   listQueuedPrompts(sessionId: string): QueuedPromptDto[] {
-    return this.deps.repo.listPendingPrompts(sessionId).map(toQueuedPromptDto);
+    return this.queue.listQueuedPrompts(sessionId);
   }
 
   listAllQueuedPromptsForUser(userId: PrincipalId | number): QueuedPromptDto[] {
-    const all = this.deps.repo.listAllPendingPrompts();
-    const out: QueuedPromptDto[] = [];
-    for (const rec of all) {
-      const session = this.deps.repo.getSessionById(rec.sessionId);
-      if (!session || session.archived) continue;
-      if (!isSessionOwnedByUser(session, userId)) continue;
-      out.push(toQueuedPromptDto(rec));
-    }
-    return out;
+    return this.queue.listAllQueuedPromptsForUser(userId);
   }
 
   cancelQueuedPrompt(sessionId: string, queueId: string): boolean {
-    const deleted = this.deps.repo.deletePendingPrompt(sessionId, queueId);
-    if (deleted) {
-      this.emitQueueUpdated(sessionId);
-    }
-    return deleted;
+    return this.queue.cancelQueuedPrompt(sessionId, queueId);
   }
 
   clearQueuedPrompts(sessionId: string): number {
-    const count = this.deps.repo.clearPendingPrompts(sessionId);
-    if (count > 0) {
-      this.emitQueueUpdated(sessionId);
-    }
-    return count;
+    return this.queue.clearQueuedPrompts(sessionId);
+  }
+
+  private startNextQueuedPrompt(sessionId: string): void {
+    if (this.draining || this.runningSessions.has(sessionId)) return;
+    this.queue.startNext(sessionId, (params) => this.executeTurn(params));
   }
 
   async promoteQueuedPrompt(
     sessionId: string,
     queueId: string,
   ): Promise<{ ok: boolean; item?: QueuedPromptDto }> {
-    const promoted = this.deps.repo.promotePendingPrompt(sessionId, queueId);
-    if (!promoted) {
-      return { ok: false };
-    }
-    this.emitQueueUpdated(sessionId);
-
+    const item = this.queue.promote(sessionId, queueId);
+    if (!item) return { ok: false };
     if (this.runningSessions.has(sessionId)) {
-      this.manualCancelSessions.delete(sessionId);
-      this.steerPendingSessions.add(sessionId);
       await this.cancelTurnInternal(sessionId, { isSteer: true });
-      return { ok: true, item: toQueuedPromptDto(promoted) };
+    } else {
+      this.startNextQueuedPrompt(sessionId);
     }
-
-    if (!this.draining) {
-      const next = this.deps.repo.popNextPendingPrompt(sessionId);
-      if (next) {
-        void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
-          console.error("[tele_bot] Promoted queued turn error:", err);
-        });
-        this.emitQueueUpdated(sessionId);
-      }
-    }
-    return { ok: true, item: toQueuedPromptDto(promoted) };
+    return { ok: true, item };
   }
 
   recoverOnStartup(excludeTurnIds?: string[]): {
@@ -225,30 +145,8 @@ export class TurnService implements TurnUseCases {
     pendingSessions: string[];
   } {
     const interruptedTurns = this.deps.repo.markInterruptedTurns(undefined, excludeTurnIds);
-    const allPending = this.deps.repo.listAllPendingPrompts();
-    const pendingSessionSet = new Set<string>();
-    for (const item of allPending) {
-      const session = this.deps.repo.getSessionById(item.sessionId);
-      if (!session || session.archived) {
-        this.deps.repo.clearPendingPrompts(item.sessionId);
-        continue;
-      }
-      pendingSessionSet.add(item.sessionId);
-    }
-
-    const pendingSessions = [...pendingSessionSet];
-    if (!this.draining) {
-      for (const sessionId of pendingSessions) {
-        if (this.runningSessions.has(sessionId)) continue;
-        const next = this.deps.repo.popNextPendingPrompt(sessionId);
-        if (!next) continue;
-        void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
-          console.error("[tele_bot] Startup recovered queued turn error:", err);
-        });
-        this.emitQueueUpdated(sessionId);
-      }
-    }
-
+    const pendingSessions = this.queue.recoverSessions();
+    for (const sessionId of pendingSessions) this.startNextQueuedPrompt(sessionId);
     return { interruptedTurns, pendingSessions };
   }
 
@@ -267,7 +165,6 @@ export class TurnService implements TurnUseCases {
     this.activeCoordinators.clear();
     this.attachedTurnIds.clear();
     this.runningSessions.clear();
-    this.runningRequestIds.clear();
   }
 
   async reattachActiveTurns(): Promise<{
@@ -340,10 +237,7 @@ export class TurnService implements TurnUseCases {
     }
 
     this.attachedTurnIds.add(turn.turnId);
-    this.runningSessions.add(turn.sessionId);
-    if (turn.channelMeta?.requestId) {
-      this.runningRequestIds.set(turn.sessionId, turn.channelMeta.requestId);
-    }
+    this.runningSessions.set(turn.sessionId, { requestId: turn.channelMeta?.requestId });
 
     let emittedFinished = false;
     let handedOff = false;
@@ -491,22 +385,9 @@ export class TurnService implements TurnUseCases {
   }
 
   private finalizeSessionTurnSlot(sessionId: string): void {
-    const { repo } = this.deps;
+    const slot = this.runningSessions.get(sessionId);
     this.runningSessions.delete(sessionId);
-    this.runningRequestIds.delete(sessionId);
-
-    const shouldSteerNext = this.steerPendingSessions.delete(sessionId);
-    const wasManualCancel = this.manualCancelSessions.delete(sessionId);
-
-    if (!this.draining && (shouldSteerNext || !wasManualCancel)) {
-      const next = repo.popNextPendingPrompt(sessionId);
-      if (next) {
-        void this.executeTurn(pendingRecordToExecuteParams(next)).catch((err) => {
-          console.error("[tele_bot] Queued follow-up turn error:", err);
-        });
-        this.emitQueueUpdated(sessionId);
-      }
-    }
+    if (slot && !slot.paused) this.startNextQueuedPrompt(sessionId);
 
     if (this.runningSessions.size === 0 && this.drainWaiters.size > 0) {
       for (const resolve of this.drainWaiters) resolve();
@@ -692,22 +573,15 @@ export class TurnService implements TurnUseCases {
     }
 
     const cleanReqId = params.requestId?.trim();
-    if (cleanReqId) {
-      if (this.runningRequestIds.get(params.sessionId) === cleanReqId) {
+    const findDuplicate = (): SubmitPromptResult | undefined => {
+      if (!cleanReqId) return;
+      if (this.runningSessions.get(params.sessionId)?.requestId === cleanReqId) {
         return { status: "started", deduplicated: true };
       }
-      const existingQueued = repo.getPendingPromptByRequestId(params.sessionId, cleanReqId);
-      if (existingQueued) {
-        const list = this.listQueuedPrompts(params.sessionId);
-        const idx = list.findIndex((i) => i.id === existingQueued.id);
-        return {
-          status: "queued",
-          item: toQueuedPromptDto(existingQueued),
-          position: idx >= 0 ? idx + 1 : list.length,
-          deduplicated: true,
-        };
-      }
-    }
+      return this.queue.findByRequestId(params.sessionId, cleanReqId);
+    };
+    const duplicate = findDuplicate();
+    if (duplicate) return duplicate;
 
     // Validate & hydrate attachmentIds upfront so unresolved client IDs (e.g. "local-...")
     // fail fast with HTTP 400 instead of entering the queue and being silently dropped on dequeue.
@@ -762,9 +636,16 @@ export class TurnService implements TurnUseCases {
       if (combined.length > 0) {
         mergedAttachments = combined;
       }
+      // Attachment resolution may yield while another copy of the request starts.
+      const concurrent = findDuplicate();
+      if (concurrent) return concurrent;
+      if (this.draining) {
+        return { status: "rejected", reason: "draining", message: "服务正在平滑升级重启，请几秒后重试" };
+      }
     }
 
-    if (this.runningSessions.has(params.sessionId)) {
+    const slot = this.runningSessions.get(params.sessionId);
+    if (slot) {
       const busyMode = params.whenBusy ?? "follow_up";
       if (busyMode === "reject") {
         return {
@@ -829,9 +710,13 @@ export class TurnService implements TurnUseCases {
         if (steerRes.ok) {
           return { status: "steered" };
         }
+        // Only interrupt the turn that actually received the native steer attempt.
+        if (slot !== this.runningSessions.get(params.sessionId)) {
+          return this.submitPrompt({ ...params, whenBusy: "follow_up" });
+        }
       }
 
-      const { record, deduplicated } = repo.enqueuePendingPrompt({
+      const queued = this.queue.enqueue({
         sessionId: params.sessionId,
         requestId: cleanReqId,
         mode: busyMode === "steer" ? "steer" : "follow_up",
@@ -848,28 +733,11 @@ export class TurnService implements TurnUseCases {
         replyToMessageId: params.replyToMessageId,
       });
 
-      const list = this.emitQueueUpdated(params.sessionId);
-      const pos = Math.max(1, list.findIndex((i) => i.id === record.id) + 1);
-
-      if (busyMode === "steer" && !deduplicated) {
-        this.manualCancelSessions.delete(params.sessionId);
-        this.steerPendingSessions.add(params.sessionId);
+      if (busyMode === "steer" && !queued.deduplicated) {
         await this.cancelTurnInternal(params.sessionId, { isSteer: true });
-        return {
-          status: "queued",
-          item: toQueuedPromptDto(record),
-          position: pos,
-          deduplicated: false,
-          interruptedCurrent: true,
-        };
+        return { ...queued, interruptedCurrent: true };
       }
-
-      return {
-        status: "queued",
-        item: toQueuedPromptDto(record),
-        position: pos,
-        deduplicated,
-      };
+      return queued;
     }
 
     const executeParams: ExecuteTurnParams = mergedAttachments
@@ -962,12 +830,8 @@ export class TurnService implements TurnUseCases {
       return;
     }
 
-    this.runningSessions.add(params.sessionId);
     const cleanReqId = params.requestId?.trim();
-    if (cleanReqId) {
-      this.runningRequestIds.set(params.sessionId, cleanReqId);
-    }
-    this.manualCancelSessions.delete(params.sessionId);
+    this.runningSessions.set(params.sessionId, { requestId: cleanReqId });
     let emittedFinished = false;
     let handedOffToWorker = false;
     const startedAt = Date.now();
@@ -1230,9 +1094,8 @@ export class TurnService implements TurnUseCases {
     sessionId: string,
     opts?: { isSteer?: boolean },
   ): Promise<void> {
-    if (!opts?.isSteer) {
-      this.manualCancelSessions.add(sessionId);
-    }
+    const slot = this.runningSessions.get(sessionId);
+    if (slot) slot.paused = !opts?.isSteer;
     this.activeCoordinators.get(sessionId)?.markCancelledByUser();
     await this.deps.runtime.cancelTurn(sessionId);
   }

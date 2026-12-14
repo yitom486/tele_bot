@@ -3,7 +3,7 @@ import { AppEventBus } from "../src/application/event-bus";
 import { TurnService } from "../src/application/turn-service";
 import { TurnStreamCoordinator } from "../src/application/turn-stream-coordinator";
 import type { SessionRuntimeSnapshot } from "../src/domain/models";
-import type { AgentRuntimePort } from "../src/ports/outbound";
+import type { AgentRuntimePort, WorkspaceFsPort } from "../src/ports/outbound";
 import { openBotDatabase } from "../src/storage/db";
 import { BotRepository } from "../src/storage/repository";
 
@@ -276,6 +276,104 @@ describe("Durable turns (deferred progress commits) & persistent prompt queue", 
     expect(executedPrompts).toEqual(["Second follow-up", "First follow-up"]);
     expect(repo.getTurnById("stale-turn-1")?.phase).toBe("interrupted");
     db.close();
+  });
+
+  test.each(["idle", "busy"])("a late failed steer preserves the next turn when %s", async (state) => {
+    const hasSuccessor = state === "busy";
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const { id } = repo.createSessionRecord({
+      chatId: 1, threadId: 15, runtimeId: "codex-native", workspaceRoot: "/tmp/ws", title: "late-steer",
+    });
+    const view = createFakeView(id);
+    view.capabilities.supportsNativeSteer = true;
+    const first = Promise.withResolvers<void>();
+    const successor = Promise.withResolvers<void>();
+    const steer = Promise.withResolvers<void>();
+    const prompts: string[] = [];
+    let cancellations = 0;
+    const service = new TurnService({
+      repo, eventBus: new AppEventBus(), persistWithinMs: 0,
+      runtime: {
+        openOrRestoreSession: async () => ({ ok: true, value: view }),
+        getRuntimeView: () => view,
+        ensureInitialAutoTitle: () => undefined,
+        sendPrompt: async (_id: string, prompt: string) => {
+          prompts.push(prompt);
+          if (prompt === "first") await first.promise;
+          if (prompt === "successor") await successor.promise;
+          return { ok: true, value: {} };
+        },
+        steerPrompt: async () => {
+          await steer.promise;
+          return { ok: false, error: { code: "INVALID_STATE", message: "turn finished" } };
+        },
+        cancelTurn: async () => { cancellations++; },
+      } as unknown as AgentRuntimePort,
+    });
+    try {
+      const running = service.executeTurn({ sessionId: id, promptText: "first" });
+      const submitted = service.submitPrompt({ sessionId: id, promptText: "next", whenBusy: "steer" });
+      if (hasSuccessor) {
+        await service.submitPrompt({ sessionId: id, promptText: "successor" });
+      }
+      first.resolve();
+      await running;
+      steer.resolve();
+      const result = await submitted;
+      successor.resolve();
+      expect(result.status).toBe(hasSuccessor ? "queued" : "started");
+      expect(await service.waitForDrain(1000)).toBe(true);
+      expect(prompts).toEqual(hasSuccessor ? ["first", "successor", "next"] : ["first", "next"]);
+      expect(cancellations).toBe(0);
+      expect(service.listQueuedPrompts(id)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("concurrent duplicate uploads start once and cannot enqueue a second turn", async () => {
+    const db = openBotDatabase(":memory:");
+    const repo = new BotRepository(db);
+    const { id } = repo.createSessionRecord({
+      chatId: 1,
+      threadId: 16,
+      runtimeId: "codex-native",
+      workspaceRoot: "/tmp/ws",
+      title: "concurrent-attachments",
+    });
+    const view = createFakeView(id);
+    const release = Promise.withResolvers<void>();
+    const service = new TurnService({
+      repo,
+      eventBus: new AppEventBus(),
+      persistWithinMs: 0,
+      workspace: {
+        resolveSessionAttachment: async () => ({
+          id: "image", kind: "image", fileName: "pic.png", mimeType: "image/png",
+          absPath: "/tmp/ws/pic.png", relPath: "pic.png", size: 1, data: Buffer.from([1]),
+        }),
+      } as unknown as WorkspaceFsPort,
+      runtime: {
+        openOrRestoreSession: async () => ({ ok: true, value: view }),
+        getRuntimeView: () => view,
+        ensureInitialAutoTitle: () => undefined,
+        sendPrompt: async () => {
+          await release.promise;
+          return { ok: true, value: {} };
+        },
+      } as unknown as AgentRuntimePort,
+    });
+    try {
+      const prompt = { sessionId: id, requestId: "same", promptText: "image", attachmentIds: ["image"] };
+      const results = await Promise.all([service.submitPrompt(prompt), service.submitPrompt(prompt)]);
+      expect(results).toEqual([{ status: "started" }, { status: "started", deduplicated: true }]);
+      expect(service.listQueuedPrompts(id)).toHaveLength(0);
+    } finally {
+      release.resolve();
+      await service.waitForDrain(1000);
+      db.close();
+    }
   });
 
   test("queued handoff emits bootstrap turn.delta synchronously before queue.updated clears QueueStrip", async () => {

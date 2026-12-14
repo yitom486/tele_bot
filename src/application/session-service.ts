@@ -55,7 +55,7 @@ import type {
   TurnRecordDto,
 } from "../shared/contracts";
 import { isAuthRequiredMessage } from "../shared/acp-format";
-import { toQueuedPromptDto } from "./turn-service";
+import { toQueuedPromptDto } from "./durable-prompt-queue";
 
 export const INITIAL_BOOTSTRAP_TURN_LIMIT = 8;
 export const BOOTSTRAP_TOOL_DETAIL_MAX_CHARS = 1200;
