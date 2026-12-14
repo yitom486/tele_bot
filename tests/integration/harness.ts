@@ -346,6 +346,7 @@ export interface IntegrationHarness {
 }
 
 export async function createIntegrationHarness(opts?: {
+  distDir?: string;
   directOrigins?: AppConfig["webapp"]["directOrigins"];
   webrtc?: boolean;
   webrtcRelay?: WebRtcRelayPort;
@@ -501,7 +502,7 @@ export async function createIntegrationHarness(opts?: {
     acpClientFactory: acp.createFactory(),
     mermaidRenderer: null,
     webrtcRelay: opts?.webrtcRelay,
-    distDir,
+    distDir: opts?.distDir ?? distDir,
   });
 
   const port = container.startHttpOnly();

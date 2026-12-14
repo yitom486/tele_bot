@@ -62,7 +62,7 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              src/shared/*|package.json|bun.lock|.github/workflows/ci.yml)
+              src/shared/*|tests/mobile-workbench.e2e.ts|tests/integration/harness.ts|package.json|bun.lock|.github/workflows/ci.yml)
                 SHARED=true
                 BACKEND=true
                 WEBAPP=true
@@ -157,6 +157,10 @@ jobs:
           wait $PID_WTC
           wait $PID_WTEST
           wait $PID_WBUILD
+
+      - name: Exercise mobile composer and queue in Chrome
+        timeout-minutes: 2
+        run: bun run test:mobile webapp/dist
 
   verify:
     needs: [changes, backend-verify, webapp-verify]

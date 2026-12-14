@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, type Page } from "playwright-core";
+import { createIntegrationHarness } from "./integration/harness";
+
+async function exerciseComposer(page: Page, distDir: string) {
+  const h = await createIntegrationHarness({ distDir });
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.setDefaultTimeout(8000);
+  await page.route("**/*", (route) =>
+    new URL(route.request().url()).origin === h.baseUrl ? route.continue() : route.abort(),
+  );
+
+  try {
+    await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+    const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
+    await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
+    const composer = page.getByRole("textbox", { name: "Message input" });
+    await composer.tap();
+    const draft = "检查当前工作区";
+    await composer.fill(draft);
+    await page.reload();
+    await page.waitForFunction(
+      (text) => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message input"]')?.value === text,
+      draft,
+    );
+
+    h.acp.resetGate();
+    h.acp.nextScript = { waitForGate: true, answerChunks: ["已检查工作区"] };
+    await page.getByRole("button", { name: "Send message" }).tap();
+    const enqueue = page.getByRole("button", { name: "排队", exact: true });
+    await enqueue.waitFor();
+    await Promise.race([
+      h.acp.waitUntilGateEntered(),
+      once(AbortSignal.timeout(8000), "abort").then(() => {
+        throw new Error("First prompt did not reach the fake ACP runtime");
+      }),
+    ]);
+    // Keep the busy controls reachable when the keyboard reduces the viewport.
+    await page.setViewportSize({ width: 360, height: 480 });
+    const controls = [enqueue, page.getByRole("button", { name: "插队", exact: true }),
+      page.getByRole("button", { name: "Stop generating" })];
+    let previousRight = 0;
+    for (const button of controls) {
+      await button.waitFor();
+      const box = await button.boundingBox();
+      assert(box && box.x >= previousRight && box.x + box.width <= 360, "Busy controls overlap or overflow");
+      assert(box.y >= 0 && box.y + box.height <= 480, "Busy control is outside the shortened viewport");
+      previousRight = box.x + box.width;
+    }
+    await composer.fill("稍后检查");
+    await enqueue.tap();
+    const cancel = page.getByRole("button", { name: "取消本条排队指令" });
+    await cancel.waitFor();
+    assert.equal(h.container.repo.listPendingPrompts(session.id).length, 1);
+    await page.reload();
+    await cancel.waitFor();
+    await cancel.tap();
+    await cancel.waitFor({ state: "hidden" });
+    assert.equal(h.container.repo.listPendingPrompts(session.id).length, 0);
+
+    await composer.fill("第二轮检查");
+    await enqueue.tap();
+    await cancel.waitFor();
+    h.acp.nextScript = { answerChunks: ["第二轮完成"] };
+    h.acp.releaseGate();
+    await page.getByText("第二轮完成", { exact: true }).first().waitFor();
+    assert.deepEqual(h.acp.spawned.flatMap((client) => client.prompts), [draft, "第二轮检查"]);
+    assert.deepEqual(errors, []);
+    console.log("PASS mobile composer: draft, send, queue, withdraw, handoff");
+  } catch (error) {
+    console.error(errors, await page.locator("body").innerText());
+    throw error;
+  } finally {
+    h.acp.releaseGate();
+    await h.dispose();
+  }
+}
+
+const existingDist = process.argv[2];
+const distDir = existingDist ? resolve(existingDist) : mkdtempSync(join(tmpdir(), "tele-bot-mobile-"));
+try {
+  if (!existingDist) {
+    const build = Bun.spawnSync(["bun", "run", "build", "--", "--outDir", distDir], {
+      cwd: resolve(import.meta.dir, "../webapp"),
+      stdout: "ignore",
+      stderr: "inherit",
+    });
+    assert.equal(build.exitCode, 0, "Mini App build failed");
+  }
+  const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
+  const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 360, height: 760 },
+      isMobile: true,
+      hasTouch: true,
+      locale: "zh-CN",
+    });
+    await exerciseComposer(page, distDir);
+  } finally {
+    await browser.close();
+  }
+} finally {
+  if (!existingDist) rmSync(distDir, { recursive: true, force: true });
+}

@@ -11,6 +11,7 @@
     "worker": "bun src/worker/acp-worker.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
+    "test:mobile": "bun tests/mobile-workbench.e2e.ts",
     "check:changed": "bun src/scripts/check-changed.ts",
     "check:gate": "bun src/scripts/check-changed.ts --gate",
     "smoke:runtimes": "bun src/scripts/smoke-runtimes.ts",
@@ -40,6 +41,7 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
+    "playwright-core": "1.65.2",
     "typescript": "^5.8.2"
   }
 }

@@ -196,6 +196,8 @@ sequenceDiagram
 
 ### 关键可靠性设计
 
+`DurablePromptQueue` 负责持久化队列的读写、去重查询、恢复和交接。启动、提升优先级和正常完成都由 `TurnService` 检查会话是否空闲及服务是否正在停止，再决定是否取出下一条。先发送下一轮的首个 `turn.delta`，再发送 `queue.updated`。原生插队失败时，只有原回合仍在执行才会触发中断。若已换轮，指令按普通追加处理，空闲时直接启动。
+
 1. **非阻塞轮询与持久化排队/插队**：grammY `bot.start()` 采用严格串行 `getUpdates` 消费循环，所有长耗时回合均通过 `hctx.dispatchTurn()` 异步后台派发，确保 `/stop`、`stopped_message_generation`、`widget_query` 与 `ask`/`auto_readonly` 审批回调按钮**零阻塞即时响应**；会话忙碌时的新消息支持 `follow_up`（写入 SQLite `pending_prompts` 按序执行）与 `steer`（提权至队头并触发 ACP `cancel` 立即插队），带 `requestId` 幂等去重与重启自动续跑。
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
@@ -232,6 +234,7 @@ flowchart TD
 
 - **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-native`（原生 `codex app-server`，零 bunx 桥接）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
 - **能力感知默认 Code Mode（PTC）与可插拔 `pi-codemode` MCP 编排**：新会话通过 `session.defaultCodeMode: "on"` 默认请求 ACP 原生 PTC，仅当目标 Agent 在 `initialize` 中声明 `_meta.toolsMode.values` 含 `'ptc'` 时实际下发，未声明则零副作用忽略；`codex-native` 可按需开启 `isolatedCodexCodeModeHome` 自动制备隔离的 `dataDir/codex-home` 启用 `code_mode = true`。同时 `SessionManager` 默认注入基于 `@earendil-works/pi-codemode` 与 `@modelcontextprotocol/{client,server}` 实现的 `CodemodeMcpProvider`（`src/adapters/codemode-mcp.adapter.ts` + `src/mcp/*`）：`orchestrationMode: "off"` 或无 MCP 时零开销直通；开启 `"read-only"` / `"full"` 后自动复用 `UpstreamMcpPool` 聚合多业务 MCP、按只读/写入注解拆分或全量收拢至独立 QuickJS-WASM 沙箱（支持 `searchTools` / `describeTool`、`store`/`load` 会话隔离与并发/超时保护），并通过回环 Bearer 鉴权 HTTP 代理 `tele_bot_mcp` 赋能包括 `antigravity-cli`、`claude`、`cursor-cli` 在内的全系运行时。
+- 每次 ACP 连接尝试使用独立的 `SessionResources`。连接失败、归档或断开时关闭客户端并逐一释放 MCP 附件。关闭后才返回的附件会立即释放，迟到的会话句柄不会写回 SQLite。
 - `SessionManager` 为每个会话管理待审批请求及取消信号。`src/acp/session-permissions.ts` 在每次请求时读取当前审批策略，处理工具、终端和表单或 URL 确认。已取消的请求不进入自动审批，缺少允许选项的请求转人工处理。
 - **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话仍可通过 `/approval`、Widget 或 Mini App 改为 `auto_readonly` / `ask`。
 - **入站适配器的务实折中**：Telegram handlers / `PanelManager` 会直接调用 `SessionManager`（打开会话、改配置、鉴权、取运行时视图），而不全部经由入站端口；HTTP 路径则走用例端口。`AcpRuntimeAdapter` 本身仍将 `SessionManager` 适配为 `AgentRuntimePort`。
@@ -409,7 +412,7 @@ flowchart LR
 
 ## 9. 黑盒集成测试体系与二次开发指南
 
-### 9.1 自动化测试双保险
+### 9.1 自动化测试
 
 1. **架构边界测试（[`tests/architecture-boundaries.test.ts`](../tests/architecture-boundaries.test.ts)）**：静态解析 `src/` 下所有 `.ts`/`.tsx` 的导入语句，从工程机制上防止反向依赖和跨层耦合。
 2. **全链路 Mock 黑盒集成测试（[`tests/integration/harness.ts`](../tests/integration/harness.ts) + [`tests/integration/hexagonal-blackbox.test.ts`](../tests/integration/hexagonal-blackbox.test.ts)）**：
@@ -417,6 +420,8 @@ flowchart LR
    - 注入可编程的 `FakeAcpController` 模拟流式思考、工具调用、`requestPermission` 审批阻塞、命名更新与中止取消；
    - 使用真实 SQLite `:memory:` 数据库与真实 `AppHttpServer`（随机端口）；
    - 通过 `createAppContainer()` 完整验证 Telegram 交互、Mini App REST API、WebSocket 断线恢复（`hello.activeStreams`）、多会话隔离、安全越权拒绝与归档清理。
+
+3. **移动浏览器测试**（[`tests/mobile-workbench.e2e.ts`](../tests/mobile-workbench.e2e.ts)）使用 Playwright Core 在 Chrome 触屏模拟环境中加载实际 Mini App，连接同一套离线测试服务。覆盖窄屏按钮布局、草稿恢复、任务执行中排队、刷新后撤回及自动接力。
 
 ### 9.2 扩展开发标准路径
 

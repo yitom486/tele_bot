@@ -346,6 +346,10 @@ bun run web:publish "$artifact_dir" --ssh your-ssh-alias /absolute/path/to/tele_
 
 ---
 
+### 4.3 移动端浏览器回归
+
+安装根目录和 `webapp/` 的依赖后，运行 `bun run test:mobile`。脚本在临时目录构建前端，退出时清理产物，不切换线上版本。也可用 `bun run test:mobile webapp/dist` 检查已有构建，CI 使用这一方式。测试需要本机回环监听权限和 Chrome 或 Chromium，自动查找 `google-chrome`、`chromium`，也可用 `CHROME_PATH` 指定浏览器可执行文件。浏览器使用测试凭据和临时工作区，真实 Telegram 客户端的软键盘及安全区行为仍需真机验证。
+
 ## 5. 常用诊断与排障速查
 
 | 现象 | 检查命令 / 排查点 | 处理方式 |
