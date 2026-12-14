@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "test:mobile": "bun tests/mobile-workbench.e2e.ts",
+    "test:stability": "bun tests/stability.bench.ts",
     "check:changed": "bun src/scripts/check-changed.ts",
     "check:gate": "bun src/scripts/check-changed.ts --gate",
     "smoke:runtimes": "bun src/scripts/smoke-runtimes.ts",

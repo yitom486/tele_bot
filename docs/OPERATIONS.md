@@ -70,7 +70,7 @@
 | `GET` | `/api/sessions/:id/git-diff` | Telegram `initData` | 读取工作区当前 Git 分支、状态行与 Diff（校验会话归属权） |
 | `POST` | `/api/export/mermaid` | Telegram `initData` | 生成签名 PNG/SVG/MMD 临时下载链接，支持 `deliverToChat: true` 直发对话 |
 | `POST` | `/api/export/workspace-file` | Telegram `initData` | 校验工作区路径与会话归属权，生成签名文件临时下载链接（<= 25 MB），支持 `deliverToChat: true` 直发 Telegram 文档 |
-| `GET` | `/dl/:token/:fileName` | 一次性高熵 Token | 原生 HTTPS 文件下载（RFC 5987 UTF-8 `Content-Disposition: attachment` + `CSP: sandbox`，5 分钟 TTL） |
+| `GET` | `/dl/:token/:fileName` | 高熵 Token | HTTPS 文件下载（RFC 5987 UTF-8 `Content-Disposition: attachment` + `CSP: sandbox`）。链接可重复使用，最长有效 5 分钟。进程重启或缓存超出 64 项、64 MiB 中任一上限时，链接可能提前失效。收到 404 后重新导出。 |
 | `GET` | `/*` | 公开静态资源 | 托管 `webapp/dist/` 构建产物（SPA Fallback 至 `index.html`） |
 
 > **兼容说明**：若同时开启旧版独立端口通知配置 `notifications.webhook.enabled: true`（默认 `127.0.0.1:8787`），`NotificationBus` 仍会额外监听 `GET /health` 与 `POST /notify`。常规部署推荐直接使用统一端口 `8788` 上的 `POST /webhook/notify`。
@@ -353,6 +353,14 @@ bun run web:publish "$artifact_dir" --ssh your-ssh-alias /absolute/path/to/tele_
 ### 4.3 移动端浏览器回归
 
 安装根目录和 `webapp/` 的依赖后，运行 `bun run test:mobile`。脚本在临时目录构建前端，退出时清理产物，不切换线上版本。也可用 `bun run test:mobile webapp/dist` 检查已有构建，CI 使用这一方式。测试需要本机回环监听权限和 Chrome 或 Chromium，自动查找 `google-chrome`、`chromium`，也可用 `CHROME_PATH` 指定浏览器可执行文件。脚本加载 90 轮历史并往返首尾，检查回答可见性和挂载的 Markdown 渲染器数量。移动端测试覆盖草稿、刷新、撤回、在线及断线交接、重复网络恢复通知下的心跳超时重连，以及 360 与 1024 像素之间的布局切换。浏览器使用测试凭据和临时工作区，真实 Telegram 客户端的软键盘及安全区行为仍需真机验证。
+
+### 4.4 稳定性与内存检查
+
+`bun run test:stability` 使用内存 SQLite、模拟 ACP 和离线 Telegram，需允许本机回环监听。每批并发运行 8 个会话，每个会话提交 5 轮对话和 1 次重复请求。脚本核对去重、历史顺序、WebSocket 完成事件、队列清空和归档后的客户端释放。默认运行 25 批，添加 `--long` 后运行 250 批。
+
+传入已有前端构建目录可追加 Chrome 测试，例如 `bun run test:stability --long webapp/dist`。浏览器循环切换 12 个会话，每个会话有 30 轮历史。默认切换 60 次，长测切换 180 次。每次确认最新消息可见且挂载的阅读器不超过 3 个。
+
+脚本定期触发垃圾回收并记录 JavaScript 堆大小，浏览器还会记录文档、DOM 节点和事件监听器数量。比较预热后多轮样本的趋势。堆采样不涵盖全部进程内存，模拟请求耗时也无法推算真实模型吞吐量。
 
 ## 5. 常用诊断与排障速查
 

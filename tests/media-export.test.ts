@@ -4,6 +4,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bot } from "grammy";
+import { createSqliteRepository } from "../src/adapters/sqlite-repository.adapter";
+import { DownloadArtifactCache } from "../src/application/download-artifact-cache";
+import { MediaExportService } from "../src/application/media-export-service";
 import { createAppContainer } from "../src/bootstrap/container";
 import { AppConfigSchema } from "../src/config/schema";
 import type { MermaidExportResponseDto } from "../src/shared/contracts";
@@ -19,6 +22,56 @@ function signInitData(botToken: string, userId: number): string {
   params.set("hash", hash);
   return params.toString();
 }
+
+describe("Download artifact lifetime", () => {
+  const artifact = { fileName: "test.txt", mimeType: "text/plain", data: Buffer.from("test") };
+
+  test("releases expired files without a subsequent read or write", async () => {
+    const cache = new DownloadArtifactCache(15);
+    try {
+      expect(cache.put(artifact)).toBeTruthy();
+      expect(cache.size).toBe(1);
+      await Bun.sleep(60);
+      expect(cache.size).toBe(0);
+    } finally {
+      cache.dispose();
+    }
+  });
+
+  test("evicts at 64 items and rejects late writes after shutdown", () => {
+    const cache = new DownloadArtifactCache();
+    const tokens = Array.from({ length: 65 }, () => cache.put(artifact)!);
+    expect(cache.size).toBe(64);
+    expect(cache.get(tokens[0])).toBeNull();
+    expect(cache.get(tokens[1])).toEqual(artifact);
+    cache.dispose();
+    expect(cache.size).toBe(0);
+    expect(cache.put(artifact)).toBeNull();
+  });
+
+  test("evicts the oldest download when exports exceed 64 MiB", async () => {
+    const { db, repo } = createSqliteRepository(":memory:");
+    const png = Buffer.alloc(10 * 1024 * 1024);
+    const media = new MediaExportService({
+      repo, mermaid: { renderToPng: async () => ({ ok: true, png }) },
+    });
+    try {
+      const tokens: string[] = [];
+      for (let i = 0; i < 7; i++) {
+        const result = await media.exportMermaid({ userId: 42, format: "png", source: "graph LR" });
+        if (!result.ok) throw new Error(result.error);
+        tokens.push(result.token);
+      }
+      expect(media.getDownloadArtifact(tokens[0]) === null).toBe(true);
+      for (const token of tokens.slice(1)) {
+        expect(media.getDownloadArtifact(token)?.data.byteLength).toBe(png.byteLength);
+      }
+    } finally {
+      media.dispose();
+      db.close();
+    }
+  });
+});
 
 describe("Mermaid signed HTTPS export & Telegram document delivery", () => {
   test("exports PNG/SVG/MMD via POST /api/export/mermaid, serves GET /dl/:token/:fileName, and enforces cross-user ownership", async () => {

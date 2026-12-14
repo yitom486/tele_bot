@@ -34,6 +34,7 @@
   - 移动端可按住右侧目录条沿刻度滑动查看问题摘要，松手跳到对应消息。回合进行时，状态徽标在本地刷新计时。
   - 工作区 Markdown 文件用 TanStack Markdown 预览，可切换源码并打开文档中的工作区文件链接。源码与 Git Diff 支持语法高亮；文件预览可用关闭按钮、Esc 或 Telegram 返回键退出。
   - 工作区支持完整预览 HTML 和图片（上限 10 MB），下载文件或将文件发送到当前对话（上限 25 MB）。支持文档投递的会话还会提供 `tele_send_file` 工具，供 Agent 直接发送工作区内的文件。
+  - 文件和图表的临时下载链接最长有效 5 分钟。网关最多缓存 64 个文件、合计 64 MiB，超限时最早生成的链接会提前失效。如遇 404，可重新导出。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
   - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（有意默认为 `auto_all` 全自动：写文件与执行命令等工具调用会自动放行；也可改为 `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
   - 即使启用 `auto_all`，Agent 提问、交互确认、带安全警告或标记为 `nonAutoApprovable` 的请求也需要人工处理。若无法发起审批，请求会取消或拒绝。
@@ -316,6 +317,7 @@ tele_bot/
 bun run typecheck       # 后端 TypeScript 严格类型检查
 bun test                # 全部单元、架构边界守护（architecture-boundaries）与黑盒集成测试
 bun run test:mobile     # 用 Chrome 触屏模拟测试草稿、发送、排队、刷新恢复、撤回和宽窄屏切换
+bun run test:stability  # 离线压测 1,000 轮对话。追加 --long webapp/dist 可测 1 万轮对话和 180 次浏览器会话切换
 bun run web:typecheck   # Mini App 前端 TypeScript 检查
 bun run web:build       # Mini App 前端生产构建（输出到 webapp/dist/）
 bun run web:publish /path/to/fresh-build # 复用已有文件，增量发布一份现成的 Mini App 构建产物

@@ -143,14 +143,12 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     if (!mediaExportServiceRef) {
       return { ok: false, error: "文件导出服务尚未就绪" };
     }
-    const res = await mediaExportServiceRef.exportWorkspaceFile({
+    return mediaExportServiceRef.deliverWorkspaceFileToChat({
       userId: session.ownerPrincipalId,
       sessionId: req.sessionId,
       relPath: req.relPath,
-      deliverToChat: true,
       caption: req.caption,
     });
-    return res.ok ? { ok: true } : { ok: false, error: res.error };
   };
   const useExternalWorker = config.runtimeHost.mode === "worker_socket";
   const mcpProviders: McpProviderPort[] = useExternalWorker
@@ -356,6 +354,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     turnService.flushActiveTurns();
     notificationBus.stopWebhook();
     httpServer.stop();
+    mediaExportService.dispose();
     await webrtcRelay?.dispose?.().catch(() => undefined);
     runtimeAuthAdapter.disposeAll();
     terminalAdapter.disposeAll();

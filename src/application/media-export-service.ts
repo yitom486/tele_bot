@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { isSessionOwnedByUser, sessionToChannelTarget } from "../domain/rules";
 import type {
   ExportMermaidInput,
@@ -12,16 +11,8 @@ import type {
   WorkspaceFsPort,
 } from "../ports/outbound";
 import type { MermaidExportFormat } from "../shared/contracts";
+import { DownloadArtifactCache } from "./download-artifact-cache";
 
-interface StoredArtifact {
-  data: Buffer;
-  fileName: string;
-  mimeType: string;
-  expiresAt: number;
-}
-
-const MAX_ARTIFACTS = 64;
-const ARTIFACT_TTL_MS = 5 * 60_000;
 const MAX_MERMAID_ARTIFACT_BYTES = 10 * 1024 * 1024;
 const MAX_WORKSPACE_FILE_BYTES = 25 * 1024 * 1024;
 
@@ -46,27 +37,12 @@ function sanitizeExportFileName(raw: string | undefined, format: MermaidExportFo
  * plus optional channel chat delivery.
  */
 export class MediaExportService implements MediaExportUseCases {
-  private readonly store = new Map<string, StoredArtifact>();
+  private readonly downloads = new DownloadArtifactCache();
 
   constructor(private readonly deps: MediaExportServiceDeps) {}
 
-  private pruneExpired(now = Date.now()): void {
-    for (const [token, item] of this.store.entries()) {
-      if (item.expiresAt <= now) {
-        this.store.delete(token);
-      }
-    }
-  }
-
-  private putArtifact(artifact: StoredArtifact): string {
-    this.pruneExpired();
-    if (this.store.size >= MAX_ARTIFACTS) {
-      const oldest = this.store.keys().next().value;
-      if (oldest) this.store.delete(oldest);
-    }
-    const token = randomBytes(24).toString("hex");
-    this.store.set(token, artifact);
-    return token;
+  dispose(): void {
+    this.downloads.dispose();
   }
 
   async exportMermaid(input: ExportMermaidInput): Promise<
@@ -159,12 +135,8 @@ export class MediaExportService implements MediaExportUseCases {
       sentToChat = true;
     }
 
-    const token = this.putArtifact({
-      data,
-      fileName,
-      mimeType,
-      expiresAt: Date.now() + ARTIFACT_TTL_MS,
-    });
+    const token = this.downloads.put({ data, fileName, mimeType });
+    if (!token) return { ok: false, status: 503, error: "下载缓存不可用" };
 
     return {
       ok: true,
@@ -176,10 +148,24 @@ export class MediaExportService implements MediaExportUseCases {
     };
   }
 
-  async exportWorkspaceFile(input: ExportWorkspaceFileInput): Promise<
+  async exportWorkspaceFile(input: ExportWorkspaceFileInput): ReturnType<MediaExportUseCases["exportWorkspaceFile"]> {
+    const result = await this.prepareWorkspaceFile(input);
+    if (!result.ok) return result;
+    const { data, ...metadata } = result;
+    const token = this.downloads.put({ data, fileName: metadata.fileName, mimeType: metadata.mimeType });
+    if (!token) return { ok: false, status: 503, error: "下载缓存不可用" };
+    return { ...metadata, token };
+  }
+
+  async deliverWorkspaceFileToChat(input: Omit<ExportWorkspaceFileInput, "deliverToChat">) {
+    const result = await this.prepareWorkspaceFile({ ...input, deliverToChat: true });
+    return result.ok ? { ok: true as const } : { ok: false as const, error: result.error };
+  }
+
+  private async prepareWorkspaceFile(input: ExportWorkspaceFileInput): Promise<
     | {
         ok: true;
-        token: string;
+        data: Buffer;
         fileName: string;
         mimeType: string;
         size: number;
@@ -249,16 +235,9 @@ export class MediaExportService implements MediaExportUseCases {
       sentToChat = true;
     }
 
-    const token = this.putArtifact({
-      data: file.data,
-      fileName: file.fileName,
-      mimeType: file.mimeType,
-      expiresAt: Date.now() + ARTIFACT_TTL_MS,
-    });
-
     return {
       ok: true,
-      token,
+      data: file.data,
       fileName: file.fileName,
       mimeType: file.mimeType,
       size: file.size,
@@ -267,17 +246,6 @@ export class MediaExportService implements MediaExportUseCases {
   }
 
   getDownloadArtifact(token: string): { data: Buffer; fileName: string; mimeType: string } | null {
-    this.pruneExpired();
-    const hit = this.store.get(token);
-    if (!hit) return null;
-    if (hit.expiresAt <= Date.now()) {
-      this.store.delete(token);
-      return null;
-    }
-    return {
-      data: hit.data,
-      fileName: hit.fileName,
-      mimeType: hit.mimeType,
-    };
+    return this.downloads.get(token);
   }
 }

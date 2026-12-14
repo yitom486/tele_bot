@@ -207,6 +207,20 @@ describe("Workspace file export & download routes", () => {
       }),
     });
     expect(forbiddenRes.status).toBe(403);
+
+    // Fill the remaining download slots. Direct chat delivery must leave the first link intact.
+    for (let i = 1; i < 64; i++) {
+      const result = await mediaExport.exportMermaid({ userId: 42, format: "mmd", source: "graph LR" });
+      expect(result.ok).toBe(true);
+    }
+    const direct = await mediaExport.deliverWorkspaceFileToChat({
+      userId: "telegram:42", sessionId: session.id, relPath: ".tele_bot_uploads/数学科普-优化版.html",
+    });
+    expect(direct).toEqual({ ok: true });
+    expect(sentDocs).toHaveLength(2);
+    expect(await (await app.request(expJson.downloadUrl)).text()).toBe(htmlContent);
+    mediaExport.dispose();
+    expect((await app.request(expJson.downloadUrl)).status).toBe(404);
   });
 
   test("GET /api/sessions/:id/file/raw returns full >256KB HTML with sandbox CSP and inline PNG", async () => {
