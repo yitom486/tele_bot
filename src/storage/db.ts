@@ -94,8 +94,10 @@ export function migrateDatabase(db: Database): void {
       created_at INTEGER NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS idx_turns_session_created
-      ON turns(session_id, created_at DESC);
+    -- A backward scan reverses both created_at and the implicit rowid tie-breaker.
+    CREATE INDEX IF NOT EXISTS idx_turns_session_time
+      ON turns(session_id, created_at);
+    DROP INDEX IF EXISTS idx_turns_session_created;
 
     CREATE TABLE IF NOT EXISTS pending_prompts (
       id TEXT PRIMARY KEY,

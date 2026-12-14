@@ -276,6 +276,8 @@ flowchart LR
 
 ## 7. SQLite 持久化数据模型
 
+历史分页与保留上限共用 `idx_turns_session_time(session_id, created_at)`。在同一会话内反向扫描时，时间戳与隐含的 `rowid` 均按降序排列。同一毫秒写入的回合按插入顺序倒序展示。保存进度时，清理语句跳过保留范围，只按超限记录的 `rowid` 删除。首次迁移会以此索引替换旧的 `idx_turns_session_created`。
+
 持久化层使用 `bun:sqlite` WAL 模式，位于 `data/tele_bot.sqlite`（架构定义见 [`src/storage/db.ts`](../src/storage/db.ts)）：
 
 ```mermaid

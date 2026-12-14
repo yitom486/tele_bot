@@ -609,11 +609,12 @@ export class BotRepository implements SessionRepositoryPort {
     if (maxPerSession > 0) {
       this.db
         .query(
-          `DELETE FROM turns WHERE session_id = ? AND id NOT IN (
-            SELECT id FROM turns WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+          `DELETE FROM turns WHERE rowid IN (
+            SELECT rowid FROM turns WHERE session_id = ?
+            ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?
           )`,
         )
-        .run(input.sessionId, input.sessionId, maxPerSession);
+        .run(input.sessionId, maxPerSession);
     }
 
     return this.getTurnById(id)!;

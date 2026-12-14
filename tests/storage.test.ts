@@ -127,6 +127,35 @@ describe("SQLite repository", () => {
     db.close();
   });
 
+  test("migrates tied timestamps to indexed pagination and prunes only the target session", () => {
+    const db = openBotDatabase(":memory:");
+    try {
+      const repo = new BotRepository(db);
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_turns_session_created ON turns(session_id, created_at DESC);
+        INSERT INTO turns(id, session_id, user_prompt, answer_markdown, created_at)
+        VALUES ('a', 's', '', '', 10), ('b', 's', '', '', 10), ('c', 's', '', '', 10),
+               ('d', 's', '', '', 10), ('other', 'another', '', '', 1);
+      `);
+      migrateDatabase(db);
+      migrateDatabase(db);
+      expect(repo.listTurnsBySession("s", 2, 1).map((turn) => turn.id)).toEqual(["c", "b"]);
+      repo.saveTurnRecord({
+        id: "c", sessionId: "s", userPrompt: "", answerMarkdown: "updated", thoughtText: "",
+        tools: [], plan: [], modelLabel: "", thinkingLabel: "", modeLabel: "", phase: "done", elapsedSec: 1,
+      }, 2);
+      expect(repo.listTurnsBySession("s").map((turn) => turn.id)).toEqual(["d", "c"]);
+      expect(repo.getTurnById("other")?.sessionId).toBe("another");
+      const plan = db.query<{ detail: string }, []>(`
+        EXPLAIN QUERY PLAN SELECT * FROM turns WHERE session_id = 's'
+        ORDER BY created_at DESC, rowid DESC LIMIT 2 OFFSET 1
+      `).all();
+      expect(plan.map((step) => step.detail).join(" ")).not.toContain("TEMP B-TREE");
+    } finally {
+      db.close();
+    }
+  });
+
   test("idempotently migrates legacy tables lacking new title and active_session_id columns", () => {
     const db = new Database(":memory:");
     db.exec(`
