@@ -36,13 +36,11 @@ export function probeRealtimeConnection(timeoutMs = FOREGROUND_PONG_TIMEOUT_MS):
 export function useRealtimeSocket(): void {
   const qc = useQueryClient();
   const setWsConnected = useWorkbenchStore((s) => s.setWsConnected);
-  const hydrateLiveStreams = useWorkbenchStore((s) => s.hydrateLiveStreams);
+  const applyRealtimeSnapshot = useWorkbenchStore((s) => s.applyRealtimeSnapshot);
   const batchUpsertLiveStreams = useWorkbenchStore((s) => s.batchUpsertLiveStreams);
   const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
-  const hydratePendingPermissions = useWorkbenchStore((s) => s.hydratePendingPermissions);
   const upsertPendingPermission = useWorkbenchStore((s) => s.upsertPendingPermission);
   const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
-  const hydrateQueuedPrompts = useWorkbenchStore((s) => s.hydrateQueuedPrompts);
   const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
   const reconcileSessionQueuedPrompts = useWorkbenchStore((s) => s.reconcileSessionQueuedPrompts);
   const pushInAppNotification = useWorkbenchStore((s) => s.pushInAppNotification);
@@ -227,7 +225,6 @@ export function useRealtimeSocket(): void {
 
       socket.onopen = () => {
         if (ws !== socket || closed) return;
-        setWsConnected(true);
         sendPresence();
         pingTimer = setInterval(() => {
           sendPing(PONG_TIMEOUT_MS);
@@ -263,18 +260,18 @@ export function useRealtimeSocket(): void {
             return;
           }
           if (data.type === "hello") {
-            clearTimeout(handshakeTimer);
+            if (!data.ok) {
+              socket.close();
+              return;
+            }
             flushPendingDeltas();
             const storeSnapshot = useWorkbenchStore.getState();
-            const prevLiveStreamSessionIds = Object.keys(storeSnapshot.liveStreams);
-            const activeStreams = data.activeStreams ?? [];
-            hydrateLiveStreams(activeStreams);
-            hydratePendingPermissions(data.pendingPermissions ?? []);
-            hydrateQueuedPrompts(data.queuedPrompts ?? []);
+            applyRealtimeSnapshot(data);
+            clearTimeout(handshakeTimer);
             const sync = computeReconnectInvalidations({
               isReconnect: hasConnectedOnce,
-              prevLiveStreamSessionIds,
-              nextActiveStreams: activeStreams,
+              previousStreams: Object.values(storeSnapshot.liveStreams),
+              nextActiveStreams: data.activeStreams ?? [],
               selectedSessionId: storeSnapshot.selectedSessionId,
             });
             hasConnectedOnce = true;
@@ -404,12 +401,12 @@ export function useRealtimeSocket(): void {
       if (closed) return;
       const sid = useWorkbenchStore.getState().selectedSessionId;
       if (!sid) return;
-      const startRev = useWorkbenchStore.getState().queueRevisions[sid] ?? 0;
+      const { queueRevisions, snapshotRevision } = useWorkbenchStore.getState();
       void api
         .listQueue(sid)
         .then((res) => {
           if (closed) return;
-          reconcileSessionQueuedPrompts(sid, res.items, startRev);
+          reconcileSessionQueuedPrompts(sid, res.items, queueRevisions[sid] ?? 0, snapshotRevision);
         })
         .catch(() => undefined);
     };
@@ -531,13 +528,11 @@ export function useRealtimeSocket(): void {
   }, [
     qc,
     setWsConnected,
-    hydrateLiveStreams,
+    applyRealtimeSnapshot,
     batchUpsertLiveStreams,
     clearLiveStream,
-    hydratePendingPermissions,
     upsertPendingPermission,
     removePendingPermission,
-    hydrateQueuedPrompts,
     setSessionQueuedPrompts,
     reconcileSessionQueuedPrompts,
     pushInAppNotification,

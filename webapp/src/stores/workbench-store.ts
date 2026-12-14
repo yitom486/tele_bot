@@ -8,12 +8,14 @@ import type {
   RuntimeAuthFlowDto,
   TurnAttachmentDto,
   TurnSegmentDto,
+  WebAppRealtimeEvent,
 } from "@shared/contracts";
 import {
   pruneComposerAttachmentsMap,
   removeComposerAttachmentFromList,
   upsertComposerAttachmentList,
 } from "@/lib/composer-drafts";
+import { changedTurn } from "@/lib/realtime-sync";
 import { getDeepLinkParams } from "@/lib/platform";
 import {
   pruneQueuedPromptsMap,
@@ -86,6 +88,7 @@ function mergeLiveStreamEntry(
   prev: LiveStreamState | undefined,
   payload: LiveStreamState,
 ): LiveStreamState {
+  if (prev && changedTurn(prev, payload)) prev = undefined;
   if (payload.incremental) {
     const mergedThought =
       (prev?.thoughtText ?? "") + (payload.thoughtDelta ?? payload.thoughtText ?? "");
@@ -169,6 +172,7 @@ interface WorkbenchStore {
   openFilePath: string | null;
   sessionSearch: string;
   wsConnected: boolean;
+  snapshotRevision: number;
   liveStreams: Record<string, LiveStreamState>;
   pendingPermissions: Record<string, PendingPermissionDto>;
   authFlows: Record<string, RuntimeAuthFlowDto>;
@@ -190,25 +194,24 @@ interface WorkbenchStore {
   setOpenFilePath: (path: string | null) => void;
   setSessionSearch: (q: string) => void;
   setWsConnected: (connected: boolean) => void;
-  hydrateLiveStreams: (streams: LiveStreamState[]) => void;
+  applyRealtimeSnapshot: (hello: Extract<WebAppRealtimeEvent, { type: "hello" }>) => void;
   upsertLiveStream: (payload: LiveStreamState) => void;
   batchUpsertLiveStreams: (payloads: LiveStreamState[]) => void;
   clearLiveStream: (
     sessionId: string,
     guard?: { expectedTurnId?: string; maxStartedAt?: number },
   ) => void;
-  hydratePendingPermissions: (items: PendingPermissionDto[]) => void;
   upsertPendingPermission: (item: PendingPermissionDto) => void;
   removePendingPermission: (token: string) => void;
   upsertAuthFlow: (flow: RuntimeAuthFlowDto) => void;
   clearAuthFlow: (sessionId: string) => void;
-  hydrateQueuedPrompts: (items: QueuedPromptDto[]) => void;
   setSessionQueuedPrompts: (sessionId: string, items: QueuedPromptDto[]) => void;
   upsertQueuedPrompt: (sessionId: string, item: QueuedPromptDto) => void;
   reconcileSessionQueuedPrompts: (
     sessionId: string,
     items: QueuedPromptDto[],
     expectedRevision: number,
+    expectedSnapshot: number,
   ) => void;
   pushInAppNotification: (
     item: Omit<InAppNotificationItem, "id" | "createdAt"> & { id?: string; incrementUnread?: boolean },
@@ -226,7 +229,7 @@ interface WorkbenchStore {
   setPendingComposerDraft: (text: string | null) => void;
 }
 
-const initialDeepLink = getDeepLinkParams();
+const initialDeepLink = typeof window === "undefined" ? {} : getDeepLinkParams();
 
 export const useWorkbenchStore = create<WorkbenchStore>()(
   persist(
@@ -239,6 +242,7 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       openFilePath: null,
       sessionSearch: "",
       wsConnected: false,
+      snapshotRevision: 0,
       liveStreams: {},
       pendingPermissions: {},
       authFlows: {},
@@ -289,13 +293,21 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
       setOpenFilePath: (openFilePath) => set({ openFilePath }),
       setSessionSearch: (sessionSearch) => set({ sessionSearch }),
       setWsConnected: (wsConnected) => set({ wsConnected }),
-      hydrateLiveStreams: (streams) =>
-        set(() => {
-          const next: Record<string, LiveStreamState> = {};
-          for (const s of streams) {
-            next[s.sessionId] = s;
+      applyRealtimeSnapshot: (hello) =>
+        set((s) => {
+          const queues: Record<string, QueuedPromptDto[]> = {};
+          for (const item of hello.queuedPrompts ?? []) {
+            (queues[item.sessionId] ??= []).push(item);
           }
-          return { liveStreams: next };
+          // Replace all three views together. Even sessions absent from hello invalidate old reads.
+          return {
+            wsConnected: true,
+            snapshotRevision: s.snapshotRevision + 1,
+            liveStreams: Object.fromEntries((hello.activeStreams ?? []).map((x) => [x.sessionId, x])),
+            pendingPermissions: Object.fromEntries((hello.pendingPermissions ?? []).map((x) => [x.token, x])),
+            queuedPrompts: pruneQueuedPromptsMap(queues),
+            queueRevisions: {},
+          };
         }),
       upsertLiveStream: (payload) =>
         set((s) => ({
@@ -322,14 +334,6 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           delete next[sessionId];
           return { liveStreams: next };
         }),
-      hydratePendingPermissions: (items) =>
-        set(() => {
-          const next: Record<string, PendingPermissionDto> = {};
-          for (const item of items) {
-            next[item.token] = item;
-          }
-          return { pendingPermissions: next };
-        }),
       upsertPendingPermission: (item) =>
         set((s) => ({
           pendingPermissions: { ...s.pendingPermissions, [item.token]: item },
@@ -340,30 +344,6 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
           const next = { ...s.pendingPermissions };
           delete next[token];
           return { pendingPermissions: next };
-        }),
-      hydrateQueuedPrompts: (items) =>
-        set((s) => {
-          const next: Record<string, QueuedPromptDto[]> = {};
-          for (const item of items) {
-            if (!next[item.sessionId]) next[item.sessionId] = [];
-            next[item.sessionId].push(item);
-          }
-          for (const sid of Object.keys(next)) {
-            next[sid] = sortQueuedPrompts(next[sid]);
-          }
-          const nextRevs: Record<string, number> = { ...s.queueRevisions };
-          const touched = new Set<string>([
-            ...Object.keys(s.queuedPrompts),
-            ...Object.keys(next),
-            ...Object.keys(s.queueRevisions),
-          ]);
-          for (const sid of touched) {
-            nextRevs[sid] = (nextRevs[sid] ?? 0) + 1;
-          }
-          return {
-            queuedPrompts: pruneQueuedPromptsMap(next),
-            queueRevisions: nextRevs,
-          };
         }),
       setSessionQueuedPrompts: (sessionId, items) =>
         set((s) => {
@@ -396,9 +376,12 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
             },
           };
         }),
-      reconcileSessionQueuedPrompts: (sessionId, items, expectedRevision) =>
+      reconcileSessionQueuedPrompts: (sessionId, items, expectedRevision, expectedSnapshot) =>
         set((s) => {
-          if ((s.queueRevisions[sessionId] ?? 0) !== expectedRevision) {
+          if (
+            s.snapshotRevision !== expectedSnapshot ||
+            (s.queueRevisions[sessionId] ?? 0) !== expectedRevision
+          ) {
             return s;
           }
           const next = { ...s.queuedPrompts };

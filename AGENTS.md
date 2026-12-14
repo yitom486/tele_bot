@@ -26,7 +26,7 @@ Run after any code changes:
 ```bash
 bun run typecheck       # tsc --noEmit (must pass with 0 errors)
 bun test                # bun test across tests/**/*.test.ts (includes boundary & black-box tests)
-bun run test:mobile     # Playwright Core + Chrome mobile composer, queue recovery, handoff and responsive navigation
+bun run test:mobile     # Playwright Core + Chrome mobile composer, live and offline queue handoff, reconnect and resize
 bun run check:changed   # parallel change-aware fast check (targeted tests + touched side typecheck)
 bun run check:gate      # parallel CI/release gate (skips untouched webapp/backend side; pass --all for full)
 bun run smoke:runtimes  # non-destructive runtime & Widget zlib-9 size check (pass --skip-quota for <0.3s fast mode)
@@ -87,6 +87,7 @@ bun run start           # bun src/index.ts
 - `src/telegram/plugin.ts`: Self-contained Telegram `ChannelPluginPort` factory (`createTelegramChannelPlugin`) wiring grammY `Bot`, `PanelManager`, `ActiveTurnRegistry`, `PermissionUiManager`, `TelegramChannelAdapter`, and `TelegramWebAuthProvider`.
 - `webapp/src/lib/platform.ts`: Frontend platform bridge decoupling auth headers/query params, viewport/fullscreen, haptics, and file downloads from Telegram WebApp SDK (`webapp/src/lib/telegram.ts`).
 - `tests/architecture-boundaries.test.ts`, `tests/integration/*.ts`: Automated hexagonal layer import checks and mock-adapter black-box integration tests (`FakeAcpController` + mock grammY `Bot`).
+- Apply WebSocket `hello` in one store update for streams, permissions and queues. Match reconnects by turn ID, falling back to start time for older frames. Reject queue reads started before the latest snapshot or session queue change.
 - `webapp/src/lib/history-cache.ts` limits unobserved TanStack Query histories to eight sessions with one 30-turn page each. Keep mounted readers intact and discard late pages that would leave gaps. Frontend tests using Mini App dependencies live in `webapp/tests/`.
 - `webapp/`: React 19 + Vite + Tailwind v4 + **shadcn/ui (Base UI via CLI)** + **`@assistant-ui/react`** + **`streamdown`** + **`@tanstack/markdown`** + Zustand + TanStack Query Mini App workbench frontend (with inline early `/api/bootstrap` prefetch in `webapp/index.html` + `webapp/src/lib/early-bootstrap.ts` and lazy `StreamdownRenderer` loading).
 - `deploy/`: Generic service and ingress templates (`tele-bot.service.example`, `cloudflared-config.example.yml`, `frps.example.toml`, `frpc.example.toml`, `Caddyfile.edge.example`).

@@ -66,7 +66,7 @@ export function useBootstrap(preferredSessionId?: string | null) {
   return useQuery({
     queryKey: ["bootstrap"],
     queryFn: async () => {
-      const startRevs = { ...useWorkbenchStore.getState().queueRevisions };
+      const { queueRevisions, snapshotRevision, pendingPermissions } = useWorkbenchStore.getState();
       const res = await api.bootstrap(initialSessionRef.current);
       connection.configure(res.routing);
       qc.setQueryData<SessionSummary[]>(["sessions"], res.sessions);
@@ -82,17 +82,20 @@ export function useBootstrap(preferredSessionId?: string | null) {
         qc.setQueryData(["session-state", res.initialSessionId], res.initialSessionState);
         writeCachedSessionState(res.initialSessionId, res.initialSessionState);
       }
-      if (res.initialSessionId && res.initialQueuedPrompts) {
-        useWorkbenchStore
-          .getState()
-          .reconcileSessionQueuedPrompts(
-            res.initialSessionId,
-            res.initialQueuedPrompts,
-            startRevs[res.initialSessionId] ?? 0,
-          );
+      const store = useWorkbenchStore.getState();
+      if (!store.wsConnected && res.initialSessionId && res.initialQueuedPrompts) {
+        store.reconcileSessionQueuedPrompts(
+          res.initialSessionId,
+          res.initialQueuedPrompts,
+          queueRevisions[res.initialSessionId] ?? 0,
+          snapshotRevision,
+        );
       }
-      if (res.initialPendingPermissions) {
-        const store = useWorkbenchStore.getState();
+      if (
+        !store.wsConnected &&
+        store.pendingPermissions === pendingPermissions &&
+        res.initialPendingPermissions
+      ) {
         for (const p of res.initialPendingPermissions) {
           store.upsertPendingPermission(p);
         }

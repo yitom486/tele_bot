@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { createIntegrationHarness } from "./integration/harness";
 
-async function exerciseComposer(page: Page, distDir: string) {
+async function exerciseComposer(page: Page, distDir: string, offlineHandoff: boolean) {
   const h = await createIntegrationHarness({ distDir });
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
@@ -57,6 +57,19 @@ async function exerciseComposer(page: Page, distDir: string) {
     const cancel = page.getByRole("button", { name: "取消本条排队指令" });
     await cancel.waitFor();
     assert.equal(h.container.repo.listPendingPrompts(session.id).length, 1);
+    // Disconnect the real chat socket during handoff. Both turns can finish before the next hello.
+    let disconnect: (() => Promise<void>) | undefined;
+    let connections = 0;
+    if (offlineHandoff) {
+      await page.routeWebSocket(/\/ws(?:\?|$)/, (client) => {
+        const server = client.connectToServer();
+        connections++;
+        disconnect = async () => {
+          await client.close({ code: 1001 });
+          await server.close();
+        };
+      });
+    }
     await page.reload();
     await cancel.waitFor();
     await cancel.tap();
@@ -66,9 +79,16 @@ async function exerciseComposer(page: Page, distDir: string) {
     await composer.fill("第二轮检查");
     await enqueue.tap();
     await cancel.waitFor();
+    const beforeDisconnect = connections;
+    if (offlineHandoff) {
+      assert(disconnect, "Chat socket did not connect");
+      await disconnect();
+    }
     h.acp.nextScript = { answerChunks: ["第二轮完成"] };
     h.acp.releaseGate();
     await page.getByText("第二轮完成", { exact: true }).first().waitFor();
+    await cancel.waitFor({ state: "hidden" });
+    if (offlineHandoff) assert(connections > beforeDisconnect, "Chat socket did not reconnect");
     assert.deepEqual(h.acp.spawned.flatMap((client) => client.prompts), [draft, "第二轮检查"]);
     await page.getByRole("button", { name: "会话", exact: true }).tap();
     const search = page.getByPlaceholder("搜索会话 / 工作区 / 模型...");
@@ -81,7 +101,8 @@ async function exerciseComposer(page: Page, distDir: string) {
     await search.waitFor({ state: "detached" });
     await composer.waitFor();
     assert.deepEqual(errors, []);
-    console.log("PASS mobile composer: draft, send, queue, withdraw, handoff, session list, resize");
+    const handoff = offlineHandoff ? "offline handoff and reconnect" : "live handoff";
+    console.log(`PASS mobile composer: draft, send, queue, withdraw, ${handoff}, session list, resize`);
   } catch (error) {
     console.error(errors, await page.locator("body").innerText());
     throw error;
@@ -105,13 +126,16 @@ try {
   const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
   const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
   try {
-    const page = await browser.newPage({
-      viewport: { width: 360, height: 760 },
-      isMobile: true,
-      hasTouch: true,
-      locale: "zh-CN",
-    });
-    await exerciseComposer(page, distDir);
+    for (const offlineHandoff of [false, true]) {
+      const page = await browser.newPage({
+        viewport: { width: 360, height: 760 },
+        isMobile: true,
+        hasTouch: true,
+        locale: "zh-CN",
+      });
+      await exerciseComposer(page, distDir, offlineHandoff);
+      await page.close();
+    }
   } finally {
     await browser.close();
   }

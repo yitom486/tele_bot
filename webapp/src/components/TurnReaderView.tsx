@@ -249,21 +249,21 @@ export function TurnReaderView({
       return;
     }
     let cancelled = false;
+    const { queueRevisions, snapshotRevision, pendingPermissions } = useWorkbenchStore.getState();
     void api
       .listPermissions(sessionId)
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || useWorkbenchStore.getState().pendingPermissions !== pendingPermissions) return;
         for (const p of res.permissions) {
           upsertPendingPermission(p);
         }
       })
       .catch(() => undefined);
-    const queueStartRev = useWorkbenchStore.getState().queueRevisions[sessionId] ?? 0;
     void api
       .listQueue(sessionId)
       .then((res) => {
         if (cancelled) return;
-        reconcileSessionQueuedPrompts(sessionId, res.items, queueStartRev);
+        reconcileSessionQueuedPrompts(sessionId, res.items, queueRevisions[sessionId] ?? 0, snapshotRevision);
       })
       .catch(() => undefined);
     return () => {

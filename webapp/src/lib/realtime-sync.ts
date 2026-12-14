@@ -81,14 +81,26 @@ export function mergeBootstrapTurns<T extends MergeableTurnLike>(
   return merged;
 }
 
+interface StreamIdentity {
+  sessionId: string;
+  turnId?: string;
+  startedAt?: number;
+}
+
+export function changedTurn(previous: StreamIdentity, next: StreamIdentity): boolean {
+  if (previous.turnId && next.turnId) return previous.turnId !== next.turnId;
+  return previous.startedAt !== undefined && next.startedAt !== undefined &&
+    previous.startedAt !== next.startedAt;
+}
+
 /**
  * Computes which TanStack Query keys should be invalidated after a WebSocket `hello` frame
  * so turns or approvals that finished while the socket was disconnected are immediately fetched.
  */
 export function computeReconnectInvalidations(params: {
   isReconnect: boolean;
-  prevLiveStreamSessionIds: string[];
-  nextActiveStreams: Array<{ sessionId: string }>;
+  previousStreams: StreamIdentity[];
+  nextActiveStreams: StreamIdentity[];
   selectedSessionId: string | null;
 }): ReconnectInvalidationPlan {
   if (!params.isReconnect) {
@@ -98,15 +110,16 @@ export function computeReconnectInvalidations(params: {
     };
   }
 
-  const stillActive = new Set(params.nextActiveStreams.map((s) => s.sessionId));
+  const active = new Map(params.nextActiveStreams.map((s) => [s.sessionId, s]));
   const toRefresh = new Set<string>();
 
   if (params.selectedSessionId) {
     toRefresh.add(params.selectedSessionId);
   }
-  for (const sid of params.prevLiveStreamSessionIds) {
-    if (!stillActive.has(sid)) {
-      toRefresh.add(sid);
+  for (const previous of params.previousStreams) {
+    const next = active.get(previous.sessionId);
+    if (!next || changedTurn(previous, next)) {
+      toRefresh.add(previous.sessionId);
     }
   }
 

@@ -608,7 +608,7 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
     expect(
       computeReconnectInvalidations({
         isReconnect: false,
-        prevLiveStreamSessionIds: ["s1"],
+        previousStreams: [{ sessionId: "s1" }],
         nextActiveStreams: [],
         selectedSessionId: "s1",
       }),
@@ -617,7 +617,7 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
     expect(
       computeReconnectInvalidations({
         isReconnect: true,
-        prevLiveStreamSessionIds: ["s-finished-offline", "s-still-running"],
+        previousStreams: [{ sessionId: "s-finished-offline" }, { sessionId: "s-still-running" }],
         nextActiveStreams: [{ sessionId: "s-still-running" }],
         selectedSessionId: "s-selected",
       }),
