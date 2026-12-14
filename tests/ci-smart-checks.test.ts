@@ -13,6 +13,7 @@ const SAMPLE_TESTS = [
   "tests/rich-renderer.test.ts",
   "tests/webapp-scroll-stability.test.ts",
   "tests/webapp-viewport-height.test.ts",
+  "webapp/tests/history-cache.test.ts",
   "tests/integration/blackbox.test.ts",
   "tests/ci-smart-checks.test.ts",
 ];
@@ -59,6 +60,7 @@ describe("Smart CI/CD change classification & test selection", () => {
     expect(webFast.testFiles).toEqual([
       "tests/webapp-scroll-stability.test.ts",
       "tests/webapp-viewport-height.test.ts",
+      "webapp/tests/history-cache.test.ts",
     ]);
 
     const webGate = selectTestsForChanges(
@@ -70,6 +72,7 @@ describe("Smart CI/CD change classification & test selection", () => {
     expect(webGate.testFiles).toEqual([
       "tests/webapp-scroll-stability.test.ts",
       "tests/webapp-viewport-height.test.ts",
+      "webapp/tests/history-cache.test.ts",
     ]);
 
     // Backend module edit in fast mode selects ACP tests + architecture boundaries

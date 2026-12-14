@@ -150,7 +150,7 @@ jobs:
         run: |
           bun run web:typecheck &
           PID_WTC=$!
-          bun test tests/webapp-*.test.ts &
+          bun test tests/webapp-*.test.ts webapp/tests/ &
           PID_WTEST=$!
           bun run web:build &
           PID_WBUILD=$!

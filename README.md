@@ -27,7 +27,8 @@
   - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**原生零 Chrome 依赖的 `pele` + `@resvg/resvg-js` 引擎（自带 `NotoSansSC-Regular.otf` 中文字体，空白 Linux/Docker 开箱可用）将 ` ```mermaid ` 架构图极速渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
-  - 前端按需分包与极速首屏加载（`index.html` 内联早期并行预取 `/api/bootstrap` 重叠 JS 加载与网络等待；`StreamdownRenderer` 本体及代码高亮/KaTeX/Mermaid 插件、控制台、工作区与 PTY 终端全部懒加载），支持**按会话 Zustand `persist` 输入草稿持久化（刷新/退出/崩溃重开不丢字）**、**忙碌态直接输入并一键「排队 / 插队」及可视化队列条**、**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
+  - 打开工作台时并行预取 `/api/bootstrap`。空会话按需加载 Markdown 渲染器，窄屏打开会话页时才加载列表。阅读器卸载后，历史缓存最多保留 8 个会话，每个会话最多保留最新 30 轮，更早的记录可重新分页加载。
+  - 支持**按会话 Zustand `persist` 输入草稿持久化（刷新/退出/崩溃重开不丢字）**、**忙碌态直接输入并一键「排队 / 插队」及可视化队列条**、**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
   - **工作台更新提醒**。前台每分钟、切回应用和恢复网络时检查版本。点「立即刷新」加载新版，或点「稍后」延后 30 分钟。点顶部网络状态可查看版本并手动检查。刷新前请先保存未发送的内容。
   - **可选直连与 WebRTC P2P**。支持配置 `webapp.directOrigins`（`lan` / `tailscale`）以及可选内置 Go `pion/webrtc` Sidecar（`webapp.webrtc.enabled: true`），优先局域网，其余线路按延迟优选。点顶部网络状态可查看心跳、故障原因与重试倒计时。支持 ICE 重启和自动回退，请保留用于页面加载和信令协商的公网入口。详见[接入与回退步骤](./docs/OPERATIONS.md#direct-routes)。
   - 移动端可按住右侧目录条沿刻度滑动查看问题摘要，松手跳到对应消息。回合进行时，状态徽标在本地刷新计时。
@@ -314,7 +315,7 @@ tele_bot/
 ```bash
 bun run typecheck       # 后端 TypeScript 严格类型检查
 bun test                # 全部单元、架构边界守护（architecture-boundaries）与黑盒集成测试
-bun run test:mobile     # 用 Chrome 触屏模拟测试草稿、发送、排队、刷新恢复与撤回
+bun run test:mobile     # 用 Chrome 触屏模拟测试草稿、发送、排队、刷新恢复、撤回和宽窄屏切换
 bun run web:typecheck   # Mini App 前端 TypeScript 检查
 bun run web:build       # Mini App 前端生产构建（输出到 webapp/dist/）
 bun run web:publish /path/to/fresh-build # 复用已有文件，增量发布一份现成的 Mini App 构建产物

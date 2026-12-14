@@ -343,7 +343,9 @@ export function useRealtimeSocket(): void {
               const updated = qc.setQueryData<TurnRecordDto[]>(
                 ["session-turns", data.sessionId],
                 (prev) => {
-                  const list = prev ?? [];
+                  // An evicted session needs a full first page on reopen, not one fresh row.
+                  if (!prev) return undefined;
+                  const list = prev;
                   if (list.some((t) => t.id === finishedTurn.id)) {
                     return list.map((t) => (t.id === finishedTurn.id ? finishedTurn : t));
                   }

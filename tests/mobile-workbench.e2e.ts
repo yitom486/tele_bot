@@ -70,8 +70,18 @@ async function exerciseComposer(page: Page, distDir: string) {
     h.acp.releaseGate();
     await page.getByText("第二轮完成", { exact: true }).first().waitFor();
     assert.deepEqual(h.acp.spawned.flatMap((client) => client.prompts), [draft, "第二轮检查"]);
+    await page.getByRole("button", { name: "会话", exact: true }).tap();
+    const search = page.getByPlaceholder("搜索会话 / 工作区 / 模型...");
+    await search.waitFor();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await composer.waitFor();
+    await search.waitFor();
+    assert.equal(await search.count(), 1);
+    await page.setViewportSize({ width: 360, height: 760 });
+    await search.waitFor({ state: "detached" });
+    await composer.waitFor();
     assert.deepEqual(errors, []);
-    console.log("PASS mobile composer: draft, send, queue, withdraw, handoff");
+    console.log("PASS mobile composer: draft, send, queue, withdraw, handoff, session list, resize");
   } catch (error) {
     console.error(errors, await page.locator("body").innerText());
     throw error;

@@ -31,6 +31,7 @@ export interface ParallelTaskResult {
   output: string;
 }
 
+const WEBAPP_TEST = /^(tests\/webapp-|webapp\/tests\/).*\.test\.ts$/;
 const DOCS_ONLY_PATTERNS = [/\.md$/i, /^docs\//, /^\.gitignore$/, /^LICENSE$/, /^config\.example\.yaml$/, /^\.env\.example$/];
 
 function isDocOrExampleFile(path: string): boolean {
@@ -50,7 +51,7 @@ export function classifyChangedPaths(rawPaths: string[]): ChangeClassification {
       continue;
     }
     hasNonDoc = true;
-    if (file.startsWith("tests/") && file.endsWith(".test.ts")) {
+    if ((file.startsWith("tests/") || file.startsWith("webapp/tests/")) && file.endsWith(".test.ts")) {
       touchedTestFiles.push(file);
     }
 
@@ -63,7 +64,7 @@ export function classifyChangedPaths(rawPaths: string[]): ChangeClassification {
       shared = true;
       backend = true;
       webapp = true;
-    } else if (file.startsWith("webapp/") || /^tests\/webapp-.*\.test\.ts$/.test(file)) {
+    } else if (file.startsWith("webapp/") || WEBAPP_TEST.test(file)) {
       webapp = true;
     } else if (
       file.startsWith("src/") ||
@@ -118,7 +119,7 @@ const MODULE_TEST_HINTS: Array<{ match: RegExp; testPatterns: RegExp[] }> = [
   },
   {
     match: /^webapp\//,
-    testPatterns: [/^tests\/webapp-/],
+    testPatterns: [WEBAPP_TEST],
   },
 ];
 
@@ -150,7 +151,7 @@ export function selectTestsForChanges(
     if (cls.backend || cls.shared) {
       return { runAllTests: true, testFiles: allTestFiles, reason: "gate mode with backend/shared changes" };
     }
-    const webappTests = allTestFiles.filter((f) => /^tests\/webapp-.*\.test\.ts$/.test(f));
+    const webappTests = allTestFiles.filter((f) => WEBAPP_TEST.test(f));
     return {
       runAllTests: false,
       testFiles: [...new Set([...webappTests, ...cls.touchedTestFiles])],
@@ -205,6 +206,7 @@ export function listAllTestFiles(repoDir: string): string[] {
     }
   };
   walk(join(repoDir, "tests"), "tests");
+  walk(join(repoDir, "webapp/tests"), "webapp/tests");
   return out.sort();
 }
 

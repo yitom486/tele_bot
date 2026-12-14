@@ -28,6 +28,7 @@ import { probeRealtimeConnection } from "@/hooks/use-realtime";
 import { useTurnStalenessWatchdog } from "@/hooks/use-turn-staleness-watchdog";
 import { useVoiceRecorder } from "@/hooks/use-voice-recorder";
 import { api, type BootstrapResponse } from "@/lib/api";
+import { appendHistoryPage, TURN_PAGE_SIZE as PAGE_SIZE } from "@/lib/history-cache";
 import { connection } from "@/lib/connection";
 import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
 import {
@@ -52,7 +53,6 @@ import type {
   TurnPhaseDto,
 } from "@shared/contracts";
 
-const PAGE_SIZE = 30;
 const INITIAL_PROGRESSIVE_TURNS = 8;
 
 const LiveTurnBadge = memo(function LiveTurnBadge({
@@ -330,19 +330,28 @@ export function TurnReaderView({
   // Rebuild attachment URLs when the network changes, including on fallback.
   const attachmentOrigin = useSyncExternalStore(connection.subscribe, connection.origin);
 
+  // Unchanged records retain object identity across pagination and streaming updates.
+  const messageCache = useMemo(
+    () => new WeakMap<TurnRecordDto, ThreadMessageLike[]>(),
+    [sessionId, attachmentOrigin],
+  );
   const historicalMessages = useMemo<ThreadMessageLike[]>(() => {
     if (!sessionId) return [];
     // listTurns returns newest first; render chronological oldest -> newest.
     // Memoized independently of liveStream text deltas so streaming never re-parses historical turns.
-    const ordered = [...visibleTurns]
-      .filter((t) => !(liveTurnId && t.id === liveTurnId))
-      .reverse();
     const list: ThreadMessageLike[] = [];
-    for (const t of ordered) {
-      list.push(...turnToMessages(t, sessionId));
+    for (let i = visibleTurns.length - 1; i >= 0; i--) {
+      const turn = visibleTurns[i];
+      if (liveTurnId && turn.id === liveTurnId) continue;
+      let parts = messageCache.get(turn);
+      if (!parts) {
+        parts = turnToMessages(turn, sessionId);
+        messageCache.set(turn, parts);
+      }
+      list.push(...parts);
     }
     return list;
-  }, [sessionId, visibleTurns, liveTurnId, attachmentOrigin]);
+  }, [sessionId, visibleTurns, liveTurnId, messageCache]);
 
   const liveMessages = useMemo<ThreadMessageLike[]>(() => {
     if (!sessionId || !liveStream) return [];
@@ -632,13 +641,9 @@ export function TurnReaderView({
       setExhaustedEarlier(true);
     }
     if (res.turns.length > 0) {
-      // Persist paginated history directly inside TanStack Query cache so switching away never loses it
-      qc.setQueryData<TurnRecordDto[]>(["session-turns", sessionId], (prev) => {
-        const base = prev ?? [];
-        const seen = new Set(base.map((t) => t.id));
-        const extra = res.turns.filter((t) => !seen.has(t.id));
-        return extra.length > 0 ? [...base, ...extra] : base;
-      });
+      qc.setQueryData<TurnRecordDto[]>(["session-turns", sessionId], (prev) =>
+        appendHistoryPage(prev, allTurns.length, res.turns),
+      );
     }
   }, [sessionId, allTurns.length, qc]);
 

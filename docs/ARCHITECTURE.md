@@ -249,7 +249,8 @@ flowchart TD
 `webapp/` 采用完全社区优先（Community-First）的技术栈：严禁基于 `@radix-ui/*` 手写基础组件，全部底座组件均由官方 `shadcn` CLI 生成为 **Base UI（`base-nova`）** 变体，结合 `@assistant-ui/react`、`Streamdown`、`@tanstack/markdown` 与 `xterm.js`，并针对关键启动路径做了**并行预取与按需懒加载**：
 
 - **HTML 阶段并行预取 `/api/bootstrap`**：`webapp/index.html` 内联无依赖早期预取脚本（配合 `webapp/src/lib/early-bootstrap.ts` 与 `api.ts` 一次性消费），在浏览器下载解析前端 JS 的同时提前发出 `/api/bootstrap`，重叠跨洋网络往返耗时；
-- **非首屏视图与 `StreamdownRenderer` 懒加载**：`ControlsPanel`、`WorkspaceExplorer`、`WorkspaceTerminal`（含 `@xterm/xterm`）以及重型 Markdown 渲染器 `StreamdownRenderer` 本体均从首屏预加载链路剥离，待首屏挂载后静默预热；`@streamdown/{code,math,cjk}`、`pele/lazy`（Mermaid）与 `katex.min.css` 仅当正文命中对应语法时动态加载；
+- **按需加载视图与 Markdown**。窄屏在打开会话页时加载 `SessionsPanel`，桌面布局直接挂载侧栏。`ControlsPanel`、`WorkspaceExplorer`、`WorkspaceTerminal` 仍按需加载。空会话不预热 `StreamdownRenderer`，首次渲染正文时加载渲染器，代码、数学公式与 Mermaid 插件按语法加载。
+- **历史缓存**。最近三个会话的阅读器保持挂载，保留已加载的分页。每个阅读器按回合对象复用消息转换结果，切换会话或附件来源后重新生成。`webapp/src/lib/history-cache.ts` 将无人订阅的 TanStack Query 历史缓存限制为最近八个会话，每个最多保留最新 30 轮。迟到的分页响应不能重建已淘汰的缓存或跳过缺失页。此策略不修改 SQLite 记录。
 - **工作区文件预览与多级导航**：使用 `@tanstack/markdown` 渲染工作区 Markdown（支持源码切换、相对路径链接跳转、语法高亮、以及关闭按钮 / `Esc` / Telegram `BackButton` 多级退回）；
 - **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()` / 回落直发当前对话。
 

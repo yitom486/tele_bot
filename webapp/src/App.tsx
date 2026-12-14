@@ -20,9 +20,7 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { InAppNotificationBanner } from "@/components/InAppNotificationBanner";
-import { SessionsPanel } from "@/components/SessionsPanel";
 import { TurnReaderView } from "@/components/TurnReaderView";
-import { preloadStreamdownRenderer } from "@/components/assistant-ui/elements/markdown-text";
 import { prefetchSession, useBootstrap, useSessions } from "@/hooks/use-queries";
 import { useAppVersion } from "@/hooks/use-app-version";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
@@ -39,6 +37,9 @@ import {
 import { pruneLruSessions, touchLruSession } from "@/lib/session-lru";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
 
+const SessionsPanel = lazy(() =>
+  import("@/components/SessionsPanel").then((module) => ({ default: module.SessionsPanel })),
+);
 const ControlsPanel = lazy(() => import("@/components/ControlsPanel"));
 const WorkspaceExplorer = lazy(() => import("@/components/WorkspaceExplorer"));
 const WorkspaceTerminal = lazy(() => import("@/components/WorkspaceTerminal"));
@@ -84,12 +85,17 @@ export function App() {
     });
   }, []);
 
+  const [desktop, setDesktop] = useState(() => window.matchMedia("(min-width: 48rem)").matches);
   useEffect(() => {
-    const rafId = window.requestAnimationFrame(() => {
-      preloadStreamdownRenderer();
-    });
-    return () => window.cancelAnimationFrame(rafId);
+    const media = window.matchMedia("(min-width: 48rem)");
+    const update = () => setDesktop(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
   }, []);
+  useEffect(() => {
+    if (desktop && activeTab === "sessions") setActiveTab("reader");
+  }, [desktop, activeTab, setActiveTab]);
 
   const bootstrap = useBootstrap(selectedSessionId);
   const sessionsQuery = useSessions({ enabled: bootstrap.isFetchedAfterMount });
@@ -372,14 +378,20 @@ export function App() {
         >
           {/* Desktop Persistent Sessions Sidebar */}
           <aside className="hidden md:flex w-72 lg:w-80 shrink-0 border-r border-border p-3 flex-col bg-card/40">
-            <SessionsPanel />
+            {desktop && (
+              <Suspense fallback={<TabLoadingFallback />}>
+                <SessionsPanel />
+              </Suspense>
+            )}
           </aside>
 
           {/* Main View */}
           <main className="flex-1 min-w-0 min-h-0 p-2.5 sm:p-4">
-            {activeTab === "sessions" && (
+            {!desktop && activeTab === "sessions" && (
               <div className="h-full md:hidden animate-in fade-in-0 duration-150 motion-reduce:animate-none">
-                <SessionsPanel onSessionChosen={() => setActiveTab("reader")} />
+                <Suspense fallback={<TabLoadingFallback />}>
+                  <SessionsPanel onSessionChosen={() => setActiveTab("reader")} />
+                </Suspense>
               </div>
             )}
             {keepAliveSessionIds.length === 0 ? (

@@ -12,10 +12,6 @@ const loadStreamdownRenderer = () =>
 
 const LazyStreamdownRenderer = lazy(loadStreamdownRenderer);
 
-export function preloadStreamdownRenderer(): void {
-  void loadStreamdownRenderer();
-}
-
 const PlainMarkdownFallback = memo(function PlainMarkdownFallback({
   text,
   className,
