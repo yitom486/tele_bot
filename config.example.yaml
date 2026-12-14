@@ -134,7 +134,8 @@ mcp:
     discoveryTimeoutMs: 15000
 
 session:
-  # Intentional default: auto-approve all tool calls, including writes and command execution.
+  # Ordinary tool calls, including writes and command execution, are auto-approved.
+  # Questions, interactive confirmations, security warnings and nonAutoApprovable requests require a person.
   # Designed for a personal local gateway behind telegram.allowedUserIds.
   # Override per session via /approval or the Mini App: auto_all | auto_readonly | ask
   defaultApprovalMode: "auto_all"

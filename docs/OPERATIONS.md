@@ -112,7 +112,7 @@
    - `TELE_BOT_WORKER_SOCKET` -> `runtimeHost.socketPath`（默认 `${session.dataDir}/acp-worker.sock`）
 4. **路径归一化**：`workspaces.defaultWorkspace`、`workspaces.presets.*`、`workspaces.allowedRoots`、`session.dataDir` 与 `runtimes.overrides.*.resources.directory` 会自动展开 `~` 并解析为绝对路径。
 5. **`allowedRoots` 与自定义路径**：`allowCustomPaths: false` 时只能使用预设工作区。`allowedRoots` 非空时，自定义路径必须落在至少一个真实存在且经 `realpath` 解析的根之内（阻止白名单根下的外逃 symlink）；已配置但根全部无效时绑定失败。未配置 `allowedRoots` 时不施加根目录限制。预设路径仍可作为显式配置例外，但会保存为 `realpath` 后的绝对路径。
-6. **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话可通过 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`。
+6. **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话可通过 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`。遇到提问、交互确认、安全警告或 `nonAutoApprovable` 标记时，所有策略都要求人工处理。若审批处理器缺失或报错，系统取消或拒绝该请求。
 
 ---
 

@@ -1,6 +1,6 @@
 # tele_bot — 多运行时 ACP Telegram 智能体控制台
 
-基于 **Bun + TypeScript + 六边形架构（Ports & Adapters）**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.4.4`)、**grammY**（Telegram Bot API 10.1–10.5）与 **Hono** 构建的全功能、严格隔离的多运行时 ACP Agent 控制台与全屏 Mini App 工作台。
+基于 **Bun + TypeScript + 六边形架构（Ports & Adapters）**、npm [`@yitom/acp-client`](https://www.npmjs.com/package/@yitom/acp-client) (`^0.4.8`)、**grammY**（Telegram Bot API 10.1–10.5）与 **Hono** 构建的全功能、严格隔离的多运行时 ACP Agent 控制台与全屏 Mini App 工作台。
 
 ---
 
@@ -19,11 +19,11 @@
 - **六边形清晰分层与自动化边界守护**
   - 核心领域层（`src/domain/*`）与纯端口编排用例层（`src/application/*`）完全脱离 `grammy`、`hono`、`bun:sqlite` 与 ACP SDK，通过入站/出站端口对接适配器，并由 `tests/architecture-boundaries.test.ts` 与 Mock 黑盒集成测试（`tests/integration/hexagonal-blackbox.test.ts`）持续验证。
 - **多运行时统一调度与严格会话隔离**
-  - 默认启用五大主流 ACP 运行时：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-acp`（ChatGPT）、`claude`（Claude Code ACP）与 `cursor-cli`（Cursor Agent CLI），同时支持 `@yitom/acp-client` 其余内置运行时及自定义 ACP 运行时。
+  - 默认启用五大主流 ACP 运行时：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-native`（Codex CLI）、`claude`（Claude Code ACP）与 `cursor-cli`（Cursor Agent CLI），同时支持 `@yitom/acp-client` 其余内置运行时及自定义 ACP 运行时。
   - **非阻塞长任务调度、持久化排队与原生插队**：Telegram/Mini App 回合采用后台异步派发与 SQLite `pending_prompts` 持久化收件箱（支持 `requestId` 幂等去重、忙碌时自动 `follow_up` 排队接力；`/steer` 在原生运行时支持时优先通过 `handle.steer()` 原地注入纠偏不中断当前轮，否则自动降级为 `session/cancel` + 队头优先插队）；支持 `/compact` 主动压缩上下文、`/rewind` 回退轮次、`/fork` 分叉出独立隔离新会话/话题，消费 Antigravity / Codex 方言事件（`modelVariantFamilies` 模型变体折叠、`provider_notice` 配额重置提醒、`antigravity/session/child_update` 子代理进度、命令输入输出规范化）并对 `nonAutoApprovable` 交互式提问强制人工确认。进行中回合每隔 1.5s 延迟合批落盘防意外崩溃丢失，重启自动恢复排队队列并将中断前已落盘内容标为 `interrupted`。运行期间 `/stop`、Bot API 10.2 原生停止、Widget 按钮与 `ask` 审批弹窗可零阻塞即时响应；在未绑定的已有话题选择运行时与工作区时直接绑定当前话题，不再误建新话题。
 - **Telegram 富文本流式渲染 + Mermaid 原位成图 + 心跳保活**
   - 使用 `sendRichMessageDraft` 实时推流（支持 `can_stop: true` 原生停止按钮与 `stopped_message_generation` 立即取消）。
-  - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@^0.4.4` 原生按事件重置静默超时、提供零子进程 `discoverLocalRuntime` 运行时发现与全家族统一配额探针（支持 Antigravity CLI `/usage`、OpenCode 2.x/Go、Claude OAuth、Codex ISO 重置倒计时），长任务不误杀；支持按会话隔离历史回放抑制、宿主工作区 `realpath` 防软链逃逸、终端环境变量隔离与 `onBeforeTerminalCreate` 执行前审批。
+  - 实时渲染 `<tg-thinking>` 思考状态，内置 **15 秒心跳定时器**（`draftHeartbeatMs`）保活，底层 `@yitom/acp-client@^0.4.8` 原生按事件重置静默超时、提供零子进程 `discoverLocalRuntime` 运行时发现与全家族统一配额探针（支持 Antigravity CLI `/usage`、OpenCode 2.x/Go、Claude OAuth、Codex ISO 重置倒计时），长任务不误杀；支持按会话隔离历史回放抑制、宿主工作区 `realpath` 防软链逃逸、终端环境变量隔离与 `onBeforeTerminalCreate` 执行前审批。
   - 终稿通过 `sendRichMessage` 持久化：保留 GFM 标题、原生表格、高亮代码块、LaTeX 公式、长文锚点目录，以及**原生零 Chrome 依赖的 `pele` + `@resvg/resvg-js` 引擎（自带 `NotoSansSC-Regular.otf` 中文字体，空白 Linux/Docker 开箱可用）将 ` ```mermaid ` 架构图极速渲染为 2x 高清 PNG 原位嵌入正文**，支持 `<= 32,768` 字符智能分片与超长 `.md` 附件降级。
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
@@ -32,8 +32,10 @@
   - **可选直连与 WebRTC P2P**。支持配置 `webapp.directOrigins`（`lan` / `tailscale`）以及可选内置 Go `pion/webrtc` Sidecar（`webapp.webrtc.enabled: true`），优先局域网，其余线路按延迟优选。点顶部网络状态可查看心跳、故障原因与重试倒计时。支持 ICE 重启和自动回退，请保留用于页面加载和信令协商的公网入口。详见[接入与回退步骤](./docs/OPERATIONS.md#direct-routes)。
   - 移动端可按住右侧目录条沿刻度滑动查看问题摘要，松手跳到对应消息。回合进行时，状态徽标在本地刷新计时。
   - 工作区 Markdown 文件用 TanStack Markdown 预览，可切换源码并打开文档中的工作区文件链接。源码与 Git Diff 支持语法高亮；文件预览可用关闭按钮、Esc 或 Telegram 返回键退出。
+  - 工作区支持完整预览 HTML 和图片（上限 10 MB），下载文件或将文件发送到当前对话（上限 25 MB）。支持文档投递的会话还会提供 `tele_send_file` 工具，供 Agent 直接发送工作区内的文件。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
   - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（有意默认为 `auto_all` 全自动：写文件与执行命令等工具调用会自动放行；也可改为 `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
+  - 即使启用 `auto_all`，Agent 提问、交互确认、带安全警告或标记为 `nonAutoApprovable` 的请求也需要人工处理。若无法发起审批，请求会取消或拒绝。
 
 ---
 
@@ -59,7 +61,7 @@ flowchart LR
 - 至少安装并登录一个本地 ACP 运行时，例如：
   - `agy`（Google Antigravity CLI，支持 `agy acp`）
   - `opencode`（支持 `opencode acp`）
-  - `bunx` + `~/.codex/auth.json` 或 `OPENAI_API_KEY`（用于 `@agentclientprotocol/codex-acp`）
+  - 已登录的 `codex` CLI（`codex-native` 通过 `codex app-server` 连接）
   - `bunx` + `~/.claude.json` 或 `ANTHROPIC_API_KEY`（用于 `@agentclientprotocol/claude-agent-acp`）
   - `agent`（Cursor CLI，支持 `agent acp`，复用本机 Cursor 登录态或 `CURSOR_API_KEY`）
 - 一个 Telegram Bot Token（通过 `@BotFather` 获取）及你自己的 Telegram 数字 User ID
@@ -111,7 +113,7 @@ TELEGRAM_BOT_TOKEN=123456789:your-bot-token
 bun run smoke:runtimes
 ```
 
-该脚本会检查 `antigravity-cli`、`opencode`、`codex-acp`、`claude`、`cursor-cli` 五大运行时的命令与本地凭据探测状态、只读配额探针以及 Widget HTML 压缩体积。
+该脚本检查默认启用的五个运行时以及 `opencode-v2`、`claude-native` 的命令、凭据状态和配额，并测量 Widget HTML 压缩体积。加上 `--skip-quota` 可跳过配额查询。
 
 ### 4. 启动机器人
 
@@ -156,9 +158,9 @@ bun run dev
 
 1. **`telegram`**：`botToken`、`allowedUserIds`（强白名单）、`enableTopicSidebar`、`streamThrottleMs`（默认 `250`，仅控制 Telegram HTTP Draft 频率；Mini App WebSocket 为 0ms 增量直推）、`draftHeartbeatMs`（默认 `15000`）、`preferRichMessages`、`preferWidgetPanel`、`renderMermaidDiagrams`（默认 `true`，使用零 Chrome 的 `pele` + `@resvg/resvg-js`）、`mermaidTheme`（`"dark" | "light"`）、`chromeExecutablePath`（已废弃兼容项，不再需要 Chrome）、`replyKeyboardQuickBar`（默认 `false`）、`longTaskNotifyAfterSec`（默认 `45`）、`quietShortReplies`。
 2. **`workspaces`**：`defaultWorkspace`、`presets`（别名到绝对路径映射）、`allowCustomPaths`、`allowedRoots`（自定义路径白名单根目录。未配置时 Mini App 浏览回退到 `$HOME`；若配置了根但全部无效则浏览/绑定均拒绝，不会静默回退到整个家目录。自定义路径绑定会 `realpath`，阻止白名单根下的外逃 symlink）。
-3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-acp`、`claude`、`cursor-cli`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`isolatedCodexCodeModeHome`、`defaultConfigOptions`）。
+3. **`runtimes`**：`defaultRuntime`（默认 `antigravity-cli`）、`enabled`（默认 `antigravity-cli`、`opencode`、`codex-native`、`claude`、`cursor-cli`）、`overrides`（支持按运行时覆盖 `name`、`command`、`args`、`env`、`proxy`、`resources`、`mcpServers`、`codeMode`、`isolatedCodexCodeModeHome`、`defaultConfigOptions`）。
 4. **`mcp`**：平台级统一 MCP 扩展与内置 QuickJS-WASM Code Mode 编排入口（`@earendil-works/pi-codemode` + `@modelcontextprotocol/{client,server}`）。包含 `servers`（默认挂载到各会话、同名由运行时覆盖）、`orchestrationMode`（`off` / `read-only` / `full`，默认 `"off"`：仅在非 `off` 且存在有效 MCP 服务时延迟激活，零配置时零开销）及 `codemode` 配额参数（`timeoutMs`、`maxConcurrentTools`、`maxWorkers`、`maxResultChars`、`discoveryTimeoutMs`），底层通过 `CodemodeMcpProvider`（`McpProviderPort`）向所有 ACP 运行时提供带认证的本机聚合代理 `tele_bot_mcp`。
-5. **`session`**：`defaultApprovalMode`（有意默认为 `auto_all`：工具调用含写文件、执行命令会自动放行，面向个人本机网关并依赖 `telegram.allowedUserIds` 白名单；同一会话随时可用 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`）、`defaultCodeMode`（默认 `"on"`：对声明支持 `_meta.toolsMode = ["ptc"]` 的 Agent 自动启用原生 Code Mode PTC，未声明则静默跳过；`codex-acp` 可配合 `isolatedCodexCodeModeHome: true` 开启隔离 `code_mode`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `300000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
+5. **`session`**：`defaultApprovalMode`（有意默认为 `auto_all`：工具调用含写文件、执行命令会自动放行，面向个人本机网关并依赖 `telegram.allowedUserIds` 白名单；同一会话随时可用 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`）、`defaultCodeMode`（默认 `"on"`：对声明支持 `_meta.toolsMode = ["ptc"]` 的 Agent 自动启用原生 Code Mode PTC，未声明则静默跳过；`codex-native` 可配合 `isolatedCodexCodeModeHome: true` 开启隔离 `code_mode`）、`idleTimeoutMs`（默认 `1800000`）、`healthCheckIntervalMs`（默认 `60000`）、`requestTimeoutMs`（默认 `120000`）、`promptIdleTimeoutMs`（默认 `1800000`）、`promptMaxDurationMs`（默认 `0`）、`maxSavedTurnsPerSession`（默认 `100`）、`dataDir`、`perTopicIsolation`、`showThinkingDefault`（默认 `false`）、`showToolsDefault`（默认 `false`）。
 6. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及可选独立 `webhook`（`enabled`、`host`、`port`、`secret`）。
 7. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`，请保持只绑回环）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）、`enableTerminal`（默认 `true`，允许在工作区页签内启动绑定工作区的 POSIX PTY 终端；通过 Telegram `initData` 自动鉴权无需密码，会剥离 `TELEGRAM_BOT_TOKEN`、`TUNNEL_TOKEN` 与全部 `TELE_BOT_*` 等网关密钥，保留 `OPENAI_API_KEY` 等运行时密钥，并用 `SHELL -il` 保留本机 `PATH`）。
 

@@ -16,16 +16,7 @@ async function main(): Promise<void> {
     },
   });
 
-  const targets = [
-    "antigravity-cli",
-    "opencode",
-    "opencode-v2",
-    "codex-native",
-    "codex-native",
-    "claude",
-    "claude-native",
-    "cursor-cli",
-  ];
+  const targets = [...new Set([...dummyConfig.runtimes.enabled, "opencode-v2", "claude-native"])];
   for (const id of targets) {
     const avail = checkRuntimeAvailability(id, dummyConfig);
     console.log(`\n[Runtime: ${id}]`);

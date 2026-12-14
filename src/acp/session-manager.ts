@@ -11,15 +11,11 @@ import {
   type AcpConfigOption,
   type AcpConnectionStatus,
   type AcpDisconnectOptions,
-  type AcpElicitationCompleteNotification,
-  type AcpElicitationResponse,
   type AcpForkSessionOptions,
   type AcpHostCapabilities,
   type AcpListSessionsOptions,
   type AcpMcpHealthMonitor,
   type AcpMcpProcessRestartInput,
-  type AcpPermissionOutcome,
-  type AcpPermissionSecurityWarning,
   type AcpPromptContentBlock,
   type AcpRewindSessionOptions,
   type AcpSessionEvent,
@@ -33,12 +29,9 @@ import {
   type AppError,
   type AppResourceReport,
   type Result,
-  type TerminalCreateApprovalDecision,
-  type TerminalCreateApprovalRequest,
 } from "@yitom/acp-client";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
-  PermissionDecisionOutcome,
   PromptAudioInput,
   SessionMcpAttachment,
   SessionRecord,
@@ -64,6 +57,12 @@ import {
   omitGatewaySecretEnv,
   withUnifiedRuntimeAuthEnv,
 } from "../shared/gateway-env";
+import {
+  createSessionPermissionCallbacks,
+  type ApprovalEventSink,
+  type PermissionPromptHandler,
+  type SessionPermissionState,
+} from "./session-permissions";
 import { provisionIsolatedCodexHome } from "./codex-code-mode";
 import {
   applyModelVariantFamilies,
@@ -72,10 +71,8 @@ import {
   findModeConfigOption,
   formatAcpErrorWithGuidance,
   getRuntimeModelVariantFamilies,
-  isReadOnlyToolCall,
   logoutCompat,
   mergeSessionModesIntoConfigOptions,
-  pickAutoApproveOptionId,
   probeQuotaCompat,
   probeRuntimeCapabilities,
   setConfigOptionCompat,
@@ -127,18 +124,10 @@ export interface AcpClientLike {
 
 export type AcpClientFactory = (options: AcpClientOptions) => AcpClientLike;
 
-export interface PermissionPromptRequest {
-  sessionId: string;
-  toolCall?: { id?: string; title?: string; kind?: string };
-  params: Record<string, unknown>;
-  signal: AbortSignal;
-  requestKind?: "permission" | "question" | "elicitation";
-  nonAutoApprovable?: boolean;
-  securityWarning?: AcpPermissionSecurityWarning;
-}
+export type { PermissionPromptRequest } from "./session-permissions";
 
 export interface SessionLifecycleListener {
-  onPermissionPrompt?: (req: PermissionPromptRequest) => Promise<PermissionDecisionOutcome>;
+  onPermissionPrompt?: PermissionPromptHandler;
   onAsyncAlert?: (alert: {
     sessionId: string;
     kind: "disconnected" | "error" | "quota_warning" | "auth_required" | "session_restore_fallback";
@@ -148,9 +137,8 @@ export interface SessionLifecycleListener {
   onConfigOrMetaChanged?: (sessionId: string) => void | Promise<void>;
 }
 
-export interface TurnEventSink {
+export interface TurnEventSink extends ApprovalEventSink {
   onEvent: (event: NormalizedAgentEvent) => void;
-  onAutoApproved?: (toolCall: { id?: string; title?: string; kind?: string; optionId: string }) => void;
 }
 
 export type ContextUsageInfo = ContextUsageDto;
@@ -174,7 +162,7 @@ export interface SessionRuntimeView {
   lastError?: string;
 }
 
-interface ManagedSession {
+interface ManagedSession extends SessionPermissionState {
   record: SessionRecord;
   client: AcpClientLike | null;
   handle: AcpSessionHandle | null;
@@ -194,8 +182,6 @@ interface ManagedSession {
   lastActivityAt: number;
   lastError?: string;
   activeTurnSink: TurnEventSink | null;
-  pendingPermissions: Map<AbortController, (outcome: PermissionDecisionOutcome) => void>;
-  pendingElicitations: Map<string, { complete: () => void }>;
   handledUpdateRaws: WeakSet<object>;
   mcpAttachments: SessionMcpAttachment[];
   connectLock: Promise<Result<SessionRuntimeView, AppError>> | null;
@@ -560,15 +546,13 @@ export class SessionManager {
             });
           }
         },
-        onPermissionRequest: (payload) => this.handlePermissionRequest(entry, payload),
-        onBeforeTerminalCreate: (payload) => this.handleBeforeTerminalCreate(entry, payload),
+        ...createSessionPermissionCallbacks({
+          entry,
+          repo: this.repo,
+          prompt: this.listener.onPermissionPrompt,
+          enableElicitation,
+        }),
         ...(sessionMcp.onColdRestart ? { onMcpColdRestart: sessionMcp.onColdRestart } : {}),
-        ...(enableElicitation
-          ? {
-              onElicitationRequest: (payload) => this.handleElicitationRequest(entry, payload),
-              onElicitationComplete: (params) => this.handleElicitationComplete(entry, params),
-            }
-          : {}),
         onSessionEvent: (event) => this.handleSessionEvent(entry, event),
         onSessionUpdate: (params) => this.handleSessionUpdate(entry, params),
       },
@@ -784,291 +768,6 @@ export class SessionManager {
     }
 
     return { ok: true, value: this.getRuntimeView(record.id)! };
-  }
-
-  private requestInteractivePermission(
-    entry: ManagedSession,
-    req: {
-      toolCall?: { id?: string; title?: string; kind?: string };
-      params: Record<string, unknown>;
-      signal?: AbortSignal;
-      requestKind?: "permission" | "question" | "elicitation";
-      nonAutoApprovable?: boolean;
-      securityWarning?: AcpPermissionSecurityWarning;
-    },
-  ): Promise<PermissionDecisionOutcome> {
-    if (!this.listener.onPermissionPrompt) {
-      return Promise.resolve({ outcome: "cancelled" });
-    }
-
-    const controller = new AbortController();
-    const signal = req.signal
-      ? AbortSignal.any([req.signal, controller.signal])
-      : controller.signal;
-
-    return new Promise<PermissionDecisionOutcome>((resolve) => {
-      let settled = false;
-      const finish = (outcome: PermissionDecisionOutcome) => {
-        if (settled) return;
-        settled = true;
-        entry.pendingPermissions.delete(controller);
-        resolve(outcome);
-      };
-
-      entry.pendingPermissions.set(controller, finish);
-      signal.addEventListener("abort", () => finish({ outcome: "cancelled" }), { once: true });
-
-      this.listener
-        .onPermissionPrompt!({
-          sessionId: entry.record.id,
-          toolCall: req.toolCall,
-          params: req.params,
-          signal,
-          ...(req.requestKind ? { requestKind: req.requestKind } : {}),
-          ...(req.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
-          ...(req.securityWarning ? { securityWarning: req.securityWarning } : {}),
-        })
-        .then(finish)
-        .catch(() => finish({ outcome: "cancelled" }));
-    });
-  }
-
-  private async handlePermissionRequest(
-    entry: ManagedSession,
-    payload: {
-      sessionId?: string;
-      toolCall?: { id?: string; title?: string; kind?: string };
-      params: Record<string, unknown>;
-      signal?: AbortSignal;
-      kind?: "permission" | "question" | "elicitation";
-      nonAutoApprovable?: boolean;
-      securityWarning?: AcpPermissionSecurityWarning;
-    },
-  ): Promise<AcpPermissionOutcome> {
-    const mode = entry.record.approvalMode;
-    const allowId = pickAutoApproveOptionId(payload.params);
-    const paramsToolCall =
-      payload.params.toolCall && typeof payload.params.toolCall === "object"
-        ? (payload.params.toolCall as Record<string, unknown>)
-        : undefined;
-    const rawInput =
-      paramsToolCall?.rawInput && typeof paramsToolCall.rawInput === "object"
-        ? (paramsToolCall.rawInput as Record<string, unknown>)
-        : undefined;
-    const hasStructuredQuestions =
-      (Array.isArray(payload.params.questions) && payload.params.questions.length > 0) ||
-      (Array.isArray(rawInput?.questions) && rawInput.questions.length > 0) ||
-      paramsToolCall?.name === "AskUserQuestion";
-    const effectiveRequestKind =
-      payload.kind ?? (hasStructuredQuestions ? "question" : undefined);
-    const nonAutoApprovable =
-      payload.nonAutoApprovable === true ||
-      effectiveRequestKind === "question" ||
-      hasStructuredQuestions;
-
-    if (!nonAutoApprovable && mode === "auto_all" && allowId) {
-      entry.activeTurnSink?.onAutoApproved?.({
-        id: payload.toolCall?.id,
-        title: payload.toolCall?.title,
-        kind: payload.toolCall?.kind,
-        optionId: allowId,
-      });
-      return { outcome: "selected", optionId: allowId };
-    }
-
-    if (
-      !nonAutoApprovable &&
-      mode === "auto_readonly" &&
-      isReadOnlyToolCall(payload.toolCall) &&
-      allowId
-    ) {
-      entry.activeTurnSink?.onAutoApproved?.({
-        id: payload.toolCall?.id,
-        title: payload.toolCall?.title,
-        kind: payload.toolCall?.kind,
-        optionId: allowId,
-      });
-      return { outcome: "selected", optionId: allowId };
-    }
-
-    if (!this.listener.onPermissionPrompt) {
-      return !nonAutoApprovable && allowId && mode !== "ask"
-        ? { outcome: "selected", optionId: allowId }
-        : { outcome: "cancelled" };
-    }
-
-    const decision = await this.requestInteractivePermission(entry, {
-      toolCall: payload.toolCall,
-      params: payload.params,
-      signal: payload.signal,
-      requestKind: effectiveRequestKind,
-      nonAutoApprovable,
-      securityWarning: payload.securityWarning,
-    });
-    if (decision.outcome === "selected") {
-      return {
-        outcome: "selected",
-        optionId: decision.optionId,
-        ...(decision.answers && Object.keys(decision.answers).length > 0
-          ? { answers: decision.answers }
-          : {}),
-      };
-    }
-    return { outcome: "cancelled" };
-  }
-
-  private async handleBeforeTerminalCreate(
-    entry: ManagedSession,
-    payload: TerminalCreateApprovalRequest,
-  ): Promise<TerminalCreateApprovalDecision> {
-    if (entry.record.approvalMode === "auto_all") {
-      return { allowed: true };
-    }
-    if (!this.listener.onPermissionPrompt) {
-      return {
-        allowed: false,
-        reason: "当前审批模式需要人工确认终端命令，但未启用交互审批",
-      };
-    }
-
-    const cmdDisplay = [payload.command, ...(payload.args ?? [])].join(" ").trim();
-    const shortCmd = cmdDisplay.length > 80 ? `${cmdDisplay.slice(0, 77)}...` : cmdDisplay;
-    const rawInput = {
-      command: payload.command,
-      ...(payload.args?.length ? { args: payload.args } : {}),
-      ...(payload.cwd ? { cwd: payload.cwd } : {}),
-      workspaceRoot: payload.workspaceRoot,
-    };
-
-    const outcome = await this.requestInteractivePermission(entry, {
-      toolCall: {
-        id: `term:${Date.now()}`,
-        title: `终端执行: ${shortCmd}`,
-        kind: "execute",
-      },
-      params: {
-        options: [{ optionId: "allow_once", kind: "allow_once", name: "✅ 允许执行" }],
-        toolCall: { rawInput },
-      },
-      signal: payload.signal,
-    });
-
-    return outcome.outcome === "selected" && outcome.optionId === "allow_once"
-      ? { allowed: true }
-      : { allowed: false, reason: "用户拒绝执行终端命令" };
-  }
-
-  private async handleElicitationRequest(
-    entry: ManagedSession,
-    payload: {
-      sessionId?: string;
-      requestId?: string | number;
-      mode: string;
-      message: string;
-      params: Record<string, unknown>;
-      signal: AbortSignal;
-    },
-  ): Promise<AcpElicitationResponse> {
-    this.repo.appendEventLog({
-      sessionId: entry.record.id,
-      kind: "elicitation_request",
-      summary: `${payload.mode || "unknown"}: ${payload.message}`.slice(0, 400),
-      payload: payload.params,
-    });
-
-    if (payload.signal.aborted) {
-      return { action: "cancel" };
-    }
-    if (!this.listener.onPermissionPrompt) {
-      return { action: "decline" };
-    }
-
-    const mode: "url" | "form" = payload.mode === "url" ? "url" : "form";
-    const url = typeof payload.params.url === "string" ? payload.params.url : undefined;
-    const elicitationId =
-      typeof payload.params.elicitationId === "string" ? payload.params.elicitationId : undefined;
-    const requestedSchema =
-      payload.params.requestedSchema && typeof payload.params.requestedSchema === "object"
-        ? (payload.params.requestedSchema as Record<string, unknown>)
-        : undefined;
-    const completeController = new AbortController();
-    let completedExternally = false;
-
-    if (elicitationId) {
-      entry.pendingElicitations.set(elicitationId, {
-        complete: () => {
-          completedExternally = true;
-          completeController.abort("elicitation_complete");
-        },
-      });
-    }
-
-    const combinedSignal = AbortSignal.any([payload.signal, completeController.signal]);
-    try {
-      const outcome = await this.requestInteractivePermission(entry, {
-        toolCall: {
-          id: elicitationId ? `elicit:${elicitationId}` : `elicit:${Date.now()}`,
-          title: mode === "url" ? "外部链接确认" : "表单信息确认",
-          kind: mode === "url" ? "elicitation_url" : "elicitation_form",
-        },
-        requestKind: "elicitation",
-        nonAutoApprovable: true,
-        params: {
-          options: [
-            { optionId: "accept", name: mode === "form" ? "✅ 提交表单" : "✅ 已完成 / 确认" },
-            { optionId: "decline", name: "🚫 拒绝" },
-          ],
-          elicitation: {
-            mode,
-            message: payload.message,
-            ...(url ? { url } : {}),
-            ...(elicitationId ? { elicitationId } : {}),
-            ...(requestedSchema ? { requestedSchema } : {}),
-          },
-          toolCall: {
-            rawInput: {
-              message: payload.message,
-              ...(url ? { url } : {}),
-              ...(elicitationId ? { elicitationId } : {}),
-            },
-          },
-        },
-        signal: combinedSignal,
-      });
-
-      if (completedExternally) return { action: "accept" };
-      if (outcome.outcome === "selected" && outcome.optionId === "accept") {
-        if (mode === "form" && outcome.formContent && Object.keys(outcome.formContent).length > 0) {
-          return { action: "accept", content: outcome.formContent };
-        }
-        return { action: "accept" };
-      }
-      if (outcome.outcome === "selected" && outcome.optionId === "decline") {
-        return { action: "decline" };
-      }
-      return { action: "cancel" };
-    } finally {
-      if (elicitationId) {
-        entry.pendingElicitations.delete(elicitationId);
-      }
-    }
-  }
-
-  private handleElicitationComplete(
-    entry: ManagedSession,
-    params: AcpElicitationCompleteNotification,
-  ): void {
-    this.repo.appendEventLog({
-      sessionId: entry.record.id,
-      kind: "elicitation_complete",
-      summary: params.elicitationId,
-      payload: params,
-    });
-    const waiter = entry.pendingElicitations.get(params.elicitationId);
-    if (waiter) {
-      entry.pendingElicitations.delete(params.elicitationId);
-      waiter.complete();
-    }
   }
 
   private setEntryConfigOptions(entry: ManagedSession, rawOptions: AcpConfigOption[]): void {

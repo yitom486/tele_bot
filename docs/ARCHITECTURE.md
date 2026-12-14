@@ -6,7 +6,7 @@
 
 ## 1. 系统定位：将 Telegram 打造为多层 AI Agent 交互平台
 
-`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.4.4` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
+`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.4.8` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
 
 | 优先级 | Telegram / Web 能力 | 典型应用场景 | 对应模块 |
 | :---: | :--- | :--- | :--- |
@@ -200,7 +200,7 @@ sequenceDiagram
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
-5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.4.4` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `1_800_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流；会话初始化时的配额探针采用短宽限窗口非阻塞后台回填，并经由 `src/shared/quota-format.ts` 统一格式化多池窗口与重置倒计时。
+5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.4.8` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `1_800_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流；会话初始化时的配额探针采用短宽限窗口非阻塞后台回填，并经由 `src/shared/quota-format.ts` 统一格式化多池窗口与重置倒计时。
 6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerUserId` 隔离推送），前端重连后在 `hello` 中收到进行中流状态和当前耗时。Mini App 的状态徽标本地刷新计时，思考或工具调用静默时无需重复推送完整快照。连接探活使用 `ping`/`pong`，长时间没有实际进展时由 `useTurnStalenessWatchdog` 校准后台状态。无论回合成功、被 `/stop` 中断或异常失败，结束路径均触发 `turn.finished`。
 
 ---
@@ -218,17 +218,21 @@ flowchart TD
     RESTORE --> CAPS["能力探测 · RuntimeCapabilities + 动态 configOptions"]
 
     CAPS --> TOOL["Agent 发起工具调用"]
-    TOOL --> MODE{"会话审批策略 · approval_mode"}
-    MODE -->|"auto_all 有意默认"| AUTO["pickAutoApproveOptionId 自动放行写文件与执行命令并写入工具轨迹"]
+    TOOL --> GUARD{"提问、交互确认、安全警告或禁止自动批准？"}
+    GUARD -->|"是"| ASK
+    GUARD -->|"否"| MODE{"会话审批策略 · approval_mode"}
+    MODE -->|"auto_all 有意默认"| AUTO["选择允许选项并写入工具轨迹"]
     MODE -->|"auto_readonly"| RO{"isReadOnlyToolCall?"}
     RO -->|"只读工具"| AUTO
-    RO -->|"写入 / 执行命令"| ASK["PermissionUiManager 发送 Inline Keyboard 弹窗 (绑定 AbortSignal)"]
+    RO -->|"写入 / 执行命令"| ASK["通过 Telegram 或 Mini App 请求人工审批"]
     MODE -->|"ask"| ASK
+    ASK -->|"无审批处理器或请求已取消"| CANCEL["取消或拒绝"]
     ASK -->|"用户点击允许 / 拒绝 / 超时中止"| ACP_RES["回传 ACP requestPermission 结果"]
 ```
 
 - **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-native`（原生 `codex app-server`，零 bunx 桥接）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
-- **能力感知默认 Code Mode（PTC）与可插拔 `pi-codemode` MCP 编排**：新会话通过 `session.defaultCodeMode: "on"` 默认请求 ACP 原生 PTC，仅当目标 Agent 在 `initialize` 中声明 `_meta.toolsMode.values` 含 `'ptc'` 时实际下发，未声明则零副作用忽略；`codex-acp` 可按需开启 `isolatedCodexCodeModeHome` 自动制备隔离的 `dataDir/codex-home` 启用 `code_mode = true`。同时 `SessionManager` 默认注入基于 `@earendil-works/pi-codemode` 与 `@modelcontextprotocol/{client,server}` 实现的 `CodemodeMcpProvider`（`src/adapters/codemode-mcp.adapter.ts` + `src/mcp/*`）：`orchestrationMode: "off"` 或无 MCP 时零开销直通；开启 `"read-only"` / `"full"` 后自动复用 `UpstreamMcpPool` 聚合多业务 MCP、按只读/写入注解拆分或全量收拢至独立 QuickJS-WASM 沙箱（支持 `searchTools` / `describeTool`、`store`/`load` 会话隔离与并发/超时保护），并通过回环 Bearer 鉴权 HTTP 代理 `tele_bot_mcp` 赋能包括 `antigravity-cli`、`claude`、`cursor-cli` 在内的全系运行时。
+- **能力感知默认 Code Mode（PTC）与可插拔 `pi-codemode` MCP 编排**：新会话通过 `session.defaultCodeMode: "on"` 默认请求 ACP 原生 PTC，仅当目标 Agent 在 `initialize` 中声明 `_meta.toolsMode.values` 含 `'ptc'` 时实际下发，未声明则零副作用忽略；`codex-native` 可按需开启 `isolatedCodexCodeModeHome` 自动制备隔离的 `dataDir/codex-home` 启用 `code_mode = true`。同时 `SessionManager` 默认注入基于 `@earendil-works/pi-codemode` 与 `@modelcontextprotocol/{client,server}` 实现的 `CodemodeMcpProvider`（`src/adapters/codemode-mcp.adapter.ts` + `src/mcp/*`）：`orchestrationMode: "off"` 或无 MCP 时零开销直通；开启 `"read-only"` / `"full"` 后自动复用 `UpstreamMcpPool` 聚合多业务 MCP、按只读/写入注解拆分或全量收拢至独立 QuickJS-WASM 沙箱（支持 `searchTools` / `describeTool`、`store`/`load` 会话隔离与并发/超时保护），并通过回环 Bearer 鉴权 HTTP 代理 `tele_bot_mcp` 赋能包括 `antigravity-cli`、`claude`、`cursor-cli` 在内的全系运行时。
+- `SessionManager` 为每个会话管理待审批请求及取消信号。`src/acp/session-permissions.ts` 在每次请求时读取当前审批策略，处理工具、终端和表单或 URL 确认。已取消的请求不进入自动审批，缺少允许选项的请求转人工处理。
 - **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话仍可通过 `/approval`、Widget 或 Mini App 改为 `auto_readonly` / `ask`。
 - **入站适配器的务实折中**：Telegram handlers / `PanelManager` 会直接调用 `SessionManager`（打开会话、改配置、鉴权、取运行时视图），而不全部经由入站端口；HTTP 路径则走用例端口。`AcpRuntimeAdapter` 本身仍将 `SessionManager` 适配为 `AgentRuntimePort`。
 - **优雅关闭保障**：进程收到 `SIGINT` / `SIGTERM` 时，`container.dispose()` 会依次停止 HTTP/WS 服务、清理 Mermaid 缓存资源、调用 `sessionManager.disposeAll()` 终止所有子进程并关闭 SQLite 连接。
