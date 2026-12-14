@@ -41,11 +41,13 @@ function hasQuestions(params: PermissionRequest["params"]): boolean {
 // Read the live session record on every request. Approval mode can change mid-turn.
 export function createSessionPermissionCallbacks({
   entry,
+  resources,
   repo,
   prompt,
   enableElicitation,
 }: {
   entry: SessionPermissionState;
+  resources: { readonly closed: boolean };
   repo: Pick<SessionRepositoryPort, "appendEventLog">;
   prompt?: PermissionPromptHandler;
   enableElicitation: boolean;
@@ -79,7 +81,7 @@ export function createSessionPermissionCallbacks({
   }
 
   const onPermissionRequest: Callbacks["onPermissionRequest"] = async (payload) => {
-    if (payload.signal?.aborted) return { outcome: "cancelled" };
+    if (resources.closed || payload.signal?.aborted) return { outcome: "cancelled" };
     const mode = entry.record.approvalMode;
     const requestKind = hasQuestions(payload.params) ? "question" : payload.kind;
     const nonAutoApprovable =
@@ -119,7 +121,7 @@ export function createSessionPermissionCallbacks({
   };
 
   const onBeforeTerminalCreate: Callbacks["onBeforeTerminalCreate"] = async (payload) => {
-    if (payload.signal?.aborted) return { allowed: false, reason: "终端请求已取消" };
+    if (resources.closed || payload.signal?.aborted) return { allowed: false, reason: "终端请求已取消" };
     if (entry.record.approvalMode === "auto_all") {
       return { allowed: true };
     }
@@ -158,6 +160,7 @@ export function createSessionPermissionCallbacks({
   };
 
   const onElicitationRequest: Callbacks["onElicitationRequest"] = async (payload) => {
+    if (resources.closed) return { action: "cancel" };
     repo.appendEventLog({
       sessionId: entry.record.id,
       kind: "elicitation_request",
@@ -236,13 +239,14 @@ export function createSessionPermissionCallbacks({
       }
       return { action: "cancel" };
     } finally {
-      if (elicitationId) {
+      if (elicitationId && !resources.closed) {
         entry.pendingElicitations.delete(elicitationId);
       }
     }
   };
 
   const onElicitationComplete: Callbacks["onElicitationComplete"] = (params) => {
+    if (resources.closed) return;
     repo.appendEventLog({
       sessionId: entry.record.id,
       kind: "elicitation_complete",

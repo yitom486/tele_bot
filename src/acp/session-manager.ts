@@ -15,7 +15,6 @@ import {
   type AcpHostCapabilities,
   type AcpListSessionsOptions,
   type AcpMcpHealthMonitor,
-  type AcpMcpProcessRestartInput,
   type AcpPromptContentBlock,
   type AcpRewindSessionOptions,
   type AcpSessionEvent,
@@ -33,10 +32,9 @@ import {
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
 import type {
   PromptAudioInput,
-  SessionMcpAttachment,
   SessionRecord,
 } from "../domain/models";
-import { mergeMcpServerLists } from "../domain/rules";
+import { SessionResources } from "./session-resources";
 import type {
   ListLocalSessionsPortResult,
   McpProviderPort,
@@ -183,7 +181,7 @@ interface ManagedSession extends SessionPermissionState {
   lastError?: string;
   activeTurnSink: TurnEventSink | null;
   handledUpdateRaws: WeakSet<object>;
-  mcpAttachments: SessionMcpAttachment[];
+  resources: SessionResources | null;
   connectLock: Promise<Result<SessionRuntimeView, AppError>> | null;
   intentionalDisconnect: boolean;
   awaitingAuth: boolean;
@@ -299,7 +297,7 @@ export class SessionManager {
         pendingPermissions: new Map(),
         pendingElicitations: new Map(),
         handledUpdateRaws: new WeakSet(),
-        mcpAttachments: [],
+        resources: null,
         connectLock: null,
         intentionalDisconnect: false,
         awaitingAuth: false,
@@ -377,30 +375,43 @@ export class SessionManager {
   }
 
   async openOrRestoreSession(sessionId: string): Promise<Result<SessionRuntimeView, AppError>> {
+    if (this.disposed) {
+      return { ok: false, error: { code: "INVALID_STATE", message: "会话管理器已关闭" } };
+    }
     const dbRecord = this.repo.getSessionById(sessionId);
     if (!dbRecord || dbRecord.archived) {
       return { ok: false, error: { code: "INVALID_STATE", message: "会话不存在或已归档" } };
     }
     const entry = this.getOrCreateManaged(dbRecord);
+    if (entry.connectLock) return entry.connectLock;
     if (entry.client?.isConnected && entry.handle) {
       entry.lastActivityAt = Date.now();
       return { ok: true, value: this.getRuntimeView(sessionId)! };
     }
-    if (entry.connectLock) {
-      return entry.connectLock;
-    }
 
-    // Refresh activity before slow cold starts (e.g. bunx codex-acp / claude) so health checks never reap an in-flight connect
     entry.lastActivityAt = Date.now();
-    entry.connectLock = this.connectAndOpenInternal(entry).finally(() => {
-      entry.connectLock = null;
-    });
-    return entry.connectLock;
+    const resources = new SessionResources();
+    const previous = this.releaseConnection(entry, "reconnecting");
+    entry.resources = resources;
+    const opening = previous
+      .then(() => this.connectAndOpenInternal(entry, resources))
+      .catch(async (error: unknown) => {
+        if (entry.resources === resources) await this.releaseConnection(entry, "connect failed");
+        throw error;
+      })
+      .finally(() => {
+        if (entry.connectLock === opening) entry.connectLock = null;
+      });
+    entry.connectLock = opening;
+    return opening;
   }
 
   private async connectAndOpenInternal(
     entry: ManagedSession,
+    resources: SessionResources,
   ): Promise<Result<SessionRuntimeView, AppError>> {
+    const cancelled = { ok: false, error: { code: "CANCELLED", message: "连接已取消" } } as const;
+    if (resources.closed) return cancelled;
     const record = entry.record;
     const override = this.config.runtimes.overrides[record.runtimeId];
     const runtimeInfo = resolveRuntimeInfo(record.runtimeId, override);
@@ -410,20 +421,13 @@ export class SessionManager {
       return { ok: false, error: { code: "INVALID_ARGUMENT", message: msg } };
     }
 
-    if (entry.client) {
-      entry.intentionalDisconnect = true;
-      try {
-        await entry.client.disconnect("reconnecting");
-      } catch {
-        // ignore
-      }
-      entry.client = null;
-      entry.handle = null;
-    }
-    await this.disposeSessionMcpAttachments(entry);
-
-    const sessionMcp = await this.resolveSessionMcp(entry);
-    entry.mcpAttachments = sessionMcp.attachments;
+    const sessionMcp = await resources.resolveMcp({
+      record,
+      providers: this.mcpProviders,
+      config: this.config,
+      repo: this.repo,
+    });
+    if (resources.closed) return cancelled;
 
     let extraCodexEnv: Record<string, string | undefined> | undefined;
     if (
@@ -438,6 +442,7 @@ export class SessionManager {
         });
         extraCodexEnv = { CODEX_HOME: provisioned.home };
       } catch (err) {
+        if (resources.closed) return cancelled;
         this.repo.appendEventLog({
           sessionId: record.id,
           kind: "acp:warn",
@@ -449,6 +454,7 @@ export class SessionManager {
       }
     }
 
+    if (resources.closed) return cancelled;
     entry.intentionalDisconnect = false;
     const enableElicitation =
       Boolean(this.listener.onPermissionPrompt) || Boolean(override?.hostCapabilities?.elicitation);
@@ -499,6 +505,7 @@ export class SessionManager {
       ...(effectiveHostCapabilities ? { hostCapabilities: effectiveHostCapabilities } : {}),
       callbacks: {
         onStatusChange: (status, detail) => {
+          if (resources.closed && (status !== "disconnected" || entry.resources)) return;
           if (status === "error" && detail) {
             entry.lastError = detail;
             this.repo.appendEventLog({
@@ -528,6 +535,7 @@ export class SessionManager {
           }
         },
         onStderrLine: (line) => {
+          if (resources.closed) return;
           if (/error|fatal|unauthorized/i.test(line)) {
             this.repo.appendEventLog({
               sessionId: record.id,
@@ -537,6 +545,7 @@ export class SessionManager {
           }
         },
         onLog: (level, message, meta) => {
+          if (resources.closed) return;
           if (level === "warn" || level === "error" || message.startsWith("mcp.recovery.")) {
             this.repo.appendEventLog({
               sessionId: record.id,
@@ -548,23 +557,30 @@ export class SessionManager {
         },
         ...createSessionPermissionCallbacks({
           entry,
+          resources,
           repo: this.repo,
           prompt: this.listener.onPermissionPrompt,
           enableElicitation,
         }),
         ...(sessionMcp.onColdRestart ? { onMcpColdRestart: sessionMcp.onColdRestart } : {}),
-        onSessionEvent: (event) => this.handleSessionEvent(entry, event),
-        onSessionUpdate: (params) => this.handleSessionUpdate(entry, params),
+        onSessionEvent: (event) => {
+          if (!resources.closed) this.handleSessionEvent(entry, event);
+        },
+        onSessionUpdate: (params) => {
+          if (!resources.closed) this.handleSessionUpdate(entry, params);
+        },
       },
     });
 
     entry.client = client;
     const connectRes = await client.connect();
+    if (resources.closed) {
+      if (client.isConnected) await client.disconnect("closed").catch(() => undefined);
+      return cancelled;
+    }
     if (!connectRes.ok) {
       entry.lastError = formatAcpErrorWithGuidance(connectRes.error);
-      await client.disconnect("connect failed").catch(() => undefined);
-      await this.disposeSessionMcpAttachments(entry);
-      entry.client = null;
+      await this.releaseConnection(entry, "connect failed");
       return { ok: false, error: connectRes.error };
     }
 
@@ -582,6 +598,7 @@ export class SessionManager {
       suppressReplayUpdates: true,
     });
 
+    if (resources.closed) return cancelled;
     if (!sessionRes.ok) {
       const formattedError = formatAcpErrorWithGuidance(sessionRes.error);
       entry.lastError = formattedError;
@@ -597,11 +614,7 @@ export class SessionManager {
         entry.capabilities = preCaps;
         entry.quota = null;
         entry.awaitingAuth = true;
-        entry.intentionalDisconnect = true;
-        await client.disconnect("auth required").catch(() => undefined);
-        await this.disposeSessionMcpAttachments(entry);
-        entry.client = null;
-        entry.handle = null;
+        await this.releaseConnection(entry, "auth required");
         void this.listener.onAsyncAlert?.({
           sessionId: record.id,
           kind: "auth_required",
@@ -611,6 +624,7 @@ export class SessionManager {
         void this.listener.onConfigOrMetaChanged?.(record.id);
       } else {
         entry.awaitingAuth = false;
+        await this.releaseConnection(entry, "connect failed");
       }
       return { ok: false, error: sessionRes.error };
     }
@@ -651,6 +665,7 @@ export class SessionManager {
             cfgVal,
             { runtimeId: record.runtimeId },
           );
+          if (resources.closed) return cancelled;
           if (applied.ok) {
             this.setEntryConfigOptions(entry, applied.updatedOptions);
           }
@@ -687,6 +702,7 @@ export class SessionManager {
       }),
     ]);
 
+    if (resources.closed) return cancelled;
     if (quota) {
       entry.quota = quota;
     } else {
@@ -1594,14 +1610,7 @@ export class SessionManager {
   }
 
   async reconnectSession(sessionId: string): Promise<Result<SessionRuntimeView, AppError>> {
-    const entry = this.managed.get(sessionId);
-    if (entry?.client) {
-      entry.intentionalDisconnect = true;
-      this.abortPendingPermissions(entry);
-      await entry.client.disconnect("manual reconnect").catch(() => undefined);
-      entry.client = null;
-      entry.handle = null;
-    }
+    await this.disconnectSession(sessionId, "manual reconnect");
     return this.openOrRestoreSession(sessionId);
   }
 
@@ -1638,92 +1647,18 @@ export class SessionManager {
     return affected;
   }
 
-  private async disposeSessionMcpAttachments(entry: ManagedSession): Promise<void> {
-    if (entry.mcpAttachments.length === 0) return;
-    const attachments = entry.mcpAttachments;
-    entry.mcpAttachments = [];
-    await Promise.allSettled(attachments.map((att) => att.dispose?.()));
-  }
-
-  private async resolveSessionMcp(entry: ManagedSession): Promise<{
-    attachments: SessionMcpAttachment[];
-    mcpServers: Record<string, unknown>[];
-    mcpHealth?: AcpMcpHealthMonitor;
-    onColdRestart?: (input: AcpMcpProcessRestartInput) => Promise<void>;
-  }> {
-    const record = entry.record;
-    const override = this.config.runtimes.overrides[record.runtimeId];
-    if (this.mcpProviders.length === 0) {
-      return {
-        attachments: [],
-        mcpServers: mergeMcpServerLists(this.config.mcp.servers, override?.mcpServers ?? []),
-      };
-    }
-
-    const attachments: SessionMcpAttachment[] = [];
-    const serverLists: Array<ReadonlyArray<Record<string, unknown>>> = [];
-    let mcpHealth: AcpMcpHealthMonitor | undefined;
-    let healthWarned = false;
-    const coldRestartHandlers: Array<(input: unknown) => Promise<void>> = [];
-
-    const ctx = {
-      session: record,
-      runtimeId: record.runtimeId,
-      workspaceRoot: record.workspaceRoot,
-      codeMode: record.codeMode,
-      orchestrationMode: this.config.mcp.orchestrationMode,
-    };
-
-    for (const provider of this.mcpProviders) {
-      try {
-        const attachment = await provider.resolveForSession(ctx);
-        if (!attachment) continue;
-        attachments.push(attachment);
-        if (attachment.mcpServers.length > 0) {
-          serverLists.push(attachment.mcpServers);
-        }
-        if (attachment.mcpHealth) {
-          if (!mcpHealth) {
-            mcpHealth = attachment.mcpHealth as AcpMcpHealthMonitor;
-          } else if (!healthWarned) {
-            healthWarned = true;
-            this.repo.appendEventLog({
-              sessionId: record.id,
-              kind: "mcp:warn",
-              summary: `Multiple MCP health monitors returned; keeping first monitor and ignoring monitor from ${provider.id}`,
-            });
-          }
-        }
-        if (attachment.onColdRestart) {
-          coldRestartHandlers.push(attachment.onColdRestart);
-        }
-      } catch (err) {
-        this.repo.appendEventLog({
-          sessionId: record.id,
-          kind: "mcp:error",
-          summary: `MCP provider ${provider.id} failed: ${err instanceof Error ? err.message : String(err)}`.slice(
-            0,
-            400,
-          ),
-        });
-      }
-    }
-
-    const mcpServers =
-      serverLists.length > 0
-        ? mergeMcpServerLists(...serverLists)
-        : mergeMcpServerLists(this.config.mcp.servers, override?.mcpServers ?? []);
-
-    const onColdRestart =
-      coldRestartHandlers.length > 0
-        ? async (input: AcpMcpProcessRestartInput) => {
-            for (const fn of coldRestartHandlers) {
-              await fn(input);
-            }
-          }
-        : undefined;
-
-    return { attachments, mcpServers, mcpHealth, onColdRestart };
+  private async releaseConnection(
+    entry: ManagedSession,
+    reason: string,
+    options?: AcpDisconnectOptions,
+  ): Promise<void> {
+    const { client, resources } = entry;
+    entry.intentionalDisconnect = true;
+    entry.client = null;
+    entry.handle = null;
+    entry.resources = null;
+    this.abortPendingPermissions(entry);
+    await resources?.close(client, reason, options);
   }
 
   async disconnectSession(
@@ -1733,14 +1668,8 @@ export class SessionManager {
   ): Promise<void> {
     const entry = this.managed.get(sessionId);
     if (!entry) return;
-    entry.intentionalDisconnect = true;
-    this.abortPendingPermissions(entry);
-    if (entry.client) {
-      await entry.client.disconnect(reason, options).catch(() => undefined);
-      entry.client = null;
-      entry.handle = null;
-    }
-    await this.disposeSessionMcpAttachments(entry);
+    entry.connectLock = null;
+    await this.releaseConnection(entry, reason, options);
   }
 
   async archiveSession(sessionId: string): Promise<void> {
@@ -1776,9 +1705,7 @@ export class SessionManager {
       if (!entry.client) continue;
 
       if (!entry.client.isConnected && entry.client.currentStatus !== "connecting") {
-        entry.handle = null;
-        entry.client = null;
-        await this.disposeSessionMcpAttachments(entry);
+        await this.releaseConnection(entry, "closed");
         if (this.config.notifications.notifyOnDisconnect) {
           void this.listener.onAsyncAlert?.({
             sessionId,
