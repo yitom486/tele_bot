@@ -31,6 +31,17 @@ function makeTurn(index: number, overrides: Partial<FakeTurn> = {}): FakeTurn {
 }
 
 describe("mergeBootstrapTurns", () => {
+  test("a delayed progress snapshot cannot replace a final reply received over WebSocket", () => {
+    const partial = { id: "turn", phase: "answering", answerMarkdown: "重视产品体验、可" };
+    for (const phase of ["done", "stopped", "error", "interrupted"]) {
+      const final = { ...partial, phase, answerMarkdown: "重视产品体验、可维护性。" };
+      const shorter = { ...final, answerMarkdown: "最终版" };
+      expect(mergeBootstrapTurns([final], [partial])).toEqual([final]);
+      expect(mergeBootstrapTurns([partial], [shorter])).toEqual([shorter]);
+      expect(mergeBootstrapTurns([shorter], [partial])).toEqual([shorter]);
+    }
+  });
+
   test("returns incoming turns directly on cold cache", () => {
     const incoming = [makeTurn(30), makeTurn(29), makeTurn(28)];
     expect(mergeBootstrapTurns(undefined, incoming)).toBe(incoming);

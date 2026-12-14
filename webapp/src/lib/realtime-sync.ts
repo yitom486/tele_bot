@@ -11,7 +11,19 @@ export interface MergeableTurnLike {
   errorMessage?: string | null;
 }
 
+export function isTurnInProgress(phase: string | undefined): boolean {
+  return phase === "thinking" || phase === "tooling" || phase === "answering";
+}
+
+function isFinalPhase(phase: string | undefined): boolean {
+  return phase === "done" || phase === "stopped" || phase === "interrupted" || phase === "error";
+}
+
 function shouldPreferIncomingTurn<T extends MergeableTurnLike>(prev: T, next: T): boolean {
+  // HTTP can finish after turn_finished. Progress and final records share the same id
+  // and createdAt, and a final answer may be shorter than the streaming draft.
+  if (isFinalPhase(prev.phase) && isTurnInProgress(next.phase)) return false;
+  if (isTurnInProgress(prev.phase) && isFinalPhase(next.phase)) return true;
   const prevUpdated = prev.updatedAt ?? 0;
   const nextUpdated = next.updatedAt ?? 0;
   if (nextUpdated > prevUpdated) return true;

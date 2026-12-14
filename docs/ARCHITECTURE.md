@@ -253,6 +253,7 @@ flowchart TD
 - **按需加载视图与 Markdown**。窄屏在打开会话页时加载 `SessionsPanel`，桌面布局直接挂载侧栏。`ControlsPanel`、`WorkspaceExplorer`、`WorkspaceTerminal` 仍按需加载。空会话不预热 `StreamdownRenderer`，首次渲染正文时加载渲染器，代码、数学公式与 Mermaid 插件按语法加载。
 - **长对话定位**。消息列表按纵向顺序排列。`MessageScroller` 用二分查找定位视口锚点和当前问题，单次遍历匹配问题与回答。导航预览按消息节点缓存短文本，正文变化时清除对应缓存。
 - **历史 Markdown 渲染**。支持 `contentvisibilityautostatechange` 的浏览器会保留消息节点和已测量高度，将远离视口的旧回答切换为文本，返回视口附近时重新挂载 Streamdown。正在生成的回答和最近 16 条消息保持渲染，已挂载的 Mermaid 控件与文件操作栏也会保留。不支持该事件的 WebView 沿用完整渲染。
+- **回复完整性**。合并同一回合的 HTTP 历史和实时消息时，已结束的记录优先于生成中的草稿。当前阅读器在 WebSocket 握手后发现最新历史仍在生成、却没有匹配的实时流时，会重新读取一次历史，补回首次连接前错过的完成通知。
 - **历史缓存**。最近三个会话的阅读器保持挂载，保留已加载的分页。每个阅读器按回合对象复用消息转换结果，切换会话或附件来源后重新生成。`webapp/src/lib/history-cache.ts` 将无人订阅的 TanStack Query 历史缓存限制为最近八个会话，每个最多保留最新 30 轮。迟到的分页响应不能重建已淘汰的缓存或跳过缺失页。此策略不修改 SQLite 记录。
 - **工作区文件预览与多级导航**：使用 `@tanstack/markdown` 渲染工作区 Markdown（支持源码切换、相对路径链接跳转、语法高亮、以及关闭按钮 / `Esc` / Telegram `BackButton` 多级退回）；
 - **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()` / 回落直发当前对话。

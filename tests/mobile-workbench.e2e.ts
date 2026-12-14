@@ -142,6 +142,71 @@ async function exerciseComposer(page: Page, distDir: string, offlineHandoff: boo
   }
 }
 
+async function exerciseMissedFinish(page: Page, distDir: string) {
+  const h = await createIntegrationHarness({ distDir });
+  const connect = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const suffix = "维护性和长期运行可靠性。";
+  try {
+    await page.route("**/*", (route) =>
+      new URL(route.request().url()).origin === h.baseUrl ? route.continue() : route.abort(),
+    );
+    // The answer finishes after HTTP bootstrap but before this WebView subscribes.
+    await page.routeWebSocket(/\/ws(?:\?|$)/, async (client) => {
+      await connect.promise;
+      const server = client.connectToServer();
+      server.onMessage(async (frame) => {
+        if (typeof frame === "string") {
+          const event = JSON.parse(frame);
+          // For the next live turn, hold back the last chunk and the completion together.
+          if (event.type === "turn_finished" || event.payload?.answerDelta === suffix) {
+            await finish.promise;
+          }
+        }
+        client.send(frame);
+      });
+    });
+    await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+    const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
+    const save = (phase: "answering" | "done", answer: string) =>
+      h.container.repo.saveTurnRecord({
+        id: "missed-finish", sessionId: session.id, userPrompt: "项目建议",
+        answerMarkdown: answer, segments: [{ type: "text", id: "last", text: answer }],
+        thoughtText: "", tools: [], plan: [], modelLabel: "mock", thinkingLabel: "", modeLabel: "",
+        phase, elapsedSec: 1,
+      });
+    const prefix = "重视产品体验、可";
+    const complete = prefix + suffix;
+    save("answering", prefix);
+    await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
+    const reply = page.locator('[data-from="assistant"] .tele-streamdown p');
+    await reply.filter({ hasText: prefix }).waitFor({ timeout: 5000 });
+    save("done", complete);
+    connect.resolve();
+    await page.getByText(complete, { exact: true }).waitFor({ timeout: 4000 });
+    assert.equal(await reply.last().textContent(), complete);
+    console.log("PASS mobile reply: recovered a finish missed before the first WebSocket hello");
+
+    const next = "第二轮建议继续重视产品体验、可";
+    h.acp.nextScript = {
+      toolCall: { id: "check", title: "检查", kind: "read" },
+      answerChunks: ["| 项目 | 结果 |\n| --- | --- |\n| 检查 | 完成 |\n\n", next, suffix],
+    };
+    await page.getByRole("textbox", { name: "Message input" }).fill("再检查一次");
+    await page.getByRole("button", { name: "Send message" }).tap();
+    await page.getByText(next, { exact: true }).waitFor({ timeout: 5000 });
+    finish.resolve();
+    await page.getByText(next + suffix, { exact: true }).waitFor({ timeout: 5000 });
+    await page.getByRole("button", { name: "Stop generating" }).waitFor({ state: "hidden", timeout: 5000 });
+    assert.equal(await reply.last().textContent(), next + suffix);
+    console.log("PASS mobile reply: visible streaming prefix replaced by final paragraph");
+  } finally {
+    connect.resolve();
+    finish.resolve();
+    await h.dispose();
+  }
+}
+
 async function exerciseHistory(page: Page, distDir: string) {
   const h = await createIntegrationHarness({ distDir });
   const errors: string[] = [];
@@ -214,6 +279,11 @@ try {
   const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
   const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
   try {
+    const missedFinishPage = await browser.newPage({
+      viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
+    });
+    await exerciseMissedFinish(missedFinishPage, distDir);
+    await missedFinishPage.close();
     const historyPage = await browser.newPage({
       viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
     });

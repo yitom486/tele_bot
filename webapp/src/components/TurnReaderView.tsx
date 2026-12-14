@@ -37,6 +37,7 @@ import {
   extractTurnPlan,
 } from "@/lib/pending-question";
 import { haptic } from "@/lib/platform";
+import { isTurnInProgress } from "@/lib/realtime-sync";
 import {
   buildAssistantContent,
   toCompleteAttachments,
@@ -281,6 +282,18 @@ export function TurnReaderView({
   useTurnStalenessWatchdog(isActive ? sessionId : null, liveStream, clearLiveStream);
 
   const allTurns = turnsQuery.data ?? [];
+  // A turn may finish between the HTTP snapshot and the first socket hello.
+  // Reconcile once per unmatched turn, regardless of which snapshot arrives first.
+  const head = allTurns[0];
+  const hasMatchingStream = liveStream && (!liveStream.turnId || liveStream.turnId === head?.id);
+  const unmatchedTurnId =
+    isActive && wsConnected && !hasMatchingStream && isTurnInProgress(head?.phase) ? head.id : null;
+  const refetchTurns = turnsQuery.refetch;
+  useEffect(() => {
+    // An in-flight history read may itself predate the handshake.
+    if (unmatchedTurnId) void refetchTurns();
+  }, [unmatchedTurnId, refetchTurns]);
+
   const visibleTurns = useMemo(() => {
     if (expandedInitialWindow || allTurns.length <= INITIAL_PROGRESSIVE_TURNS) {
       return allTurns;

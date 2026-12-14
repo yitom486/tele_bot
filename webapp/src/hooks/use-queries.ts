@@ -70,13 +70,18 @@ export function useBootstrap(preferredSessionId?: string | null) {
       const res = await api.bootstrap(initialSessionRef.current);
       connection.configure(res.routing);
       qc.setQueryData<SessionSummary[]>(["sessions"], res.sessions);
+      let cachedTurns = res.initialTurns;
       if (res.initialSessionId && res.initialTurns) {
         const incomingTurns = res.initialTurns;
         const merged = qc.setQueryData<NonNullable<BootstrapResponse["initialTurns"]>>(
           ["session-turns", res.initialSessionId],
           (prev) => mergeBootstrapTurns(prev, incomingTurns),
         );
-        if (merged) writeCachedSessionTurns(res.initialSessionId, merged);
+        if (merged) {
+          writeCachedSessionTurns(res.initialSessionId, merged);
+          // Persist the reconciled window too, so a reload cannot revive an older draft.
+          cachedTurns = merged;
+        }
       }
       if (res.initialSessionId && res.initialSessionState) {
         qc.setQueryData(["session-state", res.initialSessionId], res.initialSessionState);
@@ -100,7 +105,7 @@ export function useBootstrap(preferredSessionId?: string | null) {
           store.upsertPendingPermission(p);
         }
       }
-      writeBootCache(res);
+      writeBootCache({ ...res, initialTurns: cachedTurns });
       return res;
     },
     initialData: () => {
