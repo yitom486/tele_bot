@@ -419,7 +419,7 @@ export interface MediaExportUseCases {
       }
     | { ok: false; status: 400 | 403 | 404 | 503; error: string }
   >;
-  getDownloadArtifact(token: string): { data: Buffer; fileName: string; mimeType: string } | null;
+  getDownloadArtifact(token: string, userId?: string): { data: Buffer; fileName: string; mimeType: string } | null;
 }
 
 export interface TerminalAttachSink {

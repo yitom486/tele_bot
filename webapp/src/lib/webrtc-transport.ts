@@ -507,6 +507,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       ...normalizeHeaders(init.headers),
     };
     const bodyBytes = await serializeRequestBody(init.body);
+    if (init.signal?.aborted) throw init.signal.reason;
 
     return new Promise<Response>((resolve, reject) => {
       const timeoutMs = method === "GET" ? 15_000 : 30_000;

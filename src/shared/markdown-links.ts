@@ -134,9 +134,32 @@ export function formatLocalFileLink(
 }
 
 export interface ReferencedWorkspaceFile {
+  imageAlt?: string;
   relPath: string;
   fileName: string;
   lineRange: string | null;
+}
+
+/** Undefined leaves web URLs to Streamdown. Null means a local path outside the workspace. */
+export function resolveWorkspaceReference(
+  url: string, workspaceRoot?: string, image = false,
+): ReferencedWorkspaceFile | null | undefined {
+  if (!url || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(url) && !isLocalPathOrFileUrl(url)) {
+    return undefined;
+  }
+  const root = normalizeSlashPath(workspaceRoot ?? "");
+  const ref = extractLocalFileRef(url);
+  let relPath = ref.decodedPath;
+  if (root && relPath.startsWith(root + "/")) {
+    relPath = relPath.slice(root.length + 1);
+  } else if (relPath.startsWith("./")) {
+    relPath = relPath.slice(2);
+  } else if (!image || isLocalFileUrl(url)) {
+    return null;
+  }
+  if (!relPath || /^(?:\/|[a-z]:)/i.test(relPath) || relPath.includes("\0") ||
+      relPath.split("/").some((part) => !part || part === "." || part === "..")) return null;
+  return { relPath, fileName: ref.basename, lineRange: ref.lineRange };
 }
 
 /**
@@ -146,10 +169,9 @@ export interface ReferencedWorkspaceFile {
 export function extractWorkspaceFileLinks(
   markdown: string,
   workspaceRoot?: string,
-  maxItems = 6,
+  maxItems = 12,
 ): ReferencedWorkspaceFile[] {
   if (!markdown || !markdown.includes("](")) return [];
-  const normRoot = workspaceRoot ? normalizeSlashPath(workspaceRoot) : "";
   const seen = new Set<string>();
   const results: ReferencedWorkspaceFile[] = [];
 
@@ -177,31 +199,19 @@ export function extractWorkspaceFileLinks(
       return prev === "[" && next === "](" ? span : "";
     });
 
-    for (const match of withoutInlineCode.matchAll(/(?<!!)\[[^\]]+\]\(([^)\s]+)\)/g)) {
-      const url = match[1] ?? "";
-      if (!isLocalPathOrFileUrl(url)) continue;
-      const ref = extractLocalFileRef(url);
-      if (!ref.decodedPath || !ref.basename) continue;
-
-      let relPath = "";
-      if (normRoot && ref.decodedPath.startsWith(`${normRoot}/`)) {
-        relPath = ref.decodedPath.slice(normRoot.length + 1);
-      } else if (/^\.\//.test(ref.decodedPath)) {
-        relPath = ref.decodedPath.replace(/^\.\//, "");
-      } else {
+    for (const match of withoutInlineCode.matchAll(/(!?)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+      const file = resolveWorkspaceReference(match[2]!, workspaceRoot, match[1] === "!");
+      if (!file) continue;
+      if (match[1] === "!") {
+        file.imageAlt = match[0].slice(2, match[0].indexOf("](")) || file.fileName;
+      }
+      if (seen.has(file.relPath)) {
+        const first = results.find((item) => item.relPath === file.relPath);
+        if (file.imageAlt && first && !first.imageAlt) first.imageAlt = file.imageAlt;
         continue;
       }
-
-      if (!relPath || relPath.startsWith("..") || relPath.includes("/../") || relPath.endsWith("/")) {
-        continue;
-      }
-      if (seen.has(relPath)) continue;
-      seen.add(relPath);
-      results.push({
-        relPath,
-        fileName: ref.basename,
-        lineRange: ref.lineRange,
-      });
+      seen.add(file.relPath);
+      results.push(file);
       if (results.length >= maxItems) {
         return results;
       }

@@ -12,6 +12,7 @@ import {
 } from "streamdown";
 import type { MermaidExportFormat } from "@shared/contracts";
 import { extractWorkspaceFileLinks, type ReferencedWorkspaceFile } from "@shared/markdown-links";
+import { ReaderImage, ReaderImageContext } from "./ReaderImage";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { createStreamdownMarkdownNormalizer } from "@/lib/markdown-preprocess";
@@ -20,7 +21,8 @@ import {
   createStreamdownMermaidConfig,
   formatPeleCssVars,
 } from "@/lib/mermaid-config";
-import { haptic, triggerPlatformDownload } from "@/lib/platform";
+import { useMediaDownload } from "@/hooks/use-media-download";
+import { haptic } from "@/lib/platform";
 import { useSessionState } from "@/hooks/use-queries";
 import { useSmoothStreamText } from "@/hooks/use-smooth-stream-text";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -31,6 +33,7 @@ const ReferencedWorkspaceFilesBar = memo(function ReferencedWorkspaceFilesBar({
   files: ReferencedWorkspaceFile[];
 }) {
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
+  const download = useMediaDownload(selectedSessionId);
   const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const setOpenFilePath = useWorkbenchStore((s) => s.setOpenFilePath);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -63,23 +66,12 @@ const ReferencedWorkspaceFilesBar = memo(function ReferencedWorkspaceFilesBar({
           deliverToChat,
         });
         if (deliverToChat) {
+          if (!res.sentToChat) throw new Error("未收到对话投递确认");
           haptic("success");
           showFeedback(file.relPath, "已发至对话");
           return;
         }
-        const dl = await triggerPlatformDownload(res.downloadUrl, res.fileName);
-        if (!dl.ok && dl.method === "unsupported") {
-          await api.exportWorkspaceFile({
-            sessionId: selectedSessionId,
-            path: file.relPath,
-            deliverToChat: true,
-          });
-          haptic("success");
-          showFeedback(file.relPath, "已发至对话");
-          return;
-        }
-        haptic("success");
-        showFeedback(file.relPath, dl.method === "telegram" ? "下载中" : "已保存");
+        showFeedback(file.relPath, await download(res));
       } catch (err) {
         haptic("error");
         showFeedback(file.relPath, err instanceof Error ? err.message : "导出失败", true);
@@ -87,7 +79,7 @@ const ReferencedWorkspaceFilesBar = memo(function ReferencedWorkspaceFilesBar({
         setBusyKey(null);
       }
     },
-    [busyKey, selectedSessionId, showFeedback],
+    [busyKey, download, selectedSessionId, showFeedback],
   );
 
   if (!selectedSessionId || files.length === 0) return null;
@@ -225,6 +217,7 @@ const streamingAnimation = {
 const MERMAID_ACTIONS = '[data-streamdown="mermaid-block-actions"]';
 
 const streamdownComponents = {
+  img: ReaderImage,
   code: function StreamingCode(props: React.ComponentProps<typeof defaultComponents.code>) {
     const incomplete = useIsCodeFenceIncomplete();
     if (incomplete && props.className?.split(/\s+/).includes("language-mermaid")) {
@@ -336,6 +329,7 @@ const MermaidExportControl: FC<{
   disabled: boolean;
 }> = ({ blockEl, source, index, isDark, disabled }) => {
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
+  const download = useMediaDownload(selectedSessionId);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -382,30 +376,13 @@ const MermaidExportControl: FC<{
         });
 
         if (deliverToChat) {
+          if (!res.sentToChat) throw new Error("未收到对话投递确认");
           haptic("success");
           showTempFeedback("已发至对话");
           return;
         }
 
-        const dl = await triggerPlatformDownload(res.downloadUrl, res.fileName);
-        if (!dl.ok && dl.method === "unsupported" && selectedSessionId) {
-          await api.exportMermaid({
-            format,
-            source,
-            svg,
-            theme,
-            backgroundColor,
-            fileName: baseName,
-            sessionId: selectedSessionId,
-            deliverToChat: true,
-          });
-          haptic("success");
-          showTempFeedback("已发至对话");
-          return;
-        }
-
-        haptic("success");
-        showTempFeedback(dl.method === "telegram" ? "下载中" : "已保存");
+        showTempFeedback(await download(res));
       } catch (err) {
         haptic("error");
         showTempFeedback(err instanceof Error ? err.message : "导出失败", true);
@@ -413,7 +390,7 @@ const MermaidExportControl: FC<{
         setBusy(false);
       }
     },
-    [busy, source, blockEl, index, isDark, selectedSessionId, showTempFeedback],
+    [busy, download, source, blockEl, index, isDark, selectedSessionId, showTempFeedback],
   );
 
   return (
@@ -507,7 +484,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
   const resolvedWorkspaceRoot = workspaceRootProp ?? sessionView?.record.workspaceRoot;
   const [mounts, setMounts] = useState<MermaidMountTarget[]>([]);
   const [, setPluginEpoch] = useState(0);
-  const [normalize] = useState(() => createStreamdownMarkdownNormalizer());
+  const normalize = useMemo(() => createStreamdownMarkdownNormalizer(resolvedWorkspaceRoot), [resolvedWorkspaceRoot]);
   const [isDark, setIsDark] = useState(() =>
     typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : true,
   );
@@ -529,6 +506,9 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     () => (mayHaveFileLinks ? extractWorkspaceFileLinks(markdown, resolvedWorkspaceRoot) : []),
     [mayHaveFileLinks, markdown, resolvedWorkspaceRoot],
   );
+  const imageContext = useMemo(() => ({
+    sessionId: selectedSessionId, root: resolvedWorkspaceRoot, files: referencedFiles, isStreaming,
+  }), [selectedSessionId, resolvedWorkspaceRoot, referencedFiles, isStreaming]);
   const mermaidSources = useMemo(
     () => extractMermaidSources(markdown.includes("\r\n") ? markdown.replaceAll("\r\n", "\n") : markdown),
     [markdown],
@@ -662,22 +642,24 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
 
   return (
     <div ref={wrapperRef} className="tele-streamdown min-w-0 max-w-full">
-      <Streamdown
-        mode={isStreaming || everStreamedRef.current ? "streaming" : "static"}
-        isAnimating={isStreaming}
-        animated={isStreaming ? streamingAnimation : false}
-        components={streamdownComponents}
-        caret={undefined}
-        parseIncompleteMarkdown={isStreaming}
-        plugins={activePlugins}
-        rehypePlugins={streamdownRehypePlugins}
-        controls={streamdownControls}
-        mermaid={mermaidOptions}
-        shikiTheme={shikiTheme}
-        className={className ?? "text-sm leading-relaxed"}
-      >
-        {normalized}
-      </Streamdown>
+      <ReaderImageContext.Provider value={imageContext}>
+        <Streamdown
+          mode={isStreaming || everStreamedRef.current ? "streaming" : "static"}
+          isAnimating={isStreaming}
+          animated={isStreaming ? streamingAnimation : false}
+          components={streamdownComponents}
+          caret={undefined}
+          parseIncompleteMarkdown={isStreaming}
+          plugins={activePlugins}
+          rehypePlugins={streamdownRehypePlugins}
+          controls={streamdownControls}
+          mermaid={mermaidOptions}
+          shikiTheme={shikiTheme}
+          className={className ?? "text-sm leading-relaxed"}
+        >
+          {normalized}
+        </Streamdown>
+      </ReaderImageContext.Provider>
 
       {mounts.map((m) => {
         const src = mermaidSources[m.index];

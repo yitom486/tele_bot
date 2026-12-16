@@ -33,6 +33,8 @@
   - **可选直连与 WebRTC P2P**。支持配置 `webapp.directOrigins`（`lan` / `tailscale`）以及可选内置 Go `pion/webrtc` Sidecar（`webapp.webrtc.enabled: true`），优先局域网，其余线路按延迟优选。点顶部网络状态可查看心跳、故障原因与重试倒计时。支持 ICE 重启和自动回退，请保留用于页面加载和信令协商的公网入口。详见[接入与回退步骤](./docs/OPERATIONS.md#direct-routes)。
   - 移动端可按住右侧目录条沿刻度滑动查看问题摘要，松手跳到对应消息。回合进行时，状态徽标在本地刷新计时。
   - 工作区 Markdown 文件用 TanStack Markdown 预览，可切换源码并打开文档中的工作区文件链接。源码与 Git Diff 支持语法高亮；文件预览可用关闭按钮、Esc 或 Telegram 返回键退出。
+  - 阅读页可直接预览回复中的工作区 PNG、JPEG、WebP 和 GIF。建议把要展示的截图放在当前工作区的 `.tele_bot_uploads/`，使用 `![首页](./.tele_bot_uploads/home.png)` 引用。正文靠近视口时加载缩略图，点击打开原图画廊，支持双指缩放、左右滑动和键盘切图。画廊下方显示原图读取的线路和耗时。加载失败时可以重试。遇到网络、解码或服务端异常时，还可以点击「用下载通道预览」，在阅读页查看原图，不会自动发送到聊天。每段回复最多识别 12 个不同的文件，末尾提供下载和发送按钮。工作区外的图片需由 Agent 放入工作区后重新引用。要在 Telegram 聊天中实际收到附件，请让 Agent 调用 `tele_send_file` 或点击发送按钮。
+  - 图片读取、下载通道预览和网页下载可经局域网、WebRTC、Tailscale 或公网。Telegram 系统下载需要 HTTPS，直连入口可用时先验证文件，再交给系统下载。取消下载不会转发到聊天。
   - 工作区支持完整预览 HTML 和图片（上限 10 MB），下载文件或将文件发送到当前对话（上限 25 MB）。支持文档投递的会话还会提供 `tele_send_file` 工具，供 Agent 直接发送工作区内的文件。
   - 文件和图表的临时下载链接最长有效 5 分钟。网关最多缓存 64 个文件、合计 64 MiB，超限时最早生成的链接会提前失效。如遇 404，可重新导出。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
@@ -59,7 +61,7 @@ flowchart LR
 
 ## 📦 环境要求
 
-- [Bun](https://bun.sh) ≥ 1.1（已在 Bun `1.4.4` 验证）
+- [Bun](https://bun.sh) （建议使用已验证的 Bun `1.4.4`，缩略图需要 `Bun.Image`）
 - 至少安装并登录一个本地 ACP 运行时，例如：
   - `agy`（Google Antigravity CLI，支持 `agy acp`）
   - `opencode`（支持 `opencode acp`）

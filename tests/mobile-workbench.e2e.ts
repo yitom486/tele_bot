@@ -1,10 +1,145 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { createIntegrationHarness } from "./integration/harness";
+
+async function exerciseWorkspaceImages(page: Page, distDir: string) {
+  const h = await createIntegrationHarness({ distDir });
+  const paths: string[] = [];
+  page.setDefaultTimeout(8000);
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/file/raw")) paths.push(url.searchParams.get("path") ?? "");
+    if (url.pathname.includes("Downloads") || url.pathname.includes("shot.png")) paths.push(url.pathname);
+    return url.origin === h.baseUrl ? route.continue() : route.abort();
+  });
+  try {
+    await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+    const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    writeFileSync(join(h.wsA, "shot.png"), png);
+    h.container.repo.saveTurnRecord({
+      sessionId: session.id, userPrompt: "看截图",
+      answerMarkdown: [
+        `![首页](${h.wsA}/shot.png)`, "![阅读](./shot.png)", `![反馈](file://${h.wsA}/shot.png)`,
+        "![原图](/home/user/Downloads/outside.png)", "![丢失](./missing.png)",
+        "`![代码](./example.png)`",
+      ].join("\n\n"),
+      thoughtText: "", tools: [], plan: [], modelLabel: "mock", thinkingLabel: "", modeLabel: "",
+      phase: "done", elapsedSec: 1,
+    });
+    await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
+    await page.getByText(/工作区外/).first().waitFor();
+    await page.waitForFunction(() => Array.from(document.images)
+      .filter((img) => img.src.startsWith("blob:") && img.naturalWidth === 1).length === 3);
+    await page.getByText(/图片读取失败/).waitFor();
+    const send = page.getByRole("button", { name: "将 shot.png 发送到 Telegram 对话" });
+    assert.equal(await send.count(), 1);
+    await send.tap();
+    await page.getByText("已发至对话", { exact: true }).waitFor();
+    const sent = h.apiCalls.filter((call) => call.method === "sendDocument");
+    assert.equal(sent.length, 1);
+    assert.equal(String(sent[0]!.payload.chat_id), String(h.ownerId));
+    await page.route("**/api/export/workspace-file", (route) =>
+      route.fulfill({ json: { ok: true, sentToChat: false } }));
+    await send.tap();
+    await page.getByText("未收到对话投递确认").waitFor();
+    assert.deepEqual(paths.sort(), ["missing.png", "shot.png"]);
+    console.log("PASS mobile reader: authenticated images, deduplicated actions, outside and missing files");
+  } finally {
+    await h.dispose();
+  }
+}
+
+async function exerciseImageRecovery(page: Page, distDir: string) {
+  const h = await createIntegrationHarness({ distDir });
+  page.setDefaultTimeout(5000);
+  const exports: string[] = [];
+  const parts: string[] = [];
+  let retries = 0;
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  await page.route("**/*", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== h.baseUrl) return route.abort();
+    // Some embedded browsers disallow object URLs even when authenticated fetch succeeds.
+    if (req.isNavigationRequest()) {
+      const original = await route.fetch();
+      return route.fulfill({
+        response: original,
+        headers: { ...original.headers(), "content-security-policy": "img-src 'self' data:" },
+      });
+    }
+    if (url.pathname.startsWith("/api/downloads/")) parts.push(url.searchParams.get("part")!);
+    if (url.pathname === "/api/export/workspace-file") {
+      const body = req.postDataJSON();
+      assert.equal(body.deliverToChat, false);
+      exports.push(body.path);
+    }
+    if (url.pathname.endsWith("/file/raw")) {
+      switch (url.searchParams.get("path")) {
+        case "mime.png": return route.fulfill({ contentType: "image/png; charset=binary", body: png });
+        case "denied.png": return route.fulfill({ status: 403, json: { error: "denied" } });
+        case "recover.png": return route.fulfill({ status: 502 });
+        case "invalid.png": return route.fulfill({ contentType: "image/png", body: "not a PNG" });
+        case "retry.png":
+          if (!retries++) return route.fulfill({ status: 504 });
+      }
+    }
+    return route.continue();
+  });
+  try {
+    await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+    const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
+    const names = ["mime", "denied", "recover", "retry", "invalid"];
+    const archive = Buffer.alloc(2 * 1024 * 1024 + 317, 37);
+    archive[1024 * 1024] = 88;
+    archive[archive.length - 1] = 211;
+    writeFileSync(join(h.wsA, "archive.zip"), archive);
+    for (const name of names) writeFileSync(join(h.wsA, name + ".png"), png);
+    h.container.repo.saveTurnRecord({
+      sessionId: session.id, userPrompt: "重试预览",
+      answerMarkdown: [...names.map((name) => `![${name}](./${name}.png)`), "[原图](./archive.zip)"].join("\n\n"),
+      thoughtText: "", tools: [], plan: [], modelLabel: "mock", thinkingLabel: "", modeLabel: "",
+      phase: "done", elapsedSec: 1,
+    });
+    await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
+    const decoded = (name: string) => page.waitForFunction((alt) =>
+      Array.from(document.images).some((img) => img.alt === alt && img.naturalWidth === 1), name);
+    await decoded("mime");
+    assert.match(await page.locator('img[alt="mime"]').getAttribute("src") ?? "", /^data:image\/png;base64,/);
+    await page.getByText(/denied.*403/).first().waitFor();
+    await page.getByText(/invalid.*解码失败/).first().waitFor();
+    assert.equal(await page.getByRole("button", { name: "用下载通道预览 denied.png" }).count(), 0);
+    assert.deepEqual(exports, []);
+    await page.getByRole("button", { name: "重试预览 retry.png" }).tap();
+    await decoded("retry");
+    await page.getByRole("button", { name: "用下载通道预览 recover.png" }).tap();
+    await decoded("recover");
+    assert.deepEqual(exports, ["recover.png"]);
+    assert.deepEqual(parts, ["0"]);
+    assert.equal(h.apiCalls.filter((c) => c.method === "sendDocument").length, 0);
+    await page.getByRole("button", { name: "查看大图 recover" }).tap();
+    await page.getByRole("dialog").getByRole("img", { name: "recover" }).waitFor();
+    await page.getByRole("button", { name: "下一张" }).tap();
+    await page.getByRole("dialog").getByRole("img", { name: "retry" }).waitFor();
+    await page.getByRole("dialog").getByText(/公网入口 · \d+ ms/).first().waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "下载 archive.zip" }).tap();
+    const saved = await download;
+    assert.equal(saved.suggestedFilename(), "archive.zip");
+    assert.deepEqual(parts, ["0", "0", "1", "2"]);
+    assert(Buffer.from(await Bun.file(await saved.path()).arrayBuffer()).equals(archive));
+    console.log("PASS mobile recovery: MIME, access denied, decode error, retry, authenticated download preview and zoom");
+  } finally {
+    await h.dispose();
+  }
+}
 
 async function exerciseComposer(page: Page, distDir: string, offlineHandoff: boolean) {
   const h = await createIntegrationHarness({ distDir });
@@ -279,6 +414,16 @@ try {
   const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
   const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
   try {
+    const imagePage = await browser.newPage({
+      viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
+    });
+    await exerciseWorkspaceImages(imagePage, distDir);
+    await imagePage.close();
+    const recoveryPage = await browser.newPage({
+      viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
+    });
+    await exerciseImageRecovery(recoveryPage, distDir);
+    await recoveryPage.close();
     const missedFinishPage = await browser.newPage({
       viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
     });

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { MediaExportUseCases } from "../../ports/inbound";
+import { DOWNLOAD_PART_BYTES } from "../../shared/contracts";
 import type { MermaidExportResponseDto, WorkspaceFileExportResponseDto } from "../../shared/contracts";
 import type { AppHonoEnv } from "../middleware/auth";
 import { parseJsonBody } from "../validation";
@@ -26,6 +27,29 @@ const ExportWorkspaceFileBodySchema = z.object({
 export function createExportRoutes(mediaExportUseCases: MediaExportUseCases): Hono<AppHonoEnv> {
   const route = new Hono<AppHonoEnv>();
 
+  // Fetch immutable parts through authenticated API transports, including the RTC relay.
+  route.get("/downloads/:token", (c) => {
+    const token = c.req.param("token");
+    const rawPart = c.req.query("part");
+    if (!/^[a-f0-9]{48}$/.test(token) || !rawPart || !/^(0|[1-9]\d?)$/.test(rawPart)) {
+      return c.json({ error: "Invalid download part" }, 400);
+    }
+    const file = mediaExportUseCases.getDownloadArtifact(token, c.get("user").principalId);
+    if (!file) return c.json({ error: "File unavailable" }, 404);
+    const start = Number(rawPart) * DOWNLOAD_PART_BYTES;
+    if (start >= file.data.length) return c.json({ error: "Part outside file" }, 416);
+    const bytes = file.data.subarray(start, start + DOWNLOAD_PART_BYTES);
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-disposition": "attachment",
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "sandbox",
+      },
+    });
+  });
+
   route.post("/export/mermaid", async (c) => {
     const user = c.get("user");
     const body = await parseJsonBody(c, ExportMermaidBodySchema);
@@ -48,6 +72,7 @@ export function createExportRoutes(mediaExportUseCases: MediaExportUseCases): Ho
 
     const payload: MermaidExportResponseDto = {
       ok: true,
+      transferPath: `/api/downloads/${res.token}`,
       downloadUrl: `/dl/${res.token}/${encodeURIComponent(res.fileName)}`,
       fileName: res.fileName,
       mimeType: res.mimeType,
@@ -75,6 +100,7 @@ export function createExportRoutes(mediaExportUseCases: MediaExportUseCases): Ho
 
     const payload: WorkspaceFileExportResponseDto = {
       ok: true,
+      transferPath: `/api/downloads/${res.token}`,
       downloadUrl: `/dl/${res.token}/${encodeURIComponent(res.fileName)}`,
       fileName: res.fileName,
       mimeType: res.mimeType,
@@ -87,7 +113,7 @@ export function createExportRoutes(mediaExportUseCases: MediaExportUseCases): Ho
   return route;
 }
 
-export function createDownloadRoutes(mediaExportUseCases: MediaExportUseCases): Hono<AppHonoEnv> {
+export function createDownloadRoutes(mediaExportUseCases: MediaExportUseCases, entryOrigin?: string): Hono<AppHonoEnv> {
   const route = new Hono<AppHonoEnv>();
 
   route.get("/:token/:fileName", (c) => {
@@ -105,10 +131,17 @@ export function createDownloadRoutes(mediaExportUseCases: MediaExportUseCases): 
       .replace(/["\\\r\n]/g, "_")
       .replace(/[^\x20-\x7E]/g, "_");
     const encodedName = encodeURIComponent(artifact.fileName);
-    return new Response(new Uint8Array(artifact.data), {
+    const check = c.req.method === "HEAD";
+    const allowOrigin = check && entryOrigin && c.req.header("Origin") === entryOrigin
+      ? entryOrigin : "https://web.telegram.org";
+    return new Response(check ? null : new Uint8Array(artifact.data), {
       status: 200,
       headers: {
         "content-type": artifact.mimeType,
+        "vary": "Origin",
+        "access-control-allow-origin": allowOrigin,
+        "access-control-expose-headers": "X-Download-Size",
+        "x-download-size": String(artifact.data.length),
         "content-disposition": `attachment; filename="${safeAsciiName || "download"}"; filename*=UTF-8''${encodedName}`,
         "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",

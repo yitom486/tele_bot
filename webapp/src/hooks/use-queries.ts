@@ -262,10 +262,12 @@ export function useWorkspaceFileRawBlob(
   sessionId: string | null,
   relPath: string | null,
   enabled: boolean,
+  thumbnail = false,
 ) {
   return useQuery({
-    queryKey: ["workspace-file-raw-blob", sessionId, relPath],
-    queryFn: () => api.readFileRawBlob(sessionId!, relPath!),
+    queryKey: ["workspace-file-raw-blob", sessionId, relPath, thumbnail],
+    queryFn: ({ signal }) => api.readFileRawBlob(sessionId!, relPath!, signal, thumbnail),
+    gcTime: thumbnail ? 15_000 : 0,
     enabled: Boolean(enabled && sessionId && relPath),
     staleTime: 10_000,
     retry: false,

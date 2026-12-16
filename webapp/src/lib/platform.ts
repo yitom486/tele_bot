@@ -107,7 +107,7 @@ export function haptic(kind: "light" | "medium" | "success" | "error" = "light")
 export function triggerPlatformDownload(
   downloadUrl: string,
   fileName: string,
-): Promise<{ ok: boolean; method: "telegram" | "browser" | "unsupported" }> {
+): Promise<{ ok: boolean; method: "telegram" | "browser" | "unsupported" | "unconfirmed" }> {
   return triggerTelegramOrBrowserDownload(downloadUrl, fileName);
 }
 

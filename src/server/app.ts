@@ -353,7 +353,7 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
   app.route("/api", createWorkspaceRoutes(deps.workspaceUseCases));
   if (deps.mediaExportUseCases) {
     app.route("/api", createExportRoutes(deps.mediaExportUseCases));
-    app.route("/dl", createDownloadRoutes(deps.mediaExportUseCases));
+    app.route("/dl", createDownloadRoutes(deps.mediaExportUseCases, publicUrl ? new URL(publicUrl).origin : undefined));
   }
   app.route("/", createStaticRoutes(distDir));
 

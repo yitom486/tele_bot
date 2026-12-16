@@ -1,4 +1,4 @@
-import { formatLocalFileLink, isLocalPathOrFileUrl } from "@shared/markdown-links";
+import { formatLocalFileLink, isLocalPathOrFileUrl, resolveWorkspaceReference } from "@shared/markdown-links";
 
 interface Fence {
   marker: string;
@@ -31,7 +31,18 @@ function normalizeLine(line: string, fence: Fence, workspaceRoot?: string): stri
   return parts
     .map((part, idx) => {
       if (idx % 2 === 1) return part;
-      return part
+      // Streamdown resolves relative URLs against the web origin and strips file:.
+      // Canonicalize before sanitization so all local forms identify the same file.
+      const images = workspaceRoot
+        ? part.replace(/(!\[[^\]]*\]\()([^)\s]+)/g, (full, open: string, url: string) => {
+            const ref = resolveWorkspaceReference(url, workspaceRoot, true);
+            if (ref === undefined) return full;
+            if (!ref) return open + "/";
+            const path = workspaceRoot.replace(/\/+$/, "") + "/" + ref.relPath;
+            return open + path.split("/").map(encodeURIComponent).join("/").replaceAll("(", "%28").replaceAll(")", "%29");
+          })
+        : part;
+      return images
         .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
         .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`)
         .replace(

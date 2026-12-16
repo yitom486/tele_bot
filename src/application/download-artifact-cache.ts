@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 interface DownloadArtifact {
+  owner?: string;
   data: Buffer;
   fileName: string;
   mimeType: string;

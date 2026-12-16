@@ -435,7 +435,7 @@ export function isInsideTelegramWebApp(
 export async function triggerPlatformDownload(
   url: string,
   fileName: string,
-): Promise<{ ok: boolean; method: "telegram" | "browser" | "unsupported" }> {
+): Promise<{ ok: boolean; method: "telegram" | "browser" | "unsupported" | "unconfirmed" }> {
   const absUrl = new URL(url, window.location.origin).toString();
   const tg = getTg();
 
@@ -449,9 +449,9 @@ export async function triggerPlatformDownload(
         const timer = window.setTimeout(() => {
           if (!settled) {
             settled = true;
-            resolve({ ok: true, method: "telegram" });
+            resolve({ ok: false, method: "unconfirmed" });
           }
-        }, 4000);
+        }, 30_000);
         try {
           tg.downloadFile!({ url: absUrl, file_name: fileName }, (accepted) => {
             if (!settled) {

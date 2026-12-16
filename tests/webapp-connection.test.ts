@@ -5,6 +5,80 @@ import type { SocketLike, WebRtcTransportLike } from "../webapp/src/lib/webrtc-t
 const lan = "https://home.example.com:18443";
 const config = { instance: "server1", origins: { lan } };
 
+test("media reads retry interrupted bodies on a verified route without changing chat or replaying auth errors", async () => {
+  const calls: string[] = [];
+  const ts = "https://files.example.com";
+  const path = "/api/downloads/token?part=0";
+  const controller = new AbortController();
+  let status = 200;
+  const manager = new ConnectionManager(async (url, init) => {
+    if (url.endsWith("route-probe")) return Response.json({ instance: config.instance });
+    calls.push(url);
+    if (url.startsWith(lan)) {
+      if (status !== 200) return new Response(null, { status });
+      return new Response(new ReadableStream({ start(s) { s.error(new TypeError("connection reset")); } }));
+    }
+    expect(init?.redirect).toBe("error");
+    return new Response("image");
+  }, undefined, () => ({ "x-telegram-init-data": "test-only" }));
+  manager.configure({ ...config, origins: { lan, tailscale: ts } });
+  await manager.probe();
+  const result = await manager.readMedia(path, controller.signal);
+  expect(await result.blob.text()).toBe("image");
+  expect(result.route).toBe("tailscale");
+  expect(calls).toEqual([lan + path, ts + path]);
+  expect(manager.snapshot().active).toBe("lan");
+  await manager.prefer("lan");
+  status = 403;
+  await expect(manager.readMedia(path, controller.signal)).rejects.toMatchObject({ status: 403, route: "lan" });
+  controller.abort();
+  await expect(manager.readMedia(path, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  expect(calls).toEqual([lan + path, ts + path, lan + path]);
+});
+
+test("cancelling an active media read never starts the next route", async () => {
+  const calls: string[] = [];
+  const abort = new AbortController();
+  const manager = new ConnectionManager(async (url, init) => {
+    if (url.endsWith("route-probe")) return Response.json({ instance: config.instance });
+    calls.push(url);
+    return new Promise((_, reject) => {
+      init!.signal!.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+    });
+  }, undefined, () => ({}));
+  manager.configure(config);
+  await manager.probe();
+  const pending = manager.readMedia("/api/downloads/token?part=0", abort.signal);
+  abort.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  expect(calls).toHaveLength(1);
+});
+
+test("native downloads only use verified HTTPS routes that serve this exact signed file", async () => {
+  const tail = "https://mobile.example.net";
+  const signed = "/dl/" + "a".repeat(48) + "/shot.png";
+  const signal = new AbortController().signal;
+  const calls: string[] = [];
+  let size = "100";
+  const manager = new ConnectionManager(async (url, init) => {
+    if (url.endsWith("route-probe")) return Response.json({ instance: config.instance });
+    expect(init?.method).toBe("HEAD");
+    expect(init?.headers).toBeUndefined();
+    expect(init?.credentials).toBe("omit");
+    expect(init?.redirect).toBe("error");
+    calls.push(url);
+    return new Response(null, { headers: { "x-download-size": size } });
+  });
+  manager.configure({ ...config, origins: { tailscale: tail } });
+  await manager.prefer("tailscale");
+  expect(await manager.nativeDownload(signed, 100, signal)).toEqual({ url: tail + signed, route: "Tailscale" });
+  size = "99";
+  expect((await manager.nativeDownload(signed, 100, signal)).url).toBe(signed);
+  await manager.prefer("entry");
+  expect((await manager.nativeDownload(signed, 100, signal)).url).toBe(signed);
+  expect(calls).toEqual([tail + signed, tail + signed]);
+});
+
 test("automatic routing tolerates jitter, compares relay RTT and falls back when a preferred route fails", () => {
   expect(selectRoute({ entry: 200, lan: 2, tailscale: 45 }, "entry", "auto")).toBe("lan");
   expect(selectRoute({ entry: 40, tailscale: 42 }, "tailscale", "auto")).toBe("tailscale");
@@ -216,6 +290,19 @@ test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, a
   // Auth / bootstrap stay same-origin (not sent over WebRTC)
   await managerNoLan.fetchApi("/api/bootstrap");
   expect(httpFetchCalls).toEqual(["/api/bootstrap"]);
+
+  const partPath = "/api/downloads/token?part=0";
+  const signal = new AbortController().signal;
+  const first = await managerNoLan.readMedia(partPath, signal);
+  expect(first.attempts).toEqual(["webrtc"]);
+  expect(rtcFetchCalls.at(-1)).toBe("GET " + partPath);
+  nextHttpStatus = 502;
+  const rerouted = await managerNoLan.readMedia(partPath, signal);
+  expect(rerouted.attempts).toEqual(["webrtc", "tailscale"]);
+  expect(httpFetchCalls.pop()).toBe(tsOrigin + partPath);
+  expect(managerNoLan.snapshot().active).toBe("webrtc");
+  expect((await managerNoLan.readMedia(partPath, signal)).route).toBe("tailscale");
+  expect(httpFetchCalls.pop()).toBe(tsOrigin + partPath);
 
   // Write failure (502) does NOT replay on fallback HTTP and degrades cleanly to Tailscale
   nextHttpStatus = 502;

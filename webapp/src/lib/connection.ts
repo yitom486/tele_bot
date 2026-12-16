@@ -1,3 +1,4 @@
+import { MediaTransport } from "./media-transport";
 import type { WebRoutingDto } from "@shared/contracts";
 import { getAuthHeaders } from "./platform";
 import {
@@ -65,6 +66,7 @@ function initialState(): ConnectionState {
 
 export class ConnectionManager {
   private state = initialState();
+  private media = new MediaTransport();
   private config?: WebRoutingDto;
   private generation = 0;
   private rtcFailures = 0;
@@ -134,6 +136,7 @@ export class ConnectionManager {
     this.rtcFailures = 0;
     this.closeRtc();
     this.config = config;
+    this.media = new MediaTransport();
     const latency: Latencies = {};
     if (config) {
       latency.entry = null;
@@ -377,6 +380,62 @@ export class ConnectionManager {
       probing: false,
       latency: nextLatency,
     });
+  }
+
+  // Native Telegram downloads require HTTPS. Verify that the selected HTTPS
+  // origin also proxies /dl/ before handing it to the OS download prompt.
+  async nativeDownload(path: string, size: number, signal: AbortSignal) {
+    if (signal.aborted) throw signal.reason;
+    if (!/^\/dl\/[a-f0-9]{48}\/[^/?#]+$/i.test(path)) throw new Error("下载地址无效");
+    const origin = this.origin();
+    const entry = { url: path, route: "公网入口" };
+    if (!origin) return entry;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(cancel, 3000);
+    try {
+      const res = await this.request(origin + path, {
+        method: "HEAD", credentials: "omit", redirect: "error", cache: "no-store",
+        referrerPolicy: "no-referrer", signal: controller.signal,
+      });
+      if (signal.aborted) throw signal.reason;
+      if ([401, 403].includes(res.status)) throw new Error("下载权限不足");
+      if (res.ok && res.headers.get("x-download-size") === String(size) && origin === this.origin()) {
+        return { url: origin + path, route: origin === this.originFor("lan") ? "局域网" : "Tailscale" };
+      }
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (!(error instanceof TypeError) && !controller.signal.aborted) throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+    }
+    return entry;
+  }
+
+  async readMedia(path: string, signal: AbortSignal, expected?: number) {
+    if (!/^\/api\/(?:sessions\/[^/?#]+\/file\/raw\?|downloads\/[a-z0-9]+\?part=)/i.test(path)) {
+      throw new Error("无效的媒体路径");
+    }
+    const { active, preference, latency } = this.state;
+    const pool: Route[] = [active, "lan", "webrtc", "tailscale", "entry"];
+    const routes = [...new Set(pool)].filter((route) => route === "entry" ||
+      (preference !== "entry" && latency[route] != null &&
+        (route === "webrtc" ? this.webrtcTransport?.isOpen() : !!this.originFor(route))));
+    const media = this.media;
+    return media.read(media.rank(routes, preference === "auto"), async (route, requestSignal) => {
+      if (media !== this.media) throw new Error("会话连接已切换");
+      const init: RequestInit = {
+        headers: this.authHeadersProvider(), signal: requestSignal, redirect: "error",
+        credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store",
+      };
+      if (route === "webrtc") {
+        if (!this.webrtcTransport?.isOpen()) throw new Error("WebRTC 已断开");
+        return this.webrtcTransport.fetchApi(path, init);
+      }
+      return this.request(this.originFor(route) + path, init);
+    }, signal, expected);
   }
 
   async fetchApi(path: string, init: RequestInit = {}) {

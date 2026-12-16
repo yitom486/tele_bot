@@ -257,6 +257,8 @@ flowchart TD
 - **历史缓存**。最近三个会话的阅读器保持挂载，保留已加载的分页。每个阅读器按回合对象复用消息转换结果，切换会话或附件来源后重新生成。`webapp/src/lib/history-cache.ts` 将无人订阅的 TanStack Query 历史缓存限制为最近八个会话，每个最多保留最新 30 轮。迟到的分页响应不能重建已淘汰的缓存或跳过缺失页。此策略不修改 SQLite 记录。
 - **工作区文件预览与多级导航**：使用 `@tanstack/markdown` 渲染工作区 Markdown（支持源码切换、相对路径链接跳转、语法高亮、以及关闭按钮 / `Esc` / Telegram `BackButton` 多级退回）；
 - **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()` / 回落直发当前对话。
+- **阅读页的工作区图片**。回复结束后，`StreamdownRenderer` 将 Markdown 图片与文件链接一起去重。只有当前工作区内、在引用列表中的位图才由 `ReaderImage` 通过带认证的 `/api/sessions/:id/file/raw` 加载。服务端继续校验会话归属、真实路径与 10 MB 上限，客户端检查 MIME，除最后一路外，每条可重试线路上限 12 秒，最后一路最长 30 秒，WebRTC 自身的超时仍生效。缩略图使用 Bun.Image，按会话和路径短时缓存。原图由 Yet Another React Lightbox 按当前页和相邻页加载。浏览器无法显示对象 URL 时，仅在本机将同一份位图转成 data URL。用户也可主动使用下载通道预览，经过会话鉴权后以 `deliverToChat: false` 获取短时下载地址，再用同一用户的凭据分块读取，校验路径、分块类型和长度。拒绝访问时不提供备用入口。组件卸载时取消读取并释放图片资源。外部本机路径只显示说明。预览不触发 Telegram 投递，用户点发送后按 `sentToChat` 回执反馈。
+- **媒体选路**。`ConnectionManager.readMedia` 只读取同实例探针确认的入口和已建立的 WebRTC 通道，`MediaTransport` 在收到完整响应体后才记录成功，按实例保留最近的性能样本。导出文件采用不可变缓存快照，`GET /api/downloads/:token?part=N` 再次检查导出者。Telegram 原生下载只接受 HTTPS 地址，单独使用短时令牌和 HEAD 校验。预览和下载不重放发送操作。
 - **临时文件生命周期**。HTTP 文件和图表导出共用进程内的 `DownloadArtifactCache`。缓存上限为 64 个条目和 64 MiB 文件内容，超限按写入顺序淘汰。单个定时器在空闲时也会清理到期条目，读取不会延长 5 分钟有效期。容器关闭时清空缓存并拒绝迟到的写入。MCP 的 `tele_send_file` 复用文件读取、归属校验和投递逻辑，直接发往对话，不生成下载链接。
 
 ```mermaid

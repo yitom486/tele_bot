@@ -703,7 +703,10 @@ export type WebAppClientMessage =
 
 export type MermaidExportFormat = "svg" | "png" | "mmd";
 
+export const DOWNLOAD_PART_BYTES = 1024 * 1024;
+
 export interface MermaidExportResponseDto {
+  transferPath?: string;
   ok: true;
   downloadUrl: string;
   fileName: string;

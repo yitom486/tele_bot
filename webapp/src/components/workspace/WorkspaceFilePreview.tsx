@@ -22,7 +22,8 @@ import {
   useWorkspaceFileRawText,
 } from "@/hooks/use-queries";
 import { api } from "@/lib/api";
-import { haptic, mountPlatformBackButton, triggerPlatformDownload } from "@/lib/platform";
+import { useMediaDownload } from "@/hooks/use-media-download";
+import { haptic, mountPlatformBackButton } from "@/lib/platform";
 import { WorkspaceCodePreview } from "./WorkspaceCodePreview";
 import { WorkspaceMarkdownPreview } from "./WorkspaceMarkdownPreview";
 
@@ -101,13 +102,14 @@ function WorkspaceFileContents({
       setImageObjectUrl(null);
       return;
     }
-    const url = URL.createObjectURL(imageQuery.data);
+    const url = URL.createObjectURL(imageQuery.data.blob);
     setImageObjectUrl(url);
     return () => {
       URL.revokeObjectURL(url);
     };
   }, [previewingImage, imageQuery.data]);
 
+  const download = useMediaDownload(sessionId);
   const handleExport = async (deliverToChat: boolean) => {
     if (exportBusy) return;
     setExportBusy(deliverToChat ? "chat" : "download");
@@ -120,23 +122,12 @@ function WorkspaceFileContents({
         deliverToChat,
       });
       if (deliverToChat) {
+        if (!res.sentToChat) throw new Error("未收到对话投递确认");
         haptic("success");
         setStatusMsg("已发至聊天");
         return;
       }
-      const dl = await triggerPlatformDownload(res.downloadUrl, res.fileName);
-      if (!dl.ok && dl.method === "unsupported") {
-        await api.exportWorkspaceFile({
-          sessionId,
-          path,
-          deliverToChat: true,
-        });
-        haptic("success");
-        setStatusMsg("已发至聊天");
-        return;
-      }
-      haptic("success");
-      setStatusMsg(dl.method === "telegram" ? "下载中" : "已开始下载");
+      setStatusMsg(await download(res));
     } catch (err) {
       haptic("error");
       setStatusMsg(err instanceof Error ? err.message : "操作失败");

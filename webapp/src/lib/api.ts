@@ -76,6 +76,12 @@ export function buildAttachmentUrl(
   return `${connection.origin()}/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}${qs ? `?${qs}` : ""}`;
 }
 
+export class ApiResponseError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   for (const [k, v] of Object.entries(getAuthHeaders())) {
@@ -92,7 +98,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     return {};
   })) as { error?: string } & T;
   if (!res.ok) {
-    throw new Error(json.error || `HTTP ${res.status}`);
+    throw new ApiResponseError(res.status, json.error || `HTTP ${res.status}`);
   }
   return json;
 }
@@ -437,17 +443,11 @@ export const api = {
     }
     return res.text();
   },
-  readFileRawBlob: async (id: string, path: string): Promise<Blob> => {
-    const res = await connection.fetchApi(
-      `/api/sessions/${encodeURIComponent(id)}/file/raw?path=${encodeURIComponent(path)}`,
-      { headers: getAuthHeaders() },
-    );
-    if (!res.ok) {
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(json.error || `HTTP ${res.status}`);
-    }
-    return res.blob();
-  },
+  readFileRawBlob: (id: string, path: string, signal: AbortSignal, thumbnail = false) =>
+    connection.readMedia(
+      `/api/sessions/${encodeURIComponent(id)}/file/raw?path=${encodeURIComponent(path)}${thumbnail ? "&thumbnail=1" : ""}`,
+      signal,
+    ),
   gitDiff: (id: string) =>
     apiFetch<WorkspaceGitDiff>(`/api/sessions/${encodeURIComponent(id)}/git-diff`),
   browseWorkspaces: (path?: string, showHidden = false) => {
@@ -485,8 +485,9 @@ export const api = {
     path: string;
     deliverToChat?: boolean;
     caption?: string;
-  }) =>
+  }, signal?: AbortSignal) =>
     apiFetch<WorkspaceFileExportResponseDto>("/api/export/workspace-file", {
+      signal,
       method: "POST",
       body: JSON.stringify(payload),
     }),

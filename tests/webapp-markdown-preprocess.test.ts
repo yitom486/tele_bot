@@ -2,6 +2,21 @@ import { describe, expect, test } from "bun:test";
 import { createStreamdownMarkdownNormalizer, normalizeStreamdownMarkdown } from "../webapp/src/lib/markdown-preprocess";
 
 describe("normalizeStreamdownMarkdown", () => {
+  test("keeps local screenshots in the workspace while preserving web images and code", () => {
+    const root = "/home/user/project";
+    const md = [
+      "![今日](./.tele_bot_uploads/a%20b.png)",
+      "![今日](file:///home/user/project/.tele_bot_uploads/a%20b.png)",
+      "![阅读](/home/user/Downloads/private.png)",
+      "![链接](https://example.org/a.png)", "`![示例](./a.png)`",
+    ].join("\n");
+    const normalized = normalizeStreamdownMarkdown(md, root);
+    expect(normalized.split("\n")[0]).toBe(normalized.split("\n")[1]);
+    expect(normalized).not.toContain("Downloads");
+    expect(normalized).toContain("![链接](https://example.org/a.png)");
+    expect(normalized).toContain("`![示例](./a.png)`");
+  });
+
   test("reuses complete lines while preserving fence state, CRLF, and rewritten tails", () => {
     const normalize = createStreamdownMarkdownNormalizer();
     const chunks = [

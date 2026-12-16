@@ -66,11 +66,12 @@
 | `GET` | `/api/turns/:turnId` | Telegram `initData` | 获取单个回合完整正文、思考文本、工具轨迹与所属会话快照 |
 | `GET` | `/api/sessions/:id/files` | Telegram `initData` | 只读列出工作区子目录（`?path=`，防逃逸校验） |
 | `GET` | `/api/sessions/:id/file` | Telegram `initData` | 只读读取工作区文件内容（`?path=`，拦截二进制与大文件截断） |
-| `GET` | `/api/sessions/:id/file/raw` | Telegram `initData` | 只读读取工作区原始文件（`?path=`，上限 10 MB，用于 Mini App 沙箱 HTML/图片完整预览，附带 `CSP: sandbox` 与 `nosniff`） |
+| `GET` | `/api/sessions/:id/file/raw` | Telegram `initData` | 追加 `&thumbnail=1` 时返回适合阅读页的位图，大图等比缩小至 720×1080 以内，超出 2400 万像素或无法解码返回 422。默认读取工作区原始文件（`?path=`，上限 10 MB，用于 Mini App 沙箱 HTML/图片完整预览，附带 `CSP: sandbox` 与 `nosniff`） |
 | `GET` | `/api/sessions/:id/git-diff` | Telegram `initData` | 读取工作区当前 Git 分支、状态行与 Diff（校验会话归属权） |
 | `POST` | `/api/export/mermaid` | Telegram `initData` | 生成签名 PNG/SVG/MMD 临时下载链接，支持 `deliverToChat: true` 直发对话 |
 | `POST` | `/api/export/workspace-file` | Telegram `initData` | 校验工作区路径与会话归属权，生成签名文件临时下载链接（<= 25 MB），支持 `deliverToChat: true` 直发 Telegram 文档 |
-| `GET` | `/dl/:token/:fileName` | 高熵 Token | HTTPS 文件下载（RFC 5987 UTF-8 `Content-Disposition: attachment` + `CSP: sandbox`）。链接可重复使用，最长有效 5 分钟。进程重启或缓存超出 64 项、64 MiB 中任一上限时，链接可能提前失效。收到 404 后重新导出。 |
+| `GET` | `/api/downloads/:token?part=0` | Telegram `initData` + 导出用户 | 按导出响应的 `transferPath` 读取 1 MiB 分块，从 0 开始，最后一块可短于 1 MiB。无效参数返回 400，令牌过期或不属于当前用户返回 404，超出文件范围返回 416。 |
+| `GET` / `HEAD` | `/dl/:token/:fileName` | 高熵 Token | HTTPS 文件下载（RFC 5987 UTF-8 `Content-Disposition: attachment` + `CSP: sandbox`）。链接可重复使用，最长有效 5 分钟。进程重启或缓存超出 64 项、64 MiB 中任一上限时，链接可能提前失效。收到 404 后重新导出。 |
 | `GET` | `/*` | 公开静态资源 | 托管 `webapp/dist/` 构建产物（SPA Fallback 至 `index.html`） |
 
 > **兼容说明**：若同时开启旧版独立端口通知配置 `notifications.webhook.enabled: true`（默认 `127.0.0.1:8787`），`NotificationBus` 仍会额外监听 `GET /health` 与 `POST /notify`。常规部署推荐直接使用统一端口 `8788` 上的 `POST /webhook/notify`。
@@ -265,7 +266,9 @@ WantedBy=default.target
    ```
 
 4. 按下节流程同步前后端。所有源均须使用互不相同、无路径的规范 HTTPS 地址，直连源必须由你控制，保留原始 Origin、OPTIONS 和 WebSocket 升级，代理日志避免记录含 `initData` 的查询串。只有 `publicUrl` 的 Origin 获准访问跨域 API。浏览器对两个 WebSocket 也执行来源检查。业务请求仍由后端执行原来的身份和所有权校验。
-5. 在访问设备确认公网和直连源的 `/api/route-probe` 返回相同 `instance`。打开工作台，点顶部网络按钮测速或指定首选线路。显示值是预热后的一次 HTTP 往返耗时。用 `tailscale ping <设备名>` 区分点对点和中继。切换 Wi-Fi 或断开 Tailscale，确认回退和实时事件恢复。原生导出链接 `/dl/*` 仍走公网。
+5. 在访问设备确认公网和直连源的 `/api/route-probe` 返回相同 `instance`。打开工作台，点顶部网络按钮测速或指定首选线路。显示值是预热后的一次 HTTP 往返耗时。用 `tailscale ping <设备名>` 区分点对点和中继。切换 Wi-Fi 或断开 Tailscale，确认回退和实时事件恢复。Telegram 系统下载只能使用 HTTPS。若要使用局域网或 Tailscale 下载，请同时转发 `/dl/*` 并保留 HEAD 响应中的 `X-Download-Size`。客户端只在已确认同实例的 HTTPS 路线上检查，检查不可用时采用公网入口。下载回执只表示用户接受，并不证明文件已保存。
+
+媒体传输独立统计过去一分钟的最近有效吞吐样本和失败记录。自动模式优先使用健康的局域网。若两条非局域网线路均有样本，速度相差超过 35% 时优先较快线路。中断、网关 502/503/504 或分块不完整时只重试读取。取消、权限错误和其他业务错误不会跨线路重放。若 Tailscale 显示在线但不可达，先核对系统 DNS 返回值与 MagicDNS 节点地址、证书域名、Serve 监听和反向代理目标。
 
 前台每分钟及恢复可见、网络变化时探测，单条线路限时 2.5 秒。自动模式要求延迟至少改善 8 ms 且达到 20% 才换掉健康线路。直连发生传输故障时回到原入口，故障线路暂停自动探测 90 秒，可手动重测。提交消息、终端输入、审批或上传若中断，请先检查结果，客户端不会跨线路重放。偏好仅本页面有效。
 

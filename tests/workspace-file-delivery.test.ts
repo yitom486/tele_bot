@@ -46,6 +46,20 @@ afterEach(() => {
 });
 
 describe("extractWorkspaceFileLinks", () => {
+  test("includes all seven workspace screenshots and the archive, but no outside paths or examples", () => {
+    const images = Array.from({ length: 7 }, (_, n) => `shots/${n}.png`);
+    const md = [
+      ...images.map((path) => `![页面](/home/me/repo/${path})`),
+      "![重复](./shots/0.png) [下载](./all.zip)",
+      "![](file:///home/me/repo/one%20two.jpg) ![反馈](assets/result.webp)",
+      "![外部](/home/me/Downloads/shot.png) ![同名前缀](/home/me/repo2/b.png)",
+      "![越界](./%2e%2e/a.png) ![远程](https://example.org/a.png)",
+      "`![代码](./example.png)`", "~~~", "![代码](./example2.png)", "~~~",
+    ].join("\n");
+    expect(extractWorkspaceFileLinks(md, "/home/me/repo").map((f) => f.relPath))
+      .toEqual([...images, "all.zip", "one two.jpg", "assets/result.webp"]);
+  });
+
   test("extracts workspace-scoped file:// and relative links while skipping external paths and code blocks", () => {
     const root = "/home/user/repo";
     const md = [
@@ -145,7 +159,7 @@ describe("Workspace file export & download routes", () => {
       await next();
     });
     app.route("/api", createExportRoutes(mediaExport));
-    app.route("/dl", createDownloadRoutes(mediaExport));
+    app.route("/dl", createDownloadRoutes(mediaExport, "https://ui.example.com"));
 
     // 1. Export + deliver to Telegram chat
     const expRes = await app.request("/api/export/workspace-file", {
@@ -162,6 +176,7 @@ describe("Workspace file export & download routes", () => {
     const expJson = (await expRes.json()) as {
       ok: boolean;
       downloadUrl: string;
+      transferPath: string;
       fileName: string;
       mimeType: string;
       size: number;
@@ -175,9 +190,23 @@ describe("Workspace file export & download routes", () => {
     expect(sentDocs[0]?.fileName).toBe("数学科普-优化版.html");
     expect(sentDocs[0]?.caption).toBe("优化后的 HTML 文件");
 
+    expect(expJson.transferPath).toMatch(/^\/api\/downloads\/[a-f0-9]{48}$/);
+    expect(await (await app.request(expJson.transferPath + "?part=0")).text()).toBe(htmlContent);
+    expect((await app.request(expJson.transferPath + "?part=1")).status).toBe(416);
+    expect((await app.request(expJson.transferPath + "?part=-1")).status).toBe(400);
+    activePrincipal = "telegram:99";
+    expect((await app.request(expJson.transferPath + "?part=0")).status).toBe(404);
+    activePrincipal = "telegram:42";
+
     // 2. Download via short-lived token with RFC 5987 UTF-8 filename & sandbox CSP
     const dlRes = await app.request(expJson.downloadUrl);
     expect(dlRes.status).toBe(200);
+    const head = await app.request(expJson.downloadUrl, {
+      method: "HEAD", headers: { Origin: "https://ui.example.com" },
+    });
+    expect(head.headers.get("x-download-size")).toBe(String(expJson.size));
+    expect(head.headers.get("access-control-allow-origin")).toBe("https://ui.example.com");
+    expect(await head.text()).toBe("");
     expect(dlRes.headers.get("content-disposition")).toContain(
       `filename*=UTF-8''${encodeURIComponent("数学科普-优化版.html")}`,
     );
@@ -283,6 +312,14 @@ describe("Workspace file export & download routes", () => {
     expect(pngRes.headers.get("content-type")).toBe("image/png");
     expect(pngRes.headers.get("content-disposition")).toContain("inline;");
 
+    const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const full = await new Bun.Image(pixel).resize(1440, 900).png().toBuffer();
+    writeFileSync(join(ws, "large.png"), full);
+    const url = `/api/sessions/${session.id}/file/raw?path=large.png`;
+    const small = await app.request(url + "&thumbnail=1");
+    expect(small.headers.get("content-type")).toBe("image/webp");
+    expect((await new Bun.Image(await small.arrayBuffer()).metadata()).width).toBe(720);
+    expect(Buffer.from(await (await app.request(url)).arrayBuffer()).equals(full)).toBe(true);
     const escRes = await app.request(`/api/sessions/${session.id}/file/raw?path=../../etc/passwd`);
     expect(escRes.status).toBe(403);
 

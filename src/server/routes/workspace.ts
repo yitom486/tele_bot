@@ -66,6 +66,27 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     );
     const baseMime = found.mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
     const inlineAllowed = INLINE_SAFE_IMAGE_MIMES.has(baseMime);
+    if (c.req.query("thumbnail") === "1") {
+      if (!inlineAllowed) return c.json({ error: "Unsupported image type" }, 415);
+      try {
+        const source = new Bun.Image(found.data, { maxPixels: 24_000_000 });
+        const meta = await source.metadata();
+        if (meta.width > 720 || meta.height > 1080) {
+          const bytes = await source.resize(720, 1080, { fit: "inside", withoutEnlargement: true })
+            .webp({ quality: 86 }).toBuffer();
+          return new Response(new Uint8Array(bytes), {
+            headers: {
+              "content-type": "image/webp",
+              "cache-control": "private, no-store",
+              "x-content-type-options": "nosniff",
+              "content-security-policy": "sandbox",
+            },
+          });
+        }
+      } catch {
+        return c.json({ error: "Thumbnail unavailable" }, 422);
+      }
+    }
     const safeAsciiName = found.fileName
       .replace(/["\\\r\n]/g, "_")
       .replace(/[^\x20-\x7E]/g, "_");

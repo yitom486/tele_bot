@@ -135,7 +135,7 @@ export class MediaExportService implements MediaExportUseCases {
       sentToChat = true;
     }
 
-    const token = this.downloads.put({ data, fileName, mimeType });
+    const token = this.downloads.put({ owner: String(input.userId), data, fileName, mimeType });
     if (!token) return { ok: false, status: 503, error: "下载缓存不可用" };
 
     return {
@@ -152,7 +152,7 @@ export class MediaExportService implements MediaExportUseCases {
     const result = await this.prepareWorkspaceFile(input);
     if (!result.ok) return result;
     const { data, ...metadata } = result;
-    const token = this.downloads.put({ data, fileName: metadata.fileName, mimeType: metadata.mimeType });
+    const token = this.downloads.put({ owner: String(input.userId), data, fileName: metadata.fileName, mimeType: metadata.mimeType });
     if (!token) return { ok: false, status: 503, error: "下载缓存不可用" };
     return { ...metadata, token };
   }
@@ -245,7 +245,9 @@ export class MediaExportService implements MediaExportUseCases {
     };
   }
 
-  getDownloadArtifact(token: string): { data: Buffer; fileName: string; mimeType: string } | null {
-    return this.downloads.get(token);
+  getDownloadArtifact(token: string, userId?: string): { data: Buffer; fileName: string; mimeType: string } | null {
+    const file = this.downloads.get(token);
+    if (!file || (userId !== undefined && file.owner !== userId)) return null;
+    return { data: file.data, fileName: file.fileName, mimeType: file.mimeType };
   }
 }

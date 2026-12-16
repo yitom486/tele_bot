@@ -45,7 +45,7 @@ export interface FileDeliveryMcpHandle {
 const SEND_FILE_TOOL: Tool = {
   name: TELE_SEND_FILE_TOOL_NAME,
   description:
-    "Send a file from the current session workspace (including `.tele_bot_uploads/`) directly to the user's chat as a downloadable document. Use this whenever you generate or edit a deliverable file (HTML, PDF, report, chart, archive, etc.) that the user wants to receive in chat.",
+    "Send a file from the current session workspace (including `.tele_bot_uploads/`) directly to the user's chat as a downloadable document. Use this whenever you generate or edit a deliverable file (including screenshots, reports and archives) that the user wants to receive in chat. Save requested screenshots under .tele_bot_uploads/ in this workspace. For Mini App previews also use Markdown image paths starting with ./.tele_bot_uploads/. Local links alone do not send files to Telegram. Only report delivery after a successful tool result.",
   inputSchema: {
     type: "object",
     properties: {
