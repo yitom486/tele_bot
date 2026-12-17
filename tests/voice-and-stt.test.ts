@@ -47,7 +47,7 @@ describe("workspace audio attachment classification", () => {
     expect(resolved).not.toBeNull();
     expect(resolved!.kind).toBe("audio");
     expect(resolved!.mimeType).toBe("audio/ogg");
-    expect(resolved!.data.equals(oggBytes)).toBe(true);
+    expect(resolved?.kind === "audio" && resolved.data.equals(oggBytes)).toBe(true);
   });
 
   test("classifies webm voice recording by extension when mime is generic", async () => {

@@ -396,6 +396,12 @@ erDiagram
 
 ### 可选的直连选路
 
+### Mini App 登录与续期
+
+`TelegramWebAuthProvider` 和兼容入口共用 `authorizeTelegramRequest`。每次请求都验证原始 Telegram 签名与白名单。`WebAuthResult` 可携带连接到期时间，只有通过请求头提交凭证的 `POST /api/auth/renew` 会附带续期结果。网关使用带用途标识的 HMAC 将访问证明和续期证明分别绑定到原始启动数据、签发时间和截止时间。证明无状态，网关重启后仍可校验。原始数据过期后，只有有效的续期证明能继续续期，绝对上限从 Telegram 签发时算起为 30 天。
+
+`telegram-session.ts` 在页面内存维护证明，合并并发续期，页面隐藏时暂停。只有同源续期请求携带续期证明，访问证明用于 HTTP、WebSocket 与 WebRTC 重连。凭证不写入引导缓存。聊天和终端连接到期后以新凭证握手，登录到期不取消后台任务。
+
 浏览器始终从公网入口获取页面和带鉴权的 `/api/bootstrap`。启用 `webapp.directOrigins` 或 `webapp.webrtc` 后，HTTP 层在响应中加入 `routing`（含进程实例标识 `instanceId`、运维配置的 HTTPS 源以及可选的 `webrtc` ICE 配置）。前端只信任新鲜的同源响应，启动缓存不参与选路。每个端点必须反代同一进程。实例标识只用来发现错误回源，身份验证依赖 HTTPS / DTLS、Telegram 签名和既有的会话归属检查。
 
 开启 `webapp.webrtc.enabled: true` 后，`WebRtcRelayAdapter` 会在本机回环拉起 `sidecars/webrtc-relay`（Go `pion/webrtc`），前端通过已鉴权的 `POST /api/rtc/offer` 与 `POST /api/rtc/candidate` 完成 SDP/ICE 交换（网关侧使用每进程随机 `RTC_INTERNAL_SECRET` 与 `principalId` 归属隔离保护回环控制面），并在建立加密 DataChannel 后多路复用 HTTP API 与 `/ws` / `/ws/terminal` WebSocket 隧道。Sidecar 严格限制转发路径白名单为 `/api/*`、`/health`、`/ws` 与 `/ws/terminal`（拒绝 `/webhook` 及路径穿越），并注入 `Origin` 与保留全部鉴权头回源至本机 `127.0.0.1:8788`。

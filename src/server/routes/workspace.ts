@@ -1,3 +1,4 @@
+import { LARGE_UPLOAD_LIMIT, UPLOAD_PART_BYTES, type UploadAction } from "../../shared/large-upload";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -114,6 +115,34 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
   });
 
   route.post(
+    "/sessions/:id/uploads/:digest/:size/:op",
+    bodyLimit({ maxSize: UPLOAD_PART_BYTES, onError: c => c.json({ error: "分片过大" }, 413) }),
+    async c => {
+      const { id, digest, op } = c.req.param();
+      const size = Number(c.req.param("size"));
+      if (!/^[a-f0-9]{64}$/.test(digest) || !Number.isSafeInteger(size) || size < 1 || size > LARGE_UPLOAD_LIMIT) {
+        return c.json({ error: "文件指纹或大小无效，单文件上限 2 GiB" }, 400);
+      }
+      let input: UploadAction;
+      if (op === "part") {
+        const hash = c.req.query("hash") ?? "";
+        const offset = Number(c.req.query("offset"));
+        const bytes = new Uint8Array(await c.req.arrayBuffer());
+        if (bytes.length > UPLOAD_PART_BYTES) return c.json({ error: "分片过大" }, 413);
+        input = { op, digest, size, hash, offset, bytes };
+      } else if (op === "begin" || op === "finish") {
+        const meta = z.object({ name: z.string().trim().min(1).max(255) }).safeParse(await c.req.json().catch(() => null));
+        if (!meta.success) return c.json({ error: "文件名不正确" }, 400);
+        input = { op, digest, size, name: meta.data.name };
+      } else if (op === "cancel") {
+        input = { op, digest, size };
+      } else return c.json({ error: "无效上传操作" }, 400);
+      const receipt = await workspaceUseCases.transferUpload(id, input, c.get("user").principalId);
+      return c.json(receipt);
+    },
+  );
+
+  route.post(
     "/sessions/:id/attachments",
     bodyLimit({
       maxSize: 27 * 1024 * 1024,
@@ -161,12 +190,12 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
 
     const forceDownload = c.req.query("download") === "1";
     const inlineAllowed = !forceDownload && INLINE_SAFE_IMAGE_MIMES.has(found.mimeType);
-    const safeAsciiName = found.fileName.replace(/["\\\r\n]/g, "_");
+    const safeAsciiName = found.fileName.replace(/[^\x20-\x7e]|["\\]/g, "_");
     const disposition = inlineAllowed
       ? `inline; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(found.fileName)}`
       : `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(found.fileName)}`;
 
-    return new Response(new Uint8Array(found.data), {
+    return new Response(found.data instanceof Blob ? found.data : new Uint8Array(found.data), {
       status: 200,
       headers: {
         "content-type": inlineAllowed ? found.mimeType : "application/octet-stream",

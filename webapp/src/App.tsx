@@ -34,6 +34,7 @@ import {
   supportsPlatformClose,
   supportsPlatformFullscreen,
 } from "@/lib/platform";
+import { watchTelegramSession } from "@/lib/telegram-session";
 import { pruneLruSessions, touchLruSession } from "@/lib/session-lru";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
 
@@ -53,7 +54,9 @@ const TabLoadingFallback = () => (
 );
 
 export function App() {
-  useRealtimeSocket();
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  useEffect(() => watchTelegramSession(setLoginNotice), []);
+  useRealtimeSocket(!loginNotice);
   const version = useAppVersion();
   const qc = useQueryClient();
 
@@ -200,12 +203,11 @@ export function App() {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
         <Card className="max-w-md w-full p-6 space-y-2 text-center">
-          <div className="text-base font-semibold text-destructive">鉴权或连接失败</div>
-          <div className="text-xs text-muted-foreground">{bootstrap.error.message}</div>
-          <div className="text-[11px] text-muted-foreground pt-2">
-            请通过对应消息通道入口打开本工作台，或在本地开发模式下附带 <code>?devBypass=1</code>。
-          </div>
-          {version.update && <Button onClick={() => window.location.reload()}>刷新到新版本</Button>}
+          <div className="text-base font-semibold text-destructive">暂时无法打开工作台</div>
+          <div role="alert" className="text-sm text-muted-foreground">{loginNotice ?? bootstrap.error.message}</div>
+          {!loginNotice && <p className="text-xs text-muted-foreground">请检查网络，或从原来的聊天入口重新打开工作台。</p>}
+          {loginNotice && canClose && <Button onClick={closePlatformApp}>关闭工作台</Button>}
+          {!loginNotice && version.update && <Button onClick={() => window.location.reload()}>刷新到新版本</Button>}
         </Card>
       </div>
     );
@@ -354,7 +356,12 @@ export function App() {
           </div>
         </header>
 
-        {version.showNotice && (
+        {loginNotice && (
+          <div role="alert" className="shrink-0 border-b border-destructive/20 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            {loginNotice} 关闭前请保存未发送的内容。
+          </div>
+        )}
+        {!loginNotice && version.showNotice && (
           <div role="status" className="flex shrink-0 items-center gap-2 border-b border-primary/20 bg-primary/10 px-3 py-2 text-xs">
             <div className="min-w-0 flex-1">
               <span className="font-medium">工作台有新版本</span>
@@ -421,7 +428,7 @@ export function App() {
                 );
               })
             )}
-            {terminalMounted && selectedSessionId && (
+            {terminalMounted && selectedSessionId && !loginNotice && (
               <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
                 <Suspense fallback={<TabLoadingFallback />}>
                   <WorkspaceTerminal

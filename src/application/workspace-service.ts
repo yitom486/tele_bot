@@ -1,5 +1,6 @@
 import { SessionAccessDeniedError, SessionNotFoundError, type PrincipalId } from "../domain/models";
 import { buildQuickWorkspaceEntries, isSessionOwnedByUser } from "../domain/rules";
+import type { UploadAction } from "../shared/large-upload";
 import type { WorkspaceUseCases } from "../ports/inbound";
 import type { SessionRepositoryPort, WorkspaceFsPort } from "../ports/outbound";
 
@@ -94,6 +95,11 @@ export class WorkspaceService implements WorkspaceUseCases {
   getSessionGitDiff(sessionId: string, userId?: PrincipalId | number) {
     const session = this.requireActiveSession(sessionId, userId);
     return this.deps.workspace.getGitDiff(session.workspaceRoot);
+  }
+
+  transferUpload(sessionId: string, input: UploadAction, userId: PrincipalId | number) {
+    const session = this.requireActiveSession(sessionId, userId);
+    return this.deps.workspace.transferUpload(session.workspaceRoot, session.id, input);
   }
 
   async uploadSessionAttachment(

@@ -46,7 +46,7 @@ import { createWebhookRoutes } from "./routes/webhook";
 import { createWorkspaceRoutes } from "./routes/workspace";
 import { HttpRequestError, parseJsonBody } from "./validation";
 
-type WsClientData =
+type WsClientData = (
   | {
       kind: "events";
       principalId: PrincipalId;
@@ -60,7 +60,8 @@ type WsClientData =
       clientId: string;
       cols: number;
       rows: number;
-    };
+    }
+) & { expiresAtSec?: number; expiryTimer?: ReturnType<typeof setTimeout> };
 
 export interface AppHttpServerDeps {
   config: AppConfig;
@@ -290,7 +291,7 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
         c.header("Access-Control-Allow-Origin", entry);
         if (c.req.method === "OPTIONS") {
           c.header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE");
-          c.header("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data");
+          c.header("Access-Control-Allow-Headers", "Content-Type, X-Telegram-Init-Data, X-Telegram-Session");
           c.header("Access-Control-Max-Age", "600");
           if (c.req.header("Access-Control-Request-Private-Network") === "true") {
             c.header("Access-Control-Allow-Private-Network", "true");
@@ -310,6 +311,12 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
   }
   app.use("/api/*", createWebAuthMiddleware(webAuth));
   app.route("/api", createBootstrapRoutes(deps.sessionUseCases, deps.permissionUseCases, resolveRouting));
+  app.post("/api/auth/renew", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const renewal = c.get("renewal");
+    if (!renewal) return c.json({ ok: false, error: "请从 Telegram 机器人菜单打开工作台。" }, 403);
+    return c.json(renewal);
+  });
   app.post("/api/rtc/offer", async (c) => {
     if (!deps.config.webapp.webrtc.enabled || !deps.webrtcRelay?.isReady()) {
       throw new HttpRequestError(503, "WebRTC relay sidecar is unavailable");
@@ -506,6 +513,7 @@ export class AppHttpServer {
             data: {
               kind: "events",
               principalId: auth.user.principalId,
+              expiresAtSec: auth.expiresAtSec,
               visible: true,
               activeSessionId: null,
             },
@@ -539,6 +547,7 @@ export class AppHttpServer {
             data: {
               kind: "terminal",
               principalId: auth.user.principalId,
+              expiresAtSec: auth.expiresAtSec,
               sessionId,
               clientId: randomUUID(),
               cols: Number.isFinite(cols) ? cols : 80,
@@ -555,6 +564,11 @@ export class AppHttpServer {
         idleTimeout: 120,
         sendPings: true,
         open: (ws) => {
+          // Reconnect with current credentials without stopping the PTY or Agent.
+          if (ws.data.expiresAtSec !== undefined) {
+            ws.data.expiryTimer = setTimeout(() => ws.close(4001, "正在更新登录状态"),
+              Math.max(0, (ws.data.expiresAtSec + 1) * 1000 - Date.now()));
+          }
           if (ws.data.kind === "events") {
             this.wsClients.add(ws);
             const visibleStreams = [...this.activeStreams.values()]
@@ -695,6 +709,7 @@ export class AppHttpServer {
           }
         },
         close: (ws) => {
+          clearTimeout(ws.data.expiryTimer);
           if (ws.data.kind === "events") {
             this.wsClients.delete(ws);
           } else if (ws.data.kind === "terminal" && this.deps.terminalUseCases) {

@@ -2,11 +2,13 @@ import type { MiddlewareHandler } from "hono";
 import type { AppConfig } from "../../config/schema";
 import type { AuthenticatedUser } from "../../domain/models";
 import type { WebAuthServicePort } from "../../ports/outbound";
+import type { WebAuthRenewal } from "../../shared/web-auth";
 import { authorizeWebAppRequest } from "../../webapp/auth";
 
 export type AppHonoEnv = {
   Variables: {
     user: AuthenticatedUser;
+    renewal?: WebAuthRenewal;
   };
 };
 
@@ -18,6 +20,7 @@ export function createWebAuthMiddleware(webAuth: WebAuthServicePort): Middleware
       return c.json({ ok: false, error: auth.error }, auth.status);
     }
     c.set("user", auth.user);
+    if (auth.renewal) c.set("renewal", auth.renewal);
     await next();
   };
 }

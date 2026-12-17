@@ -33,7 +33,7 @@ export function probeRealtimeConnection(timeoutMs = FOREGROUND_PONG_TIMEOUT_MS):
   activeProbeFn?.(timeoutMs);
 }
 
-export function useRealtimeSocket(): void {
+export function useRealtimeSocket(enabled = true): void {
   const qc = useQueryClient();
   const setWsConnected = useWorkbenchStore((s) => s.setWsConnected);
   const applyRealtimeSnapshot = useWorkbenchStore((s) => s.applyRealtimeSnapshot);
@@ -48,6 +48,10 @@ export function useRealtimeSocket(): void {
   const selectTurn = useWorkbenchStore((s) => s.selectTurn);
 
   useEffect(() => {
+    if (!enabled) {
+      setWsConnected(false);
+      return;
+    }
     let closed = false;
     let hasConnectedOnce = false;
     let ws: SocketLike | null = null;
@@ -242,14 +246,14 @@ export function useRealtimeSocket(): void {
         }, PING_INTERVAL_MS);
       };
 
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (ws !== socket) return;
         clearHeartbeatTimers();
         setWsConnected(false);
         ws = null;
         if (!closed) {
-          scheduleReconnect(2500);
-          connection.failed(socketRouteKey);
+          scheduleReconnect(event.code === 4001 ? 100 : 2500);
+          if (event.code !== 4001) connection.failed(socketRouteKey);
         }
       };
 
@@ -538,6 +542,7 @@ export function useRealtimeSocket(): void {
       ws = null;
     };
   }, [
+    enabled,
     qc,
     setWsConnected,
     applyRealtimeSnapshot,

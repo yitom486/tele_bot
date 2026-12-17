@@ -183,6 +183,8 @@ webapp:
   publicUrl: "${TELE_BOT_WEBAPP_URL}"
   # Optional HTTPS origins forwarding to this same server. Remove unused keys.
   # Set the matching variables in .env before uncommenting. Requires devBypass off.
+  # Telegram launch and renewal window in seconds (60–604800). Reopen after 30 days at most.
+  initDataMaxAgeSec: 604800
   # directOrigins:
   #   tailscale: "${TELE_BOT_TAILSCALE_ORIGIN}"
   #   lan: "${TELE_BOT_LAN_ORIGIN}"

@@ -1,3 +1,4 @@
+import type { UploadAction, UploadReceipt } from "../shared/large-upload";
 import type {
   ApprovalMode,
   AuthenticatedUser,
@@ -313,6 +314,7 @@ export interface TurnUseCases {
 }
 
 export interface WorkspaceUseCases {
+  transferUpload(sessionId: string, input: UploadAction, userId: PrincipalId | number): Promise<UploadReceipt>;
   browseWorkspaces(
     targetPath?: string,
     options?: { showHidden?: boolean },
@@ -351,7 +353,7 @@ export interface WorkspaceUseCases {
     sessionId: string,
     attachmentId: string,
     userId?: PrincipalId | number,
-  ): Promise<{ fileName: string; mimeType: string; size: number; data: Buffer } | null>;
+  ): Promise<{ fileName: string; mimeType: string; size: number; data: Buffer | Blob } | null>;
 }
 
 export interface PermissionUseCases {

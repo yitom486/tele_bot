@@ -1,3 +1,4 @@
+import { DEFAULT_INIT_DATA_MAX_AGE_SEC } from "../shared/web-auth";
 import { z } from "zod";
 
 export const ApprovalModeSchema = z.enum(["auto_all", "auto_readonly", "ask"]);
@@ -212,6 +213,7 @@ export const WebAppConfigSchema = z.object({
   webrtc: WebRtcConfigSchema.default({}),
   setMenuButton: z.boolean().default(true),
   enableTerminal: z.boolean().default(true),
+  initDataMaxAgeSec: z.number().int().min(60).max(DEFAULT_INIT_DATA_MAX_AGE_SEC).default(DEFAULT_INIT_DATA_MAX_AGE_SEC),
   allowedPrincipals: z.array(z.string().min(1)).default([]),
   devBypassUserId: z.number().int().positive().optional(),
   devBypassPrincipalId: z.string().min(1).optional(),

@@ -29,6 +29,8 @@ test("only the configured Mini App can use direct API CORS, with normal auth sti
     } });
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get("Access-Control-Allow-Headers")).not.toContain("dev-bypass");
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain("X-Telegram-Session");
+    expect(preflight.headers.get("Access-Control-Allow-Headers")).not.toContain("X-Telegram-Refresh");
     expect((await fetch(h.baseUrl + "/api/bootstrap", { headers })).status).toBe(401);
     expect((await h.apiFetch("/api/sessions", { headers })).status).toBe(200);
     for (const path of ["/api/sessions", "/ws", "/ws/terminal"]) {
@@ -125,6 +127,30 @@ test("webrtc config works standalone or alongside directOrigins and gates signal
       pcId: "pc-1",
       candidate: { candidate: "candidate:1" },
     });
+  } finally {
+    await h.dispose();
+  }
+});
+
+test("only authenticated Telegram header requests receive uncached session proofs", async () => {
+  const h = await createIntegrationHarness();
+  try {
+    const path = "/api/auth/renew";
+    const raw = h.signInitData(h.ownerId);
+    expect((await fetch(h.baseUrl + path, { method: "POST" })).status).toBe(401);
+    const query = await fetch(h.baseUrl + path + "?initData=" + encodeURIComponent(raw), { method: "POST" });
+    expect(query.status).toBe(403);
+    const response = await h.apiFetch(path, { method: "POST" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const session = await response.json();
+    expect(session.access).toBeTruthy();
+    expect(session.refresh).toBeTruthy();
+    expect(session.access).not.toBe(session.refresh);
+    expect(session.expiresInSec).toBe(604800);
+    expect(session.canRenew).toBe(true);
+    const boot = await h.apiFetch("/api/bootstrap");
+    expect(await boot.text()).not.toContain(session.refresh);
   } finally {
     await h.dispose();
   }

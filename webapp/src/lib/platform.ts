@@ -17,6 +17,7 @@ import {
   toggleTelegramFullscreen,
   triggerPlatformDownload as triggerTelegramOrBrowserDownload,
 } from "./telegram";
+import { telegramSession } from "./telegram-session";
 import { applyAppViewportHeight, resolveAppViewportHeight } from "./viewport";
 
 export type HostPlatformName = "telegram" | "wecom" | "web";
@@ -75,6 +76,8 @@ export function getAuthHeaders(): Record<string, string> {
   const initData = getTelegramInitData();
   if (initData) {
     headers["x-telegram-init-data"] = initData;
+    const access = telegramSession.accessFor(initData);
+    if (access) headers["x-telegram-session"] = access;
   }
   if (isDevBypassEnabled()) {
     headers["x-dev-bypass"] = "1";
@@ -84,7 +87,11 @@ export function getAuthHeaders(): Record<string, string> {
 
 export function appendAuthQueryParams(params: URLSearchParams): void {
   const initData = getTelegramInitData();
-  if (initData) params.set("initData", initData);
+  if (initData) {
+    params.set("initData", initData);
+    const access = telegramSession.accessFor(initData);
+    if (access) params.set("tgSession", access);
+  }
   if (isDevBypassEnabled()) params.set("devBypass", "1");
 }
 

@@ -1,3 +1,5 @@
+import type { UploadAction, UploadReceipt } from "../shared/large-upload";
+import type { WebAuthRenewal } from "../shared/web-auth";
 import type {
   ApprovalMode,
   AuthenticatedUser,
@@ -354,7 +356,13 @@ export interface ChannelRegistryPort {
 }
 
 export type WebAuthResult =
-  | { ok: true; user: AuthenticatedUser; isDevBypass?: boolean }
+  | {
+      ok: true;
+      user: AuthenticatedUser;
+      isDevBypass?: boolean;
+      expiresAtSec?: number;
+      renewal?: WebAuthRenewal;
+    }
   | { ok: false; status: 401 | 403; error: string };
 
 export interface WebAuthProviderPort {
@@ -410,7 +418,17 @@ export interface TerminalPort {
   disposeAll(): void;
 }
 
+export type ResolvedAttachment = {
+  id: string;
+  absPath: string;
+  relPath: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+} & ({ kind: "file"; data: Blob } | { kind: "image" | "audio"; data: Buffer });
+
 export interface WorkspaceFsPort {
+  transferUpload(root: string, session: string, input: UploadAction): Promise<UploadReceipt>;
   validateWorkspacePath(inputPath: string): WorkspaceValidationResult;
   directoryExists(absPath: string): boolean;
   getBrowseRoots(): { homePath: string; rootPaths: string[]; defaultBrowsePath?: string };
@@ -440,19 +458,7 @@ export interface WorkspaceFsPort {
     workspaceRoot: string,
     input: { fileName: string; mimeType: string; data: Buffer; prefix?: "att" | "out" },
   ): Promise<StoredAttachmentFile>;
-  resolveSessionAttachment(
-    workspaceRoot: string,
-    attachmentId: string,
-  ): Promise<{
-    id: string;
-    kind: "image" | "audio" | "file";
-    absPath: string;
-    relPath: string;
-    fileName: string;
-    mimeType: string;
-    size: number;
-    data: Buffer;
-  } | null>;
+  resolveSessionAttachment(workspaceRoot: string, attachmentId: string): Promise<ResolvedAttachment | null>;
 }
 
 export interface SpeechToTextPort {

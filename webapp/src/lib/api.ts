@@ -33,7 +33,10 @@ import type {
   WorkspaceGitDiffDto,
   WorkspaceQuickEntryDto,
 } from "@shared/contracts";
+import { telegramLoginMessage } from "./telegram-session";
 import { consumeEarlyBootstrap } from "./early-bootstrap";
+import { SIMPLE_UPLOAD_LIMIT } from "@shared/large-upload";
+import { uploadLargeFile, type UploadProgress } from "./large-upload";
 import { connection } from "./connection";
 import { appendAuthQueryParams, getAuthHeaders } from "./platform";
 
@@ -76,6 +79,11 @@ export function buildAttachmentUrl(
   return `${connection.origin()}/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}${qs ? `?${qs}` : ""}`;
 }
 
+function apiErrorMessage(status: number, error?: string) {
+  if (status === 401) return telegramLoginMessage(error);
+  return error || `HTTP ${status}`;
+}
+
 export class ApiResponseError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -98,7 +106,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     return {};
   })) as { error?: string } & T;
   if (!res.ok) {
-    throw new ApiResponseError(res.status, json.error || `HTTP ${res.status}`);
+    throw new ApiResponseError(res.status, apiErrorMessage(res.status, json.error));
   }
   return json;
 }
@@ -310,8 +318,10 @@ export const api = {
   uploadAttachment: (
     id: string,
     file: File,
-    onProgress?: (percent: number) => void,
+    onProgress?: UploadProgress,
+    signal?: AbortSignal,
   ): Promise<{ ok: boolean; attachment: TurnAttachment }> => {
+    if (file.size > SIMPLE_UPLOAD_LIMIT) return uploadLargeFile(apiFetch, id, file, onProgress, signal);
     const url = `/api/sessions/${encodeURIComponent(id)}/attachments`;
     const form = new FormData();
     form.append("file", file, file.name);
@@ -350,7 +360,7 @@ export const api = {
           resolve({ ok: true, attachment: parsed.attachment });
         } else {
           if ([502, 503, 504].includes(xhr.status)) connection.failed(origin);
-          reject(new Error(parsed.error || `上传失败 (HTTP ${xhr.status})`));
+          reject(new Error(apiErrorMessage(xhr.status, parsed.error || `上传失败 (HTTP ${xhr.status})`)));
         }
       };
 
@@ -358,6 +368,11 @@ export const api = {
         connection.failed(origin);
         reject(new Error("上传中断，请检查附件状态后再重试"));
       };
+      const abort = () => xhr.abort();
+      xhr.onabort = () => reject(new Error("上传已取消"));
+      xhr.onloadend = () => signal?.removeEventListener("abort", abort);
+      signal?.throwIfAborted();
+      signal?.addEventListener("abort", abort, { once: true });
       xhr.send(form);
     });
   },
@@ -439,7 +454,7 @@ export const api = {
     );
     if (!res.ok) {
       const json = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(json.error || `HTTP ${res.status}`);
+      throw new Error(apiErrorMessage(res.status, json.error));
     }
     return res.text();
   },

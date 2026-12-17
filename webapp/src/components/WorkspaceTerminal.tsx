@@ -277,7 +277,7 @@ export function WorkspaceTerminal({
         setErrorMsg(ev.reason);
       }
       if (!ptyExitedRef.current && ev.code !== 1000) {
-        connection.failed(routeKey, "终端连接中断");
+        if (ev.code !== 4001) connection.failed(routeKey, "终端连接中断");
         setStatus("connecting");
         if (reconnectTimer === null) {
           reconnectTimer = window.setTimeout(() => {

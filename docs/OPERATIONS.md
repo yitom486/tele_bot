@@ -14,7 +14,9 @@
 - **`/api/*` 与 `/ws` 鉴权**：
   - HTTP 请求通过请求头 `X-Telegram-Init-Data`（或查询参数 `?initData=`）提交 Telegram Mini App `initData`；
   - WebSocket 连接通过查询参数 `/ws?initData=...` 鉴权；
-  - 服务端使用 `telegram.botToken` 校验 HMAC-SHA256 签名及 `auth_date` 有效期（默认 24 小时），并校验解析出的 `user.id` 必须在 `telegram.allowedUserIds` 白名单内。
+  - 网关校验 Telegram 签名和 `auth_date`，再检查 `telegram.allowedUserIds` 或 `webapp.allowedPrincipals`。原始凭证和每次续期默认有效 7 天，`webapp.initDataMaxAgeSec` 可设为 60 至 604800 秒。延长窗口也会延长泄露凭证可被使用的时间。
+  - 前台页面在有效期过半后自动续期，恢复可见时再次检查。同一次启动从 `auth_date` 起最多 30 天。原始凭证过期后，业务请求还需携带 `X-Telegram-Session` 或查询参数 `tgSession`。聊天和终端连接到期时网关用关闭码 `4001` 通知客户端使用当前凭证重连。代理日志不得记录鉴权请求头和查询串。
+  - 续期凭证仅存在当前页面内存。返回“登录已过期”时先保存草稿，再从 Telegram 机器人菜单重新打开。不要反复刷新旧链接。移除账号的全部白名单授权并重载网关可阻断其后续请求。
   - **代理防降级规则**：一旦请求存在 `cf-connecting-ip`、`cf-ray` 或 `x-forwarded-for` 代理请求头，`devBypass` 会被无条件拒绝（返回 `401`），仅纯本地直连 `127.0.0.1` 且显式配置 `webapp.devBypassUserId` 时才允许本地调试旁路。
 - **`/webhook/notify` 鉴权**：该端点与 Mini App 共用 `127.0.0.1:8788`。必须配置非空的 `notifications.webhook.secret`（或 `TELE_BOT_WEBHOOK_SECRET`），请求头 `X-Webhook-Secret` 使用 SHA-256 恒定时间比对校验；未配置或密钥错误一律返回 `401`（不再跳过鉴权）。当开启独立 Webhook 服务（`notifications.webhook.enabled: true`）且未配置密钥时，会在启动阶段直接拒绝启动；仅启用 Mini App（包括 HTTPS Tunnel）时不会阻断启动，`/webhook/notify` 保持 `401` 关闭状态。
 
@@ -25,6 +27,7 @@
 | `GET` | `/health` | 公开 | 健康检查，返回 `{ ok: true, service: "tele_bot_webapp", hasDist: boolean, draining: boolean, activeTurns: number }` |
 | `POST` | `/webhook/notify` | `X-Webhook-Secret` | 外部主动通知推送（校验 `sessionId` 或 `chatId` + 可选 `threadId`/`title` + `message`） |
 | `GET` | `/api/route-probe` | 仅启用直连或 WebRTC 时公开 | 返回本次运行的随机 `instance`，不含会话或用户信息。禁止缓存 |
+| `POST` | `/api/auth/renew` | 请求头 `X-Telegram-Init-Data` | 同源请求。原始凭证过期后必须同时带有效的 `X-Telegram-Refresh`。返回 `access`、`refresh`、`expiresInSec`、`canRenew`，禁止缓存。仅凭访问证明无法在原始凭证过期后续期 |
 | `POST` | `/api/rtc/offer` | Telegram `initData` | 提交 SDP Offer。首次连接省略 `pcId`，ICE 重启携带原 `pcId`，仅原账号可重新协商 |
 | `POST` | `/api/rtc/candidate` | Telegram `initData` | 当 `webapp.webrtc.enabled: true` 时向已建连的 PeerConnection 增量投递 Trickle ICE 候选 |
 | `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表（含 `homePath` 与智能默认浏览目录 `defaultBrowsePath`）、运行时列表及会话摘要 |
@@ -52,7 +55,8 @@
 | `DELETE` | `/api/sessions/:id/queue` | Telegram `initData` | 清空当前会话全部排队指令并广播 `queue_updated` |
 | `DELETE` | `/api/sessions/:id/queue/:queueId` | Telegram `initData` | 撤回单条排队中的指令并广播 `queue_updated` |
 | `POST` | `/api/sessions/:id/queue/:queueId/steer` | Telegram `initData` | 将指定排队指令提升为最高优先级并中断当前回合立即插队执行（会话空闲时直接启动） |
-| `POST` | `/api/sessions/:id/attachments` | Telegram `initData` | `multipart/form-data` 上传图片或任意文件至工作区 `.tele_bot_uploads/`（单图 ≤15MB / 文件 ≤25MB） |
+| `POST` | `/api/sessions/:id/attachments` | Telegram `initData` | `multipart/form-data` 上传图片或任意文件至工作区 `.tele_bot_uploads/`（单图 ≤15 MiB / 文件 ≤25 MiB） |
+| `POST` | `/api/sessions/:id/uploads/:digest/:size/:op` | 同上，逐请求校验会话所有权 | 普通文件上限 2 GiB。路径包含整文件 SHA-256 小写十六进制和字节数。`begin` / `finish` 提交 JSON `{name}`，`part?offset=…&hash=…` 提交 1 MiB 二进制分片（尾片可更短）及分片 SHA-256，`cancel` 放弃未完成上传。回执含下一个字节位置 `offset`，确认保存后才含 `attachment`。 |
 | `GET` | `/api/sessions/:id/attachments/:attachmentId` | Telegram `initData` | 按会话归属校验读取用户上传附件或 Agent 生成图片（光栅图安全内联，SVG 等强制附件下载 + `sandbox` CSP） |
 | `GET` | `/api/sessions/:id/permissions` | Telegram `initData` | 查询当前会话待处理的工具权限审批列表 |
 | `POST` | `/api/sessions/:id/permissions/:token` | Telegram `initData` | 在工作台内批准或拒绝待审批工具调用（`{ optionId }` 或 `{ cancel: true }`），并同步更新 Telegram 卡片 |

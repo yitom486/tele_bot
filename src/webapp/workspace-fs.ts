@@ -1,3 +1,5 @@
+import type { ResolvedAttachment } from "../ports/outbound";
+import { SIMPLE_UPLOAD_LIMIT } from "../shared/large-upload";
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -21,7 +23,7 @@ const IGNORED_BROWSE_DIRS = new Set([
 ]);
 export const UPLOADS_DIR_NAME = ".tele_bot_uploads";
 export const MAX_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024;
-export const MAX_FILE_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const MAX_FILE_UPLOAD_BYTES = SIMPLE_UPLOAD_LIMIT;
 const ATTACHMENT_ID_REGEX = /^(?:att|out)_[a-f0-9]{16}$/;
 const RASTER_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
@@ -385,7 +387,7 @@ export async function getWorkspaceGitDiff(
   };
 }
 
-function guessMimeType(fileName: string, fallback = "application/octet-stream"): string {
+export function guessMimeType(fileName: string, fallback = "application/octet-stream"): string {
   const ext = extname(fileName).toLowerCase();
   const map: Record<string, string> = {
     ".png": "image/png",
@@ -421,7 +423,7 @@ function guessMimeType(fileName: string, fallback = "application/octet-stream"):
   return map[ext] ?? fallback;
 }
 
-function sanitizeAttachmentFileName(rawName: string, mimeType: string): string {
+export function sanitizeAttachmentFileName(rawName: string, mimeType: string): string {
   const base = basename(rawName || "")
     .replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_")
     .replace(/\s+/g, " ")
@@ -528,16 +530,7 @@ export async function saveWorkspaceAttachment(
 export async function resolveWorkspaceAttachment(
   workspaceRoot: string,
   attachmentId: string,
-): Promise<{
-  id: string;
-  kind: "image" | "audio" | "file";
-  absPath: string;
-  relPath: string;
-  fileName: string;
-  mimeType: string;
-  size: number;
-  data: Buffer;
-} | null> {
+): Promise<ResolvedAttachment | null> {
   if (!ATTACHMENT_ID_REGEX.test(attachmentId)) {
     return null;
   }
@@ -557,22 +550,19 @@ export async function resolveWorkspaceAttachment(
   const fileName = match.slice(attachmentId.length + 2) || match;
   const mimeType = guessMimeType(fileName, "application/octet-stream");
   const cleanMime = mimeType.split(";")[0]!.trim().toLowerCase();
-  const data = await readFile(absPath);
-
-  return {
+  const metadata = {
     id: attachmentId,
-    kind: isRasterImageMime(cleanMime)
-      ? "image"
-      : isAudioAttachmentMime(cleanMime)
-        ? "audio"
-        : "file",
     absPath,
     relPath: `${UPLOADS_DIR_NAME}/${match}`,
     fileName,
     mimeType: cleanMime,
-    size: data.byteLength,
-    data,
+    size: st.size,
   };
+  if (st.size <= MAX_FILE_UPLOAD_BYTES && (isRasterImageMime(cleanMime) || isAudioAttachmentMime(cleanMime))) {
+    return { ...metadata, kind: isRasterImageMime(cleanMime) ? "image" : "audio", data: await readFile(absPath) };
+  }
+  // A prompt needs the path, not a multi-gigabyte Buffer. Downloads stream from disk.
+  return { ...metadata, kind: "file", data: Bun.file(absPath) };
 }
 
 export function resolveBrowseRoots(allowedRoots: string[]): {

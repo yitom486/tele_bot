@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppConfigSchema } from "../src/config/schema";
 import { authorizeWebAppRequest, verifyTelegramInitData } from "../src/webapp/auth";
+import { TelegramWebAuthProvider } from "../src/adapters/telegram-web-auth.adapter";
 import { resolveInsideWorkspace } from "../src/webapp/workspace-fs";
 
 function buildSignedInitData(
@@ -26,6 +27,56 @@ function buildSignedInitData(
 }
 
 describe("WebApp initData auth & workspace path sandbox", () => {
+  test("Telegram sessions last seven days and renew only with a live, launch-bound refresh proof", () => {
+    const botToken = "test:token";
+    const config = AppConfigSchema.parse({ telegram: { botToken, allowedUserIds: [42, 43] } });
+    const day = 86_400;
+    const start = 1_800_000_000;
+    const raw = buildSignedInitData(botToken, { id: 42 }, start);
+    const other = buildSignedInitData(botToken, { id: 43 }, start);
+    const check = (days: number, path: string, headers: Record<string, string> = {}, data = raw) =>
+      authorizeWebAppRequest(new Request("https://localhost" + path, {
+        method: path === "/api/auth/renew" ? "POST" : "GET",
+        headers: { "x-telegram-init-data": data, ...headers },
+      }), config, start + days * day);
+    const renew = "/api/auth/renew";
+    expect(verifyTelegramInitData(raw, botToken, undefined, start + 7 * day).ok).toBe(true);
+    expect(check(7, "/api/bootstrap").ok).toBe(true);
+    expect(check(8, renew)).toMatchObject({ ok: false, status: 401 });
+    const first = check(4, renew);
+    if (!first.ok || !first.renewal) throw new Error("missing renewal");
+    const { access, refresh } = first.renewal;
+    expect(check(8, "/api/bootstrap", { "x-telegram-session": access }).ok).toBe(true);
+    expect(check(8, "/ws/terminal?tgSession=" + access).ok).toBe(true);
+    expect(check(8, "/ws?tgSession=" + access + "x").ok).toBe(false);
+    expect(check(8, renew, { "x-telegram-session": access }).ok).toBe(false);
+    expect(check(8, renew, { "x-telegram-refresh": access }).ok).toBe(false);
+    expect(check(8, renew, { "x-telegram-refresh": refresh }, other).ok).toBe(false);
+    expect(check(12, renew, { "x-telegram-refresh": refresh }).ok).toBe(false);
+    let proof = refresh;
+    for (const days of [8, 14, 20, 26, 29]) {
+      const next = check(days, renew, { "x-telegram-refresh": proof });
+      if (!next.ok || !next.renewal) throw new Error("renewal stopped early");
+      proof = next.renewal.refresh;
+    }
+    expect(check(31, renew, { "x-telegram-refresh": proof }).ok).toBe(false);
+    config.telegram.allowedUserIds = [43];
+    expect(check(8, renew, { "x-telegram-refresh": refresh })).toMatchObject({ ok: false, status: 403 });
+  });
+
+  test("Telegram provider respects a shorter configured window and explains expiry in Chinese", () => {
+    const botToken = "test:token";
+    const config = AppConfigSchema.parse({
+      telegram: { botToken, allowedUserIds: [42] }, webapp: { initDataMaxAgeSec: 3600 },
+    });
+    const raw = buildSignedInitData(botToken, { id: 42 }, Math.floor(Date.now() / 1000) - 7200);
+    const request = new Request("https://localhost/ws?initData=" + encodeURIComponent(raw));
+    expect(new TelegramWebAuthProvider(config).authenticate(request)).toMatchObject({
+      ok: false, status: 401, error: expect.stringContaining("重新打开"),
+    });
+    expect(AppConfigSchema.safeParse({ ...config, webapp: { initDataMaxAgeSec: 0 } }).success).toBe(false);
+  });
+
   test("verifies valid Telegram HMAC-SHA256 initData and enforces allowedUserIds", () => {
     const token = "123456:ABC-DEF-test-token";
     const cfg = AppConfigSchema.parse({

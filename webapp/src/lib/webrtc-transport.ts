@@ -15,7 +15,7 @@ export interface WebRtcTransportLike {
   connect(
     iceServers: Array<{ urls: string[] }>,
     instance: string,
-    authHeaders: Record<string, string>,
+    authHeaders: () => Record<string, string>,
     onDrop: (reason?: string) => void,
     onDisconnected?: () => void,
   ): Promise<void>;
@@ -351,7 +351,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
   async connect(
     iceServers: Array<{ urls: string[] }>,
     instance: string,
-    authHeaders: Record<string, string>,
+    authHeaders: () => Record<string, string>,
     onDrop: (reason?: string) => void,
     onDisconnected?: () => void,
   ): Promise<void> {
@@ -375,7 +375,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
         if (serverPcId) {
           void fetch("/api/rtc/candidate", {
             method: "POST",
-            headers: { "content-type": "application/json", ...authHeaders },
+            headers: { "content-type": "application/json", ...authHeaders() },
             redirect: "error",
             body: JSON.stringify({ pcId: serverPcId, candidate: ev.candidate.toJSON() }),
           }).catch(() => undefined);
@@ -433,7 +433,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       const offerRes = await fetch("/api/rtc/offer", {
         signal,
         method: "POST",
-        headers: { "content-type": "application/json", ...authHeaders },
+        headers: { "content-type": "application/json", ...authHeaders() },
         redirect: "error",
         body: JSON.stringify({ sdp: localDesc.sdp, type: localDesc.type, pcId: previousId ?? undefined }),
       });

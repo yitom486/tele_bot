@@ -1,3 +1,4 @@
+import { transferUpload } from "../webapp/large-upload";
 import { realpathExistingDirectory } from "../config/fs-paths";
 import { validateWorkspacePath } from "../config/loader";
 import type { AppConfig } from "../config/schema";
@@ -20,6 +21,7 @@ import {
  * Driven adapter exposing symlink-safe read-only workspace inspection, path validation, and attachment storage.
  */
 export class LocalWorkspaceFsAdapter implements WorkspaceFsPort {
+  readonly transferUpload = transferUpload;
   constructor(private readonly config: AppConfig) {}
 
   validateWorkspacePath(inputPath: string): WorkspaceValidationResult {

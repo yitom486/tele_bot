@@ -298,7 +298,7 @@ export class ConnectionManager {
             await transport.connect(
               this.config.webrtc!.iceServers,
               instance,
-              this.authHeadersProvider(),
+              this.authHeadersProvider,
               (reason) => {
                 if (this.webrtcTransport !== transport) return;
                 this.failed("webrtc", reason?.startsWith("ICE") ? "ICE 连接失效" : "数据通道关闭");

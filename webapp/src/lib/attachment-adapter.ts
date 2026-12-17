@@ -6,6 +6,7 @@ import type {
   PendingAttachment,
 } from "@assistant-ui/react";
 import type { TurnAttachmentDto } from "@shared/contracts";
+import { LARGE_UPLOAD_LIMIT as MAX_FILE_BYTES, SIMPLE_UPLOAD_LIMIT } from "@shared/large-upload";
 import { api, buildAttachmentUrl } from "./api";
 import { buildComposerCreateAttachment } from "./composer-drafts";
 import { isTransientUploadError, planImageCompression } from "./image-compression";
@@ -21,7 +22,6 @@ export function toCreateAttachment(
 }
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
-const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const JPEG_QUALITY = 0.78;
 const RASTER_COMPRESSIBLE = new Set(["image/jpeg", "image/png", "image/webp"]);
 const SERVER_ATTACHMENT_ID_REGEX = /^att_[a-zA-Z0-9_-]+$/;
@@ -148,7 +148,7 @@ export function createTeleBotAttachmentAdapter(
   const byServerId = new Map<string, TurnAttachmentDto>();
   const pendingUploads = new Map<
     string,
-    { promise: Promise<TurnAttachmentDto | null>; settle: (value: TurnAttachmentDto | null) => void }
+    { controller: AbortController; promise: Promise<TurnAttachmentDto | null>; settle: (value: TurnAttachmentDto | null) => void }
   >();
   let counter = 0;
 
@@ -176,8 +176,7 @@ export function createTeleBotAttachmentAdapter(
       }
 
       if (file.size > maxBytes) {
-        const limitMb = Math.round(maxBytes / (1024 * 1024));
-        const msg = `文件体积超过 ${limitMb} MB 上限`;
+        const msg = isImage ? "图片超过 15 MiB 上限" : "文件超过 2 GiB 上限";
         callbacks?.onStatus?.({ state: "error", label: msg });
         yield {
           id: clientId,
@@ -194,7 +193,8 @@ export function createTeleBotAttachmentAdapter(
       const uploadPromise = new Promise<TurnAttachmentDto | null>((resolve) => {
         settleUpload = resolve;
       });
-      pendingUploads.set(clientId, { promise: uploadPromise, settle: settleUpload });
+      const controller = new AbortController();
+      pendingUploads.set(clientId, { controller, promise: uploadPromise, settle: settleUpload });
 
       callbacks?.onStatus?.({
         state: "uploading",
@@ -218,21 +218,22 @@ export function createTeleBotAttachmentAdapter(
         });
 
         const uploadOnce = () =>
-          api.uploadAttachment(sessionId, prepared, (pct) => {
+          api.uploadAttachment(sessionId, prepared, (pct, stage) => {
+            if (controller.signal.aborted) return;
+            const total = (prepared.size / 1048576).toFixed(1);
             callbacks?.onStatus?.({
               state: "uploading",
-              label:
-                pct >= 99
-                  ? `已发出，等待服务端确认 (${sizeKb} KB)...`
-                  : `上传中 ${pct}% (${sizeKb} KB)`,
+              label: stage === "hash" ? `计算指纹 ${pct}%` : stage === "verify" ? "正在核验完整文件" :
+                stage === "upload" ? `上传 ${pct}% · ${total} MiB` :
+                pct >= 99 ? "等待服务端确认" : `上传中 ${pct}% (${sizeKb} KB)`,
             });
-          });
+          }, controller.signal);
 
         let res: Awaited<ReturnType<typeof api.uploadAttachment>>;
         try {
           res = await uploadOnce();
         } catch (firstErr) {
-          if (!isTransientUploadError(firstErr)) throw firstErr;
+          if (controller.signal.aborted || prepared.size > SIMPLE_UPLOAD_LIMIT || !isTransientUploadError(firstErr)) throw firstErr;
           callbacks?.onStatus?.({
             state: "uploading",
             label: `网络波动，正在自动重试 (${sizeKb} KB)...`,
@@ -241,6 +242,7 @@ export function createTeleBotAttachmentAdapter(
           res = await uploadOnce();
         }
 
+        if (controller.signal.aborted) return;
         byClientId.set(clientId, res.attachment);
         byServerId.set(res.attachment.id, res.attachment);
         settleUpload(res.attachment);
@@ -257,6 +259,7 @@ export function createTeleBotAttachmentAdapter(
         };
       } catch (err) {
         settleUpload(null);
+        if (controller.signal.aborted) return;
         const message = err instanceof Error ? err.message : "上传失败";
         callbacks?.onStatus?.({ state: "error", label: message });
         yield {
@@ -281,6 +284,7 @@ export function createTeleBotAttachmentAdapter(
         }
       }
       if (!uploaded) {
+        if (attachment.file.size > SIMPLE_UPLOAD_LIMIT) throw new Error("大文件尚未上传完成，请重新选择原文件续传");
         const prepared = isRasterImageFile(attachment.file)
           ? await maybeCompressImage(attachment.file)
           : attachment.file;
@@ -327,6 +331,7 @@ export function createTeleBotAttachmentAdapter(
     async remove(attachment: Attachment): Promise<void> {
       const pending = pendingUploads.get(attachment.id);
       if (pending) {
+        pending.controller.abort();
         pending.settle(null);
         pendingUploads.delete(attachment.id);
       }
@@ -377,6 +382,7 @@ export function createTeleBotAttachmentAdapter(
     },
     clearCache: () => {
       for (const entry of pendingUploads.values()) {
+        entry.controller.abort();
         entry.settle(null);
       }
       pendingUploads.clear();
