@@ -1,5 +1,6 @@
 import type { CompleteAttachment, ThreadMessageLike } from "@assistant-ui/react";
 import { buildAttachmentUrl } from "@/lib/api";
+import { isTurnInProgress } from "@/lib/realtime-sync";
 import { resolveToolCallResult } from "@/lib/queue-state";
 import type {
   ToolTraceItemDto,
@@ -252,6 +253,7 @@ export function turnToMessages(turn: TurnRecordDto, sessionId: string): ThreadMe
 
   const tools = parseJsonArray<ToolTraceItemDto>(turn.toolsJson);
   const segments = parseJsonArray<TurnSegmentDto>(turn.segmentsJson);
+  const inProgress = isTurnInProgress(turn.phase);
   const assistantParts = buildAssistantContent({
     sessionId,
     thoughtText: turn.thoughtText,
@@ -260,7 +262,7 @@ export function turnToMessages(turn: TurnRecordDto, sessionId: string): ThreadMe
     outputImages,
     segments,
     errorMessage: turn.errorMessage,
-    isStreaming: false,
+    isStreaming: inProgress,
   });
   if (turn.phase === "interrupted") {
     assistantParts.push({
@@ -291,8 +293,9 @@ export function turnToMessages(turn: TurnRecordDto, sessionId: string): ThreadMe
   out.push({
     id: `${turn.id}-assistant`,
     role: "assistant",
-    status:
-      turn.phase === "stopped" || turn.phase === "interrupted"
+    status: inProgress
+      ? { type: "running" }
+      : turn.phase === "stopped" || turn.phase === "interrupted"
         ? { type: "incomplete", reason: "cancelled" }
         : { type: "complete", reason: "stop" },
     content: assistantParts,

@@ -242,6 +242,12 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
       expect(submitRes.status).toBe("started");
       await promptStarted.promise;
       expect(worker.getActiveTurnCount()).toBe(1);
+      // The worker can stay silent for a long time after the last progress frame.
+      // A cached pre-prompt snapshot must not tell the browser to stop the live turn.
+      expect((await gw1.sessionService.getSessionState(sessionId))?.isTurnRunning).toBe(true);
+      const boot = gw1.sessionService.getBootstrapData({ id: 1001 }, { sessionId });
+      expect(boot.initialSessionState?.isTurnRunning).toBe(true);
+      expect(boot.sessions.find((s) => s.id === sessionId)?.isTurnRunning).toBe(true);
 
       // 2. Gracefully stop Gateway #1 MID-TURN — must finish fast WITHOUT killing worker turn
       const stopStart = Date.now();
@@ -298,6 +304,7 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
           wsEvents.some((e) => e.type === "turn_finished" && e.sessionId === sessionId),
       );
 
+      expect((await gw2.sessionService.getSessionState(sessionId))?.isTurnRunning).toBe(false);
       const savedTurns = gw2.turnService.listTurns(sessionId, 10, 0);
       expect(savedTurns.length).toBe(1);
       expect(savedTurns[0].phase).toBe("done");

@@ -64,7 +64,7 @@ export function resolveToolCallResult(
   tool: Pick<ToolTraceItemDto, "status" | "approvalNote">,
   isStreaming: boolean,
 ): string | undefined {
-  if (isStreaming && (tool.status === "pending" || tool.status === "running")) {
+  if (isStreaming && (tool.status === "pending" || tool.status === "running" || tool.status === "in_progress")) {
     return undefined;
   }
   return tool.approvalNote ? `${tool.status} · ${tool.approvalNote}` : tool.status;

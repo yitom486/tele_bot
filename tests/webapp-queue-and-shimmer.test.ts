@@ -24,6 +24,7 @@ function makeQueueItem(overrides: Partial<QueuedPromptDto>): QueuedPromptDto {
 describe("WebApp queue reconciliation & running tool shimmer state", () => {
   test("resolveToolCallResult omits result for active running/pending tools during streaming so shimmer activates", () => {
     expect(resolveToolCallResult({ status: "running" }, true)).toBeUndefined();
+    expect(resolveToolCallResult({ status: "in_progress" }, true)).toBeUndefined();
     expect(resolveToolCallResult({ status: "pending" }, true)).toBeUndefined();
     expect(resolveToolCallResult({ status: "done" }, true)).toBe("done");
     expect(resolveToolCallResult({ status: "failed" }, true)).toBe("failed");

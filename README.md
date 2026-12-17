@@ -28,6 +28,7 @@
 - **全屏 Mini App 工作台（Hono + React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm.js）**
   - 同进程同端口由 **Hono + `Bun.serve`** 统一托管静态产物、REST API、Webhook、文件下载（`/dl/:token/:fileName`）、实时推流（`/ws`）与**独立保活的工作区交互式 PTY 终端页签（`/ws/terminal`，内置 `Enter` / 换行 / 方向键与输入辅助栏，适配 `agy` 等 TUI 交互）**，所有接口均校验 Telegram `initData` HMAC-SHA256 与按用户 `ownerUserId` 强隔离。
   - 打开工作台时并行预取 `/api/bootstrap`。空会话按需加载 Markdown 渲染器，窄屏打开会话页时才加载列表。阅读器卸载后，历史缓存最多保留 8 个会话，每个会话最多保留最新 30 轮，更早的记录可重新分页加载。
+  - **排队与插队反馈**。运行中按 Enter 排队，按 Ctrl/Cmd + Enter 插队，也可点对应按钮。提交后可立即继续输入。原生插队成功后显示「已送入本轮」，请求失败会恢复原文和已上传附件，保留等待期间的新输入。
   - 支持**按会话 Zustand `persist` 输入草稿持久化（刷新/退出/崩溃重开不丢字）**、**忙碌态直接输入并一键「排队 / 插队」及可视化队列条**、**图片与任意文件上传（点击 `+`、拖拽、`Ctrl+V` 粘贴截图、大图自动压缩、能力感知多模态/工作区路径路由及历史回显）**、聊天框内快捷切换模型/思考等级/审批策略、内联工具权限审批卡片、工作区文件一键引用到对话、历史消息分页加载，以及交互式可缩放 Mermaid 与 PNG/SVG/MMD Telegram 原生导出。
   - **工作台更新提醒**。前台每分钟、切回应用和恢复网络时检查版本。点「立即刷新」加载新版，或点「稍后」延后 30 分钟。点顶部网络状态可查看版本并手动检查。刷新前请先保存未发送的内容。
   - **可选直连与 WebRTC P2P**。支持配置 `webapp.directOrigins`（`lan` / `tailscale`）以及可选内置 Go `pion/webrtc` Sidecar（`webapp.webrtc.enabled: true`），优先局域网，其余线路按延迟优选。点顶部网络状态可查看心跳、故障原因与重试倒计时。支持 ICE 重启和自动回退，请保留用于页面加载和信令协商的公网入口。详见[接入与回退步骤](./docs/OPERATIONS.md#direct-routes)。

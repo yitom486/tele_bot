@@ -57,7 +57,7 @@ export const ComposerDraftBridge: FC<{
   onHydrateAttachment?: (attachment: TurnAttachmentDto) => void;
 }> = ({ sessionId, busySubmitTriggerRef, onHydrateAttachment }) => {
   const aui = useAui();
-  const { onBusySubmit, resolveServerAttachmentId } = useContext(QuickComposerContext);
+  const { onBusySubmit, resolveServerAttachmentId, isSubmittingBusy, isMutatingQueue } = useContext(QuickComposerContext);
   const pendingDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
   const setPendingDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
   const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
@@ -137,20 +137,41 @@ export const ComposerDraftBridge: FC<{
 
   const submittingBusyRef = useRef(false);
 
-  // Register Enter-key busy submit handler so keyboard Enter queues / Ctrl+Enter steers
+  // Buttons and keyboard share one synchronous lock and the same rollback.
   useEffect(() => {
     busySubmitTriggerRef.current = (mode) => {
-      if (submittingBusyRef.current) return;
-      const state = auiRef.current.composer().getState();
-      const text = state.text.trim();
-      const rawAttachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
-      if (!text && rawAttachmentIds.length === 0) return;
+      if (submittingBusyRef.current || isSubmittingBusy || isMutatingQueue) return;
+      const composer = auiRef.current.composer();
+      const { text, attachments } = composer.getState();
+      const ids = attachments.map((a) => resolveServerIdRef.current(a.id));
+      if (!text.trim() && ids.length === 0) return;
+      if (attachments.some((a) => a.status?.type === "running" || a.status?.type === "incomplete")) return;
+
+      const store = useWorkbenchStore.getState();
+      const uploaded = (store.composerAttachments[sessionId] ?? []).filter((a) => ids.includes(a.id));
       submittingBusyRef.current = true;
       haptic(mode === "steer" ? "medium" : "light");
-      void onBusySubmit(mode, text, rawAttachmentIds)
-        .then((ok) => {
-          if (ok) {
-            auiRef.current.composer().reset();
+      store.clearComposerDraft(sessionId);
+      store.clearComposerAttachments(sessionId);
+      void composer.reset();
+      void onBusySubmit(mode, text.trim(), ids)
+        .then(async (ok) => {
+          if (ok) return;
+          // Keep edits made while the request was in flight, even after a tab switch.
+          const active = () => hydratedSessionRef.current === sessionId;
+          const newer = active()
+            ? auiRef.current.composer().getState().text
+            : useWorkbenchStore.getState().composerDrafts[sessionId];
+          const restored = [text, newer].filter(Boolean).join("\n");
+          store.setComposerDraft(sessionId, restored);
+          if (active()) auiRef.current.composer().setText(restored);
+          for (const att of uploaded) {
+            if (active()) {
+              onHydrateAttachmentRef.current?.(att);
+              await auiRef.current.composer().addAttachment(toCreateAttachment(sessionId, att))
+                .catch(() => undefined);
+            }
+            store.addComposerAttachment(sessionId, att);
           }
         })
         .finally(() => {
@@ -160,7 +181,7 @@ export const ComposerDraftBridge: FC<{
     return () => {
       busySubmitTriggerRef.current = null;
     };
-  }, [busySubmitTriggerRef, onBusySubmit]);
+  }, [busySubmitTriggerRef, isSubmittingBusy, isMutatingQueue, onBusySubmit, sessionId]);
 
   // Consume external snippet drafts (e.g. "引用到对话" or voice dictation into composer)
   useEffect(() => {
@@ -295,8 +316,7 @@ export const StableComposerExtra: FC = () => {
 };
 
 export const StableComposerBusyActions: FC = () => {
-  const aui = useAui();
-  const { view, isSubmittingBusy, onBusySubmit } = useContext(QuickComposerContext);
+  const { view, isSubmittingBusy, isMutatingQueue, submitBusyDraft } = useContext(QuickComposerContext);
   const canQueue = useAuiState(
     (s) => s.composer.text.trim().length > 0 || s.composer.attachments.length > 0,
   );
@@ -304,19 +324,10 @@ export const StableComposerBusyActions: FC = () => {
     s.composer.attachments.some((a) => a.status?.type === "running"),
   );
   const supportsNativeSteer = Boolean(view?.capabilities.supportsNativeSteer);
-  const disabled = !canQueue || isSubmittingBusy || hasUploadingAttachment;
-
-  const submitWithMode = async (mode: "follow_up" | "steer") => {
-    const state = aui.composer().getState();
-    const text = state.text.trim();
-    const rawAttachmentIds = state.attachments.map((a) => a.id).filter(Boolean);
-    if (!text && rawAttachmentIds.length === 0) return;
-    haptic(mode === "steer" ? "medium" : "light");
-    const ok = await onBusySubmit(mode, text, rawAttachmentIds);
-    if (ok) {
-      aui.composer().reset();
-    }
-  };
+  const hasFailedAttachment = useAuiState((s) =>
+    s.composer.attachments.some((a) => a.status?.type === "incomplete"),
+  );
+  const disabled = !canQueue || isSubmittingBusy || isMutatingQueue || hasUploadingAttachment || hasFailedAttachment;
 
   return (
     <>
@@ -331,7 +342,7 @@ export const StableComposerBusyActions: FC = () => {
             : "加入排队：本轮回复完成后自动执行（输入后直接回车也可排队）"
         }
         className="h-7 shrink-0 gap-1 rounded-full px-2 text-[11px]"
-        onClick={() => void submitWithMode("follow_up")}
+        onClick={() => submitBusyDraft("follow_up")}
       >
         {hasUploadingAttachment ? (
           <Loader2 className="size-3.5 animate-spin" />
@@ -353,7 +364,7 @@ export const StableComposerBusyActions: FC = () => {
               : "中断插队：立即中断当前任务并优先执行本条指令（ACP cancel + 队头优先）"
         }
         className="h-7 shrink-0 gap-1 rounded-full border-amber-500/40 bg-amber-500/15 px-2 text-[11px] text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 disabled:opacity-45"
-        onClick={() => void submitWithMode("steer")}
+        onClick={() => submitBusyDraft("steer")}
       >
         <Zap className="size-3.5" />
         <span>

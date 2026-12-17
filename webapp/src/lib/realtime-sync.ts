@@ -15,7 +15,7 @@ export function isTurnInProgress(phase: string | undefined): boolean {
   return phase === "thinking" || phase === "tooling" || phase === "answering";
 }
 
-function isFinalPhase(phase: string | undefined): boolean {
+export function isFinalPhase(phase: string | undefined): boolean {
   return phase === "done" || phase === "stopped" || phase === "interrupted" || phase === "error";
 }
 

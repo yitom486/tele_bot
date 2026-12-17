@@ -214,17 +214,6 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   });
   notificationServiceRef = notificationService;
 
-  const sessionService = new SessionService({
-    config,
-    repo,
-    runtime: runtimeAdapter,
-    runtimeAuth: runtimeAuthAdapter,
-    workspace: workspaceAdapter,
-    channels: channelRegistry,
-    terminal: terminalAdapter,
-    eventBus,
-  });
-
   const turnService = new TurnService({
     repo,
     runtime: runtimeAdapter,
@@ -233,6 +222,18 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     workspace: workspaceAdapter,
     speechToText: speechToTextAdapter,
     maxSavedTurnsPerSession: config.session.maxSavedTurnsPerSession,
+  });
+
+  const sessionService = new SessionService({
+    config,
+    turns: turnService,
+    repo,
+    runtime: runtimeAdapter,
+    runtimeAuth: runtimeAuthAdapter,
+    workspace: workspaceAdapter,
+    channels: channelRegistry,
+    terminal: terminalAdapter,
+    eventBus,
   });
 
   function recoverTurns(activeTurns: readonly RecoverableWorkerTurn[]): void {

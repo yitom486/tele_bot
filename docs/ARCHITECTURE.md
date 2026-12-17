@@ -198,6 +198,8 @@ sequenceDiagram
 
 `DurablePromptQueue` 负责持久化队列的读写、去重查询、恢复和交接。启动、提升优先级和正常完成都由 `TurnService` 检查会话是否空闲及服务是否正在停止，再决定是否取出下一条。先发送下一轮的首个 `turn.delta`，再发送 `queue.updated`。原生插队失败时，只有原回合仍在执行才会触发中断。若已换轮，指令按普通追加处理，空闲时直接启动。
 
+Mini App 用 TanStack Query 的提交参数显示待确认的排队、插队和提权操作。临时预览只在当前界面显示，持久化队列以服务端确认为准。HTTP 回执写入时检查提交前记录的会话队列版本和连接快照版本，避免覆盖更新的推送。请求失败时保留后续输入并恢复原草稿和已上传附件。
+
 独立 Worker 模式下，`RemoteAcpRuntimeAdapter` 在首次握手及每次重连成功后把 `hello.activeTurns` 交给 `TurnService.recoverFromSnapshot`。网关依据同一份快照接回任务、标记已中断的回合，并为已空闲的会话恢复排队指令。连接失败或协议不兼容时，网关保留数据库中的未完成状态和队列，等待下次握手。进程内模式启动时直接按空快照恢复。
 
 1. **非阻塞轮询与持久化排队/插队**：grammY `bot.start()` 采用严格串行 `getUpdates` 消费循环，所有长耗时回合均通过 `hctx.dispatchTurn()` 异步后台派发，确保 `/stop`、`stopped_message_generation`、`widget_query` 与 `ask`/`auto_readonly` 审批回调按钮**零阻塞即时响应**；会话忙碌时的新消息支持 `follow_up`（写入 SQLite `pending_prompts` 按序执行）与 `steer`（提权至队头并触发 ACP `cancel` 立即插队），带 `requestId` 幂等去重与重启自动续跑。
@@ -205,7 +207,7 @@ sequenceDiagram
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
 5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.4.8` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `1_800_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流；会话初始化时的配额探针采用短宽限窗口非阻塞后台回填，并经由 `src/shared/quota-format.ts` 统一格式化多池窗口与重置倒计时。
-6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerPrincipalId` 隔离推送），前端收到成功的 `hello` 后一次更新连接状态、活跃回合、待审批请求和排队指令。重连时对照前后回合 ID，旧帧缺少 ID 时用开始时间辅助判断。已结束或切换回合的后台会话会刷新历史与运行状态。队列读取同时检查快照版本和会话队列版本，丢弃过期响应。Mini App 的状态徽标本地刷新计时，思考或工具调用静默时无需重复推送完整快照。连接探活使用 `ping`/`pong`，并发探测共用最早的等待截止时间。连续握手失败时重试间隔逐步增加并加入随机偏移，成功收到 `hello` 后重置。长时间没有实际进展时由 `useTurnStalenessWatchdog` 校准后台状态。无论回合成功、被 `/stop` 中断或异常失败，结束路径均触发 `turn.finished`。
+6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerPrincipalId` 隔离推送），前端收到成功的 `hello` 后一次更新连接状态、活跃回合、待审批请求和排队指令。重连时对照前后回合 ID，旧帧缺少 ID 时用开始时间辅助判断。已结束或切换回合的后台会话会刷新历史与运行状态。队列读取同时检查快照版本和会话队列版本，丢弃过期响应。Mini App 的状态徽标本地刷新计时，思考或工具调用静默时无需重复推送完整快照。连接探活使用 `ping`/`pong`，并发探测共用最早的等待截止时间。连续握手失败时重试间隔逐步增加并加入随机偏移，成功收到 `hello` 后重置。会话列表、初始化数据和状态查询采用 `TurnService` 的运行记录，避免读到 Worker 启动任务前的空闲快照。静默时 `useTurnStalenessWatchdog` 会探活并查询状态。只有会话空闲、刷新后的历史确认同一轮已结束且实时流未变化，才清除实时状态。无论回合成功、被 `/stop` 中断或异常失败，结束路径均触发 `turn.finished`。
 
 ---
 

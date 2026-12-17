@@ -3,7 +3,6 @@ import type { VoiceRecorderController } from "@/hooks/use-voice-recorder";
 import type { PendingQuestionSpec } from "@/lib/pending-question";
 import type {
   ApprovalModeDto,
-  PromptBusyModeDto,
   QueuedPromptDto,
   SessionRuntimeViewDto,
 } from "@shared/contracts";
@@ -13,6 +12,9 @@ export interface QuickComposerContextValue {
   view: SessionRuntimeViewDto | undefined;
   isUpdating: boolean;
   isTurnRunning: boolean;
+  busyFeedback: { label: "正在插队" | "正在排队" | "已送入本轮"; text: string } | null;
+  promotingId?: string;
+  submitBusyDraft: (mode: "follow_up" | "steer") => void;
   isSubmittingBusy: boolean;
   isMutatingQueue: boolean;
   isConnectingCommands: boolean;
@@ -30,7 +32,7 @@ export interface QuickComposerContextValue {
     approvalMode?: ApprovalModeDto;
   }) => void;
   onBusySubmit: (
-    mode: PromptBusyModeDto,
+    mode: "follow_up" | "steer",
     text: string,
     attachmentIds: string[],
   ) => Promise<boolean>;
@@ -46,6 +48,8 @@ export const QuickComposerContext = createContext<QuickComposerContextValue>({
   view: undefined,
   isUpdating: false,
   isTurnRunning: false,
+  busyFeedback: null,
+  submitBusyDraft: () => undefined,
   isSubmittingBusy: false,
   isMutatingQueue: false,
   isConnectingCommands: false,

@@ -10,6 +10,7 @@ import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api } from "@/lib/api";
 import { connection } from "@/lib/connection";
 import { getPlatformCacheUserKey } from "@/lib/platform";
+import { upsertQueuedPromptList } from "@/lib/queue-state";
 import { mergeBootstrapTurns } from "@/lib/realtime-sync";
 import {
   readCachedSessionState,
@@ -19,7 +20,7 @@ import {
   writeCachedSessionTurns,
 } from "@/lib/session-cache";
 import { useWorkbenchStore } from "@/stores/workbench-store";
-import type { PermissionResponsePayloadDto, TurnRecordDto } from "@shared/contracts";
+import type { PermissionResponsePayloadDto, QueuedPromptDto, TurnRecordDto } from "@shared/contracts";
 
 const SESSION_QUERY_STALE_MS = 5 * 60_000;
 const SESSION_LIST_STALE_MS = 3 * 60_000;
@@ -420,29 +421,56 @@ export function useSessionMutations(sessionId: string | null) {
     onSuccess: () => invalidateSession(undefined, { includeTurns: true }),
   });
 
+  // A queue_updated frame or reconnect can overtake the HTTP acknowledgement,
+  // including removal of an item which has already started running.
+  const captureQueue = () => {
+    const id = sessionId!;
+    const { queueRevisions, snapshotRevision } = useWorkbenchStore.getState();
+    return { id, revision: queueRevisions[id] ?? 0, snapshotRevision };
+  };
+  const queueMutation = {
+    onMutate: captureQueue,
+    onSuccess: (
+      res: { items: QueuedPromptDto[] } | Awaited<ReturnType<typeof api.sendPrompt>>,
+      _variables: unknown,
+      before: ReturnType<typeof captureQueue>,
+    ) => {
+      const state = useWorkbenchStore.getState();
+      const { id, revision, snapshotRevision } = before;
+      if ("items" in res) {
+        state.reconcileSessionQueuedPrompts(id, res.items, revision, snapshotRevision);
+      } else if (res.queued && res.item) {
+        const items = upsertQueuedPromptList(state.queuedPrompts[id] ?? [], res.item);
+        state.reconcileSessionQueuedPrompts(id, items, revision, snapshotRevision);
+      }
+    },
+  };
+
   const sendPrompt = useMutation({
-    mutationFn: (
-      payload:
-        | string
-        | {
-            prompt?: string;
-            attachmentIds?: string[];
-            audioFallbackText?: string;
-            requestId?: string;
-            whenBusy?: "follow_up" | "steer" | "reject";
-          },
-    ) => api.sendPrompt(sessionId!, payload),
+    mutationFn: ({ busyTurn: _, ...payload }: {
+      prompt: string;
+      attachmentIds?: string[];
+      audioFallbackText?: string;
+      requestId: string;
+      whenBusy: "follow_up" | "steer" | "reject";
+      busyTurn?: { turnId?: string; startedAt?: number };
+    }) => api.sendPrompt(sessionId!, payload),
+    retry: false,
+    ...queueMutation,
   });
 
   const cancelQueuedPrompt = useMutation({
+    ...queueMutation,
     mutationFn: (queueId: string) => api.cancelQueuedPrompt(sessionId!, queueId),
   });
 
   const clearQueuedPrompts = useMutation({
+    ...queueMutation,
     mutationFn: () => api.clearQueue(sessionId!),
   });
 
   const steerQueuedPrompt = useMutation({
+    ...queueMutation,
     mutationFn: (queueId: string) => api.steerQueuedPrompt(sessionId!, queueId),
   });
 

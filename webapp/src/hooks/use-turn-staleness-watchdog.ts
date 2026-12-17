@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { probeRealtimeConnection } from "@/hooks/use-realtime";
+import type { TurnRecordDto } from "@shared/contracts";
+import { isFinalPhase } from "@/lib/realtime-sync";
 import { api } from "@/lib/api";
 import { useWorkbenchStore, type LiveStreamState } from "@/stores/workbench-store";
 
@@ -46,9 +48,14 @@ export function useTurnStalenessWatchdog(
       void api
         .getSessionState(sessionId, false)
         .then(async (res) => {
-          if (!stillCurrent() || res.view?.isTurnRunning) return;
-          await qc.refetchQueries({ queryKey: ["session-turns", sessionId] });
-          if (stillCurrent()) clearLiveStream(sessionId);
+          if (!stillCurrent() || res.view?.isTurnRunning !== false) return;
+          // Silence and an idle snapshot alone cannot prove that this turn finished.
+          const queryKey = ["session-turns", sessionId];
+          await qc.refetchQueries({ queryKey }, { throwOnError: true });
+          const turns = qc.getQueryData<TurnRecordDto[]>(queryKey);
+          const match = turns?.find((turn) => turn.id === current.turnId);
+          if (!stillCurrent() || !isFinalPhase(match?.phase)) return;
+          clearLiveStream(sessionId);
           void qc.invalidateQueries({ queryKey: ["sessions"] });
         })
         .catch(() => undefined)

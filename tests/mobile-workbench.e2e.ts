@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { createIntegrationHarness } from "./integration/harness";
+import { exerciseSteering } from "./mobile-steering";
 
 async function exerciseWorkspaceImages(page: Page, distDir: string) {
   const h = await createIntegrationHarness({ distDir });
@@ -414,6 +415,11 @@ try {
   const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
   const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
   try {
+    const steeringPage = await browser.newPage({
+      viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
+    });
+    await exerciseSteering(steeringPage, distDir);
+    await steeringPage.close();
     const imagePage = await browser.newPage({
       viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
     });

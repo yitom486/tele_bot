@@ -25,6 +25,7 @@ import type {
   ImportLocalSessionParams,
   ImportLocalSessionResult,
   SessionUseCases,
+  TurnUseCases,
   UpdateSessionConfigPatch,
 } from "../ports/inbound";
 import type {
@@ -185,6 +186,7 @@ export interface SessionServiceDeps {
   config: AppConfig;
   repo: SessionRepositoryPort;
   runtime: AgentRuntimePort;
+  turns?: Pick<TurnUseCases, "isSessionTurnRunning">;
   runtimeAuth?: RuntimeAuthPort;
   workspace: WorkspaceFsPort;
   channels?: ChannelRegistryPort;
@@ -199,6 +201,14 @@ export class SessionService implements SessionUseCases {
   private readonly authStatusSyncInFlight = new Map<string, Promise<RuntimeAuthStatusDto | null>>();
 
   constructor(private readonly deps: SessionServiceDeps) {}
+
+  // Worker metadata may still describe the idle session from before prompt dispatch.
+  private sessionView(sessionId: string): SessionRuntimeSnapshot | null {
+    const view = this.deps.runtime.getRuntimeView(sessionId);
+    if (!view || !this.deps.turns) return view;
+    const isTurnRunning = this.deps.turns.isSessionTurnRunning(sessionId);
+    return view.isTurnRunning === isTurnRunning ? view : { ...view, isTurnRunning };
+  }
 
   listRuntimeCatalog(): RuntimeEntryDto[] {
     return this.deps.runtime.listRuntimeCatalog();
@@ -231,7 +241,7 @@ export class SessionService implements SessionUseCases {
         showThinking: s.showThinking,
         showTools: s.showTools,
         connectionStatus: (view?.connectionStatus ?? "idle") as ConnectionStatusDto,
-        isTurnRunning: view?.isTurnRunning ?? false,
+        isTurnRunning: this.deps.turns?.isSessionTurnRunning(s.id) ?? view?.isTurnRunning ?? false,
         modelLabel: view?.meta.modelLabel ?? "—",
         thinkingLabel: view?.meta.thinkingLabel ?? "—",
         modeLabel: view?.meta.modeLabel ?? "—",
@@ -272,7 +282,7 @@ export class SessionService implements SessionUseCases {
         .slice(0, INITIAL_BOOTSTRAP_TURN_LIMIT)
         .map((t) => compactTurnForBootstrap(t));
       initialQueuedPrompts = this.deps.repo.listPendingPrompts(initialSessionId).map(toQueuedPromptDto);
-      const view = this.deps.runtime.getRuntimeView(initialSessionId);
+      const view = this.sessionView(initialSessionId);
       initialSessionState = view
         ? toSessionRuntimeViewDto(view, isMediaSttConfigured(this.deps.config))
         : null;
@@ -839,7 +849,7 @@ export class SessionService implements SessionUseCases {
     if (opts?.connect) {
       await this.deps.runtime.openOrRestoreSession(sessionId);
     }
-    const view = this.deps.runtime.getRuntimeView(sessionId);
+    const view = this.sessionView(sessionId);
     if (!view) return null;
     if (!isMediaSttConfigured(this.deps.config) || view.capabilities.sttConfigured) {
       return view;

@@ -8,6 +8,9 @@ import { QuickComposerContext } from "@/components/turn-reader/QuickComposerCont
 export const QueueStrip: FC = () => {
   const {
     queuedItems,
+    busyFeedback,
+    promotingId,
+    isSubmittingBusy,
     isTurnRunning,
     isMutatingQueue,
     onSteerQueued,
@@ -15,10 +18,19 @@ export const QueueStrip: FC = () => {
     onClearQueue,
   } = useContext(QuickComposerContext);
 
-  if (queuedItems.length === 0) return null;
+  const promoted = queuedItems.find((item) => item.id === promotingId);
+  const items = promoted ? [promoted, ...queuedItems.filter((item) => item !== promoted)] : queuedItems;
+  const feedback = busyFeedback && (
+    <div role="status" className="flex min-w-0 items-center gap-2 px-1 text-xs">
+      <Badge variant="secondary" className="shrink-0">{busyFeedback.label}</Badge>
+      <span className="truncate text-muted-foreground">{busyFeedback.text}</span>
+    </div>
+  );
+  if (items.length === 0) return feedback;
 
   return (
     <div className="animate-in fade-in-0 slide-in-from-bottom-2 duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:animate-none rounded-xl border border-border/80 bg-card/85 px-2.5 py-2 text-xs shadow-xs space-y-1.5">
+      {feedback}
       <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <span className="flex items-center gap-1.5 font-medium text-foreground/90">
           <Clock className="size-3.5 text-primary" />
@@ -42,7 +54,7 @@ export const QueueStrip: FC = () => {
             type="button"
             size="sm"
             variant="ghost"
-            disabled={isMutatingQueue}
+            disabled={isMutatingQueue || isSubmittingBusy}
             title="清空全部排队指令"
             className="h-5 px-1.5 gap-1 text-[10px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
             onClick={() => {
@@ -57,7 +69,7 @@ export const QueueStrip: FC = () => {
       </div>
 
       <div className="space-y-1 max-h-32 overflow-y-auto">
-        {queuedItems.map((item, idx) => (
+        {items.map((item, idx) => (
           <div
             key={item.id}
             className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/60 px-2 py-1"
@@ -65,12 +77,12 @@ export const QueueStrip: FC = () => {
             <Badge
               variant="outline"
               className={
-                item.mode === "steer"
+                item === promoted || item.mode === "steer"
                   ? "h-5 shrink-0 px-1.5 text-[10px] border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300"
                   : "h-5 shrink-0 px-1.5 text-[10px] border-border text-muted-foreground"
               }
             >
-              {item.mode === "steer" ? "⚡ 插队" : `#${idx + 1}`}
+              {item === promoted ? "正在插队" : item.mode === "steer" ? "⚡ 插队" : `#${idx + 1}`}
             </Badge>
             <span className="min-w-0 flex-1 truncate text-foreground/90">
               {item.displayPrompt || item.promptText}
@@ -85,7 +97,7 @@ export const QueueStrip: FC = () => {
               type="button"
               size="sm"
               variant="ghost"
-              disabled={isMutatingQueue}
+              disabled={isMutatingQueue || isSubmittingBusy}
               title={
                 isTurnRunning
                   ? "立即中断当前回复并插队执行本条"
@@ -106,7 +118,7 @@ export const QueueStrip: FC = () => {
               type="button"
               size="sm"
               variant="ghost"
-              disabled={isMutatingQueue}
+              disabled={isMutatingQueue || isSubmittingBusy}
               aria-label="取消本条排队指令"
               title="取消本条排队指令"
               className="h-6 shrink-0 px-1.5 gap-0.5 text-[11px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive"

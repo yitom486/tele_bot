@@ -47,7 +47,6 @@ import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type {
   ApprovalModeDto,
-  PromptBusyModeDto,
   TurnAttachmentDto,
   TurnNoticeDto,
   TurnRecordDto,
@@ -163,8 +162,6 @@ export function TurnReaderView({
   const upsertPendingPermission = useWorkbenchStore((s) => s.upsertPendingPermission);
   const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
   const queuedPromptsMap = useWorkbenchStore((s) => s.queuedPrompts);
-  const setSessionQueuedPrompts = useWorkbenchStore((s) => s.setSessionQueuedPrompts);
-  const upsertQueuedPrompt = useWorkbenchStore((s) => s.upsertQueuedPrompt);
   const reconcileSessionQueuedPrompts = useWorkbenchStore((s) => s.reconcileSessionQueuedPrompts);
   const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
   const clearComposerDraft = useWorkbenchStore((s) => s.clearComposerDraft);
@@ -195,7 +192,6 @@ export function TurnReaderView({
   const [sendError, setSendError] = useState<string | null>(null);
   const [dismissedProposedPlanKey, setDismissedProposedPlanKey] = useState<string | null>(null);
   const [goalExpanded, setGoalExpanded] = useState(false);
-  const [isAwaitingBusySubmit, setIsAwaitingBusySubmit] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<{
     state: "uploading" | "done" | "error";
     label?: string;
@@ -403,6 +399,34 @@ export function TurnReaderView({
     [historicalMessages, liveMessages],
   );
 
+  const previewPrompt = useCallback(
+    (id: string, userPrompt: string, attachments?: TurnAttachmentDto[]) => {
+      if (useWorkbenchStore.getState().liveStreams[id]) return;
+      setScrollToBottomSignal((n) => n + 1);
+      upsertLiveStream({
+        sessionId: id,
+        userPrompt,
+        attachments,
+        startedAt: Date.now(),
+        phase: "thinking",
+        elapsedSec: 0,
+        thoughtLength: 0,
+        thoughtText: "",
+        toolCount: 0,
+        tools: [],
+        answerLength: 0,
+        answerMarkdown: "",
+        answerPreview: "",
+      });
+      const preview = useWorkbenchStore.getState().liveStreams[id];
+      return () => {
+        // An acknowledgement can only remove the placeholder it created.
+        if (useWorkbenchStore.getState().liveStreams[id] === preview) clearLiveStream(id);
+      };
+    },
+    [upsertLiveStream, clearLiveStream],
+  );
+
   const onNew = useCallback(
     async (message: AppendMessage) => {
       if (!sessionId) return;
@@ -440,7 +464,6 @@ export function TurnReaderView({
         text ||
         (attachmentDtos.some((a) => a.kind === "image") ? "请查看附图" : "请查看附件");
 
-      const wasRunning = Boolean(useWorkbenchStore.getState().liveStreams[sessionId]);
       const requestId = createRequestId();
 
       setSendError(null);
@@ -449,24 +472,7 @@ export function TurnReaderView({
       clearComposerAttachments(sessionId);
       probeRealtimeConnection(3000);
 
-      if (!wasRunning) {
-        setScrollToBottomSignal((n) => n + 1);
-        upsertLiveStream({
-          sessionId,
-          userPrompt: displayPrompt,
-          attachments: attachmentDtos.length > 0 ? attachmentDtos : undefined,
-          startedAt: Date.now(),
-          phase: "thinking",
-          elapsedSec: 0,
-          thoughtLength: 0,
-          thoughtText: "",
-          toolCount: 0,
-          tools: [],
-          answerLength: 0,
-          answerMarkdown: "",
-          answerPreview: "",
-        });
-      }
+      const rollback = previewPrompt(sessionId, displayPrompt, attachmentDtos.length ? attachmentDtos : undefined);
 
       try {
         const res = await sendPrompt.mutateAsync({
@@ -475,18 +481,9 @@ export function TurnReaderView({
           requestId,
           whenBusy: "follow_up",
         });
-        if (res.queued) {
-          if (res.item) {
-            upsertQueuedPrompt(sessionId, res.item);
-          }
-          if (!wasRunning) {
-            clearLiveStream(sessionId);
-          }
-        }
+        if (res.queued) rollback?.();
       } catch (err) {
-        if (!wasRunning) {
-          clearLiveStream(sessionId);
-        }
+        rollback?.();
         const msg = err instanceof Error ? err.message : "发送失败，请重试";
         setSendError(msg);
       }
@@ -494,91 +491,41 @@ export function TurnReaderView({
     [
       sessionId,
       attachmentHandle,
-      upsertLiveStream,
-      clearLiveStream,
-      upsertQueuedPrompt,
+      previewPrompt,
       clearComposerDraft,
       clearComposerAttachments,
       sendPrompt,
     ],
   );
 
-  const handleBusySubmit = useCallback(
-    async (mode: PromptBusyModeDto, text: string, attachmentIds: string[]): Promise<boolean> => {
-      if (!sessionId) return false;
+  const handleBusySubmit = useCallback<QuickComposerContextValue["onBusySubmit"]>(
+    async (mode, text, attachmentIds) => {
+      if (!sessionId || !attachmentHandle) return false;
+      const stream = useWorkbenchStore.getState().liveStreams[sessionId];
+      if (!stream) return false;
       setSendError(null);
-      setIsAwaitingBusySubmit(true);
       try {
-        const { serverIds: resolvedIds, failedIds } = attachmentHandle
-          ? await attachmentHandle.awaitAttachmentIds(attachmentIds)
-          : { serverIds: attachmentIds, failedIds: [] };
-
-        if (failedIds.length > 0) {
-          setSendError("有附件尚未上传完成或上传失败，请移除失败附件后重试");
+        const { serverIds, failedIds } = await attachmentHandle.awaitAttachmentIds(attachmentIds);
+        if (failedIds.length) {
+          setSendError("附件上传未完成，请检查附件后重试");
           return false;
         }
-        if (!text.trim() && resolvedIds.length === 0) {
-          return false;
-        }
-
-        const requestId = createRequestId();
         const res = await sendPrompt.mutateAsync({
           prompt: text,
-          attachmentIds: resolvedIds.length > 0 ? resolvedIds : undefined,
-          requestId,
+          attachmentIds: serverIds.length ? serverIds : undefined,
+          requestId: createRequestId(),
           whenBusy: mode,
+          busyTurn: { turnId: stream.turnId, startedAt: stream.startedAt },
         });
-        clearComposerDraft(sessionId);
-        clearComposerAttachments(sessionId);
-        if (res.queued && res.item) {
-          upsertQueuedPrompt(sessionId, res.item);
-        } else if (res.status === "steered" || res.steeredInPlace) {
-          setScrollToBottomSignal((n) => n + 1);
-        } else if (!res.queued) {
-          const resolvedDtos = resolvedIds
-            .map((id) => attachmentHandle?.getUploadedByServerId(id))
-            .filter((a): a is TurnAttachmentDto => Boolean(a));
-          const displayPrompt =
-            text.trim() ||
-            (resolvedDtos.some((a) => a.kind === "image")
-              ? "请查看附图"
-              : resolvedIds.length > 0
-                ? "请查看附件"
-                : "");
-          setScrollToBottomSignal((n) => n + 1);
-          upsertLiveStream({
-            sessionId,
-            userPrompt: displayPrompt,
-            attachments: resolvedDtos.length > 0 ? resolvedDtos : undefined,
-            startedAt: Date.now(),
-            phase: "thinking",
-            elapsedSec: 0,
-            thoughtLength: 0,
-            thoughtText: "",
-            toolCount: 0,
-            tools: [],
-            answerLength: 0,
-            answerMarkdown: "",
-            answerPreview: "",
-          });
-        }
+        // A handoff delta (or even the final reply) can arrive before this receipt.
+        if (!res.queued) setScrollToBottomSignal((n) => n + 1);
         return true;
       } catch (err) {
-        setSendError(err instanceof Error ? err.message : "加入队列失败，请重试");
+        setSendError(err instanceof Error ? err.message : "提交失败，请重试");
         return false;
-      } finally {
-        setIsAwaitingBusySubmit(false);
       }
     },
-    [
-      sessionId,
-      attachmentHandle,
-      sendPrompt,
-      clearComposerDraft,
-      clearComposerAttachments,
-      upsertQueuedPrompt,
-      upsertLiveStream,
-    ],
+    [sessionId, attachmentHandle, sendPrompt],
   );
 
   const handleSteerQueued = useCallback(
@@ -587,14 +534,11 @@ export function TurnReaderView({
       setSendError(null);
       void steerQueuedPrompt
         .mutateAsync(queueId)
-        .then((res) => {
-          setSessionQueuedPrompts(sessionId, res.items);
-        })
         .catch((err) => {
           setSendError(err instanceof Error ? err.message : "插队失败，请重试");
         });
     },
-    [sessionId, steerQueuedPrompt, setSessionQueuedPrompts],
+    [sessionId, steerQueuedPrompt],
   );
 
   const handleCancelQueued = useCallback(
@@ -603,14 +547,11 @@ export function TurnReaderView({
       setSendError(null);
       void cancelQueuedPrompt
         .mutateAsync(queueId)
-        .then((res) => {
-          setSessionQueuedPrompts(sessionId, res.items);
-        })
         .catch((err) => {
           setSendError(err instanceof Error ? err.message : "撤回排队指令失败");
         });
     },
-    [sessionId, cancelQueuedPrompt, setSessionQueuedPrompts],
+    [sessionId, cancelQueuedPrompt],
   );
 
   const handleClearQueue = useCallback(() => {
@@ -618,13 +559,10 @@ export function TurnReaderView({
     setSendError(null);
     void clearQueuedPrompts
       .mutateAsync()
-      .then((res) => {
-        setSessionQueuedPrompts(sessionId, res.items);
-      })
       .catch((err) => {
         setSendError(err instanceof Error ? err.message : "清空排队队列失败");
       });
-  }, [sessionId, clearQueuedPrompts, setSessionQueuedPrompts]);
+  }, [sessionId, clearQueuedPrompts]);
 
   const onCancel = useCallback(async () => {
     if (!sessionId) return;
@@ -752,37 +690,20 @@ export function TurnReaderView({
       const requestId = createRequestId();
       setSendError(null);
       probeRealtimeConnection(3000);
-      setScrollToBottomSignal((n) => n + 1);
-      upsertLiveStream({
-        sessionId,
-        userPrompt: trimmed,
-        startedAt: Date.now(),
-        phase: "thinking",
-        elapsedSec: 0,
-        thoughtLength: 0,
-        thoughtText: "",
-        toolCount: 0,
-        tools: [],
-        answerLength: 0,
-        answerMarkdown: "",
-        answerPreview: "",
-      });
+      const rollback = previewPrompt(sessionId, trimmed);
       try {
         const res = await sendPrompt.mutateAsync({
           prompt: trimmed,
           requestId,
           whenBusy: "follow_up",
         });
-        if (res.queued) {
-          if (res.item) upsertQueuedPrompt(sessionId, res.item);
-          clearLiveStream(sessionId);
-        }
+        if (res.queued) rollback?.();
       } catch (err) {
-        clearLiveStream(sessionId);
+        rollback?.();
         setSendError(err instanceof Error ? err.message : "提交选项失败，请重试");
       }
     },
-    [sessionId, upsertLiveStream, sendPrompt, upsertQueuedPrompt, clearLiveStream],
+    [sessionId, previewPrompt, sendPrompt],
   );
 
   const handleVoiceRecorded = useCallback(
@@ -822,30 +743,12 @@ export function TurnReaderView({
       }
 
       const { attachment: uploaded } = await api.uploadAttachment(sessionId, file);
-      const wasRunning = Boolean(useWorkbenchStore.getState().liveStreams[sessionId]);
       const requestId = createRequestId();
       const cleanedTranscript = transcript?.trim();
       const displayPrompt = cleanedTranscript ? `🎙️ ${cleanedTranscript}` : "🎙️ 语音消息";
 
       probeRealtimeConnection(3000);
-      if (!wasRunning) {
-        setScrollToBottomSignal((n) => n + 1);
-        upsertLiveStream({
-          sessionId,
-          userPrompt: displayPrompt,
-          attachments: [uploaded],
-          startedAt: Date.now(),
-          phase: "thinking",
-          elapsedSec: 0,
-          thoughtLength: 0,
-          thoughtText: "",
-          toolCount: 0,
-          tools: [],
-          answerLength: 0,
-          answerMarkdown: "",
-          answerPreview: "",
-        });
-      }
+      const rollback = previewPrompt(sessionId, displayPrompt, [uploaded]);
 
       try {
         const res = await sendPrompt.mutateAsync({
@@ -855,12 +758,9 @@ export function TurnReaderView({
           requestId,
           whenBusy: "follow_up",
         });
-        if (res.queued) {
-          if (res.item) upsertQueuedPrompt(sessionId, res.item);
-          if (!wasRunning) clearLiveStream(sessionId);
-        }
+        if (res.queued) rollback?.();
       } catch (err) {
-        if (!wasRunning) clearLiveStream(sessionId);
+        rollback?.();
         setSendError(err instanceof Error ? err.message : "语音发送失败，请重试");
       }
     },
@@ -869,9 +769,7 @@ export function TurnReaderView({
       view?.capabilities.sttConfigured,
       setPendingComposerDraft,
       sendPrompt,
-      upsertLiveStream,
-      clearLiveStream,
-      upsertQueuedPrompt,
+      previewPrompt,
     ],
   );
 
@@ -888,13 +786,45 @@ export function TurnReaderView({
     cancelVoiceRef.current();
   }, [sessionId]);
 
+  const handleBusyEnter = useCallback((mode: "follow_up" | "steer") => {
+    busySubmitTriggerRef.current?.(mode);
+  }, []);
+
+  const receipt = sendPrompt.context;
+  const queueAdvanced = useWorkbenchStore((s) => !!receipt && (
+    receipt.snapshotRevision !== s.snapshotRevision ||
+    receipt.revision !== (s.queueRevisions[receipt.id] ?? 0)
+  ));
+  const submission = sendPrompt.variables;
+  const target = submission?.busyTurn;
+  const sameTurn = liveStream && target && (target.turnId
+    ? target.turnId === liveStream.turnId
+    : target.startedAt === liveStream.startedAt);
+  const busyFeedback = useMemo<QuickComposerContextValue["busyFeedback"]>(() => {
+    if (!submission || !sameTurn || queuedItems.some((item) => item.requestId === submission.requestId)) {
+      return null;
+    }
+    const text = submission.prompt || `附件（${submission.attachmentIds?.length ?? 0}）`;
+    if (sendPrompt.isPending) {
+      if (queueAdvanced) return null;
+      return { text, label: submission.whenBusy === "steer" ? "正在插队" : "正在排队" };
+    }
+    if (sendPrompt.data?.status === "steered" || sendPrompt.data?.steeredInPlace) {
+      return { text, label: "已送入本轮" };
+    }
+    return null;
+  }, [submission, sameTurn, queuedItems, queueAdvanced, sendPrompt.isPending, sendPrompt.data]);
+
   const quickComposerValue = useMemo<QuickComposerContextValue>(
     () => ({
       sessionId,
       view,
       isUpdating: updateConfig.isPending,
       isTurnRunning,
-      isSubmittingBusy: isAwaitingBusySubmit || sendPrompt.isPending,
+      submitBusyDraft: handleBusyEnter,
+      busyFeedback,
+      promotingId: steerQueuedPrompt.isPending ? steerQueuedPrompt.variables : undefined,
+      isSubmittingBusy: sendPrompt.isPending,
       isMutatingQueue:
         cancelQueuedPrompt.isPending ||
         clearQueuedPrompts.isPending ||
@@ -919,7 +849,9 @@ export function TurnReaderView({
       view,
       updateConfig.isPending,
       isTurnRunning,
-      isAwaitingBusySubmit,
+      handleBusyEnter,
+      busyFeedback,
+      steerQueuedPrompt.variables,
       sendPrompt.isPending,
       cancelQueuedPrompt.isPending,
       clearQueuedPrompts.isPending,
@@ -947,10 +879,6 @@ export function TurnReaderView({
     },
     [sessionId, setComposerDraft],
   );
-
-  const handleBusyEnter = useCallback((mode: "follow_up" | "steer") => {
-    busySubmitTriggerRef.current?.(mode);
-  }, []);
 
   const handleComposerKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     return slashKeyHandlerRef.current?.(e) ?? false;
