@@ -1,5 +1,3 @@
-import { getAuthHeaders } from "./platform";
-
 export interface SocketLike {
   readonly readyState: number;
   onopen: ((ev: any) => any) | null;
@@ -12,6 +10,7 @@ export interface SocketLike {
 
 export interface WebRtcTransportLike {
   isOpen(): boolean;
+  canUpload?(): boolean;
   connect(
     iceServers: Array<{ urls: string[] }>,
     instance: string,
@@ -27,6 +26,58 @@ export interface WebRtcTransportLike {
 }
 
 const CHUNK_RAW_SIZE = 24 * 1024;
+const UPLOAD_HIGH_WATER = 128 * 1024;
+
+function waitForDrain(channel: RTCDataChannel, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const wake = () => {
+      channel.removeEventListener("bufferedamountlow", wake);
+      channel.removeEventListener("close", wake);
+      signal.removeEventListener("abort", wake);
+      if (signal.aborted || channel.readyState !== "open") reject(new Error("上传通道已关闭"));
+      else resolve();
+    };
+    channel.addEventListener("bufferedamountlow", wake);
+    channel.addEventListener("close", wake);
+    signal.addEventListener("abort", wake);
+    if (channel.readyState !== "open" || channel.bufferedAmount <= channel.bufferedAmountLowThreshold) wake();
+  });
+}
+
+// A new relay acknowledges the binary protocol. Older relays accept the
+// same ordered channel using the existing JSON/base64 framing.
+async function sendBody(channel: RTCDataChannel, id: string, bytes: Uint8Array, binary: boolean, signal: AbortSignal) {
+  const key = new TextEncoder().encode(id);
+  for (let start = 0; start < bytes.length; start += CHUNK_RAW_SIZE) {
+    if (channel.bufferedAmount > UPLOAD_HIGH_WATER) await waitForDrain(channel, signal);
+    signal.throwIfAborted();
+    const chunk = bytes.subarray(start, start + CHUNK_RAW_SIZE);
+    if (binary) {
+      const frame = new Uint8Array(1 + key.length + chunk.length);
+      frame[0] = key.length;
+      frame.set(key, 1);
+      frame.set(chunk, 1 + key.length);
+      channel.send(frame);
+    } else {
+      channel.send(JSON.stringify({t: "http_req_chunk", id, b64: bytesToBase64(chunk), done: start + chunk.length === bytes.length}));
+    }
+  }
+  if (binary) channel.send(JSON.stringify({t: "http_req_chunk", id, done: true}));
+}
+
+export function handshakeIssue(error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  const status = /^WebRTC \/api\/rtc\/offer HTTP (\d{3})$/.exec(message)?.[1];
+  if (status) return "直连信令失败（HTTP " + status + "）";
+  if (message === "WebRTC connect timeout") return "直连握手超时";
+  if (message === "WebRTC ping timeout") return "直连心跳超时";
+  if (message === "RTCPeerConnection unavailable") return "当前浏览器不支持直连";
+  if (message.startsWith("ICE ")) return "ICE 未能建立直连";
+  if (message.startsWith("DataChannel ")) return "直连数据通道异常";
+  return "直连握手失败";
+}
+
 const WS_CONNECTING = 0;
 const WS_OPEN = 1;
 const WS_CLOSED = 3;
@@ -185,6 +236,9 @@ class RtcTunneledSocket implements SocketLike {
 export class BrowserWebRtcTransport implements WebRtcTransportLike {
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
+  private uploadDc: RTCDataChannel | null = null;
+  private binaryUploads = false;
+  private authHeaders: () => Record<string, string> = () => ({});
   private dropped = false;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private onDropCb: ((reason?: string) => void) | null = null;
@@ -203,6 +257,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
   private readonly pendingHttp = new Map<
     string,
     {
+      channel: RTCDataChannel;
       status?: number;
       headers?: Record<string, string>;
       chunks: Uint8Array[];
@@ -216,6 +271,10 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
 
   isOpen(): boolean {
     return Boolean(this.pc && this.dc && this.dc.readyState === "open" && !this.dropped);
+  }
+
+  canUpload(): boolean {
+    return this.uploadDc?.readyState === "open";
   }
 
   private sendJson(payload: Record<string, unknown>): void {
@@ -237,6 +296,11 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
   private cleanupInternal(reason: string): void {
     clearTimeout(this.disconnectTimer);
     this.renegotiate = undefined;
+    this.binaryUploads = false;
+    this.authHeaders = () => ({});
+    const upload = this.uploadDc;
+    this.uploadDc = null;
+    upload?.close();
     for (const [, p] of this.pendingPings) {
       clearTimeout(p.timer);
       p.reject(new Error(reason));
@@ -269,7 +333,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     this.pc = null;
   }
 
-  private onChannelMessage(rawData: unknown): void {
+  private onChannelMessage(rawData: unknown, channel: RTCDataChannel): void {
     let env: RelayEnvelope;
     try {
       env = JSON.parse(String(rawData)) as RelayEnvelope;
@@ -277,6 +341,13 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       return;
     }
     const id = env.id ?? "";
+    if (channel === this.uploadDc && env.t === "upload_ready") {
+      this.binaryUploads = true;
+      return;
+    }
+    if (env.t?.startsWith("http_")) {
+      if (this.pendingHttp.get(id)?.channel !== channel) return;
+    } else if (channel !== this.dc) return;
     switch (env.t) {
       case "pong": {
         const pending = this.pendingPings.get(id);
@@ -367,22 +438,42 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     this.pc = pc;
     this.dc = dc;
 
+    this.authHeaders = authHeaders;
+    const upload = pc.createDataChannel("tele-bot", { ordered: true, protocol: "tele-bot-upload-v1" });
+    this.uploadDc = upload;
+    upload.bufferedAmountLowThreshold = UPLOAD_HIGH_WATER / 2;
+    upload.onmessage = (ev) => {
+      if (this.uploadDc === upload) this.onChannelMessage(ev.data, upload);
+    };
+    upload.onclose = upload.onerror = () => {
+      if (this.uploadDc !== upload) return;
+      this.uploadDc = null;
+      this.binaryUploads = false;
+      for (const [id, request] of this.pendingHttp) {
+        if (request.channel !== upload) continue;
+        this.pendingHttp.delete(id);
+        clearTimeout(request.timer);
+        request.cleanupAbort?.();
+        request.reject(new Error("上传通道已关闭"));
+      }
+    };
+
     let serverPcId: string | null = null;
     let resolveGather = () => {};
-
+    let pending: RTCIceCandidateInit[] | undefined;
+    const sendCandidate = (pcId: string, candidate: RTCIceCandidateInit) => {
+      void fetch("/api/rtc/candidate", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...authHeaders() },
+        redirect: "error",
+        body: JSON.stringify({ pcId, candidate }),
+      }).catch(() => undefined);
+    };
     pc.onicecandidate = (ev) => {
-      if (ev.candidate) {
-        if (serverPcId) {
-          void fetch("/api/rtc/candidate", {
-            method: "POST",
-            headers: { "content-type": "application/json", ...authHeaders() },
-            redirect: "error",
-            body: JSON.stringify({ pcId: serverPcId, candidate: ev.candidate.toJSON() }),
-          }).catch(() => undefined);
-        }
-      } else {
-        resolveGather();
-      }
+      if (this.pc !== pc) return;
+      if (!ev.candidate) return resolveGather();
+      if (serverPcId) sendCandidate(serverPcId, ev.candidate.toJSON());
+      else if (pending && pending.length < 64) pending.push(ev.candidate.toJSON());
     };
     pc.onicegatheringstatechange = () => {
       if (pc.iceGatheringState === "complete") resolveGather();
@@ -414,22 +505,25 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     });
 
     dc.onmessage = (ev) => {
-      if (this.dc === dc) this.onChannelMessage(ev.data);
+      if (this.dc === dc) this.onChannelMessage(ev.data, dc);
     };
 
     const negotiate = async (signal: AbortSignal, restart: boolean) => {
       const previousId = serverPcId;
       serverPcId = null;
+      pending = undefined;
       const gatherPromise = new Promise<void>((resolve) => { resolveGather = resolve; });
       const offer = await pc.createOffer({ iceRestart: restart });
       await pc.setLocalDescription(offer);
-      await Promise.race([
-        gatherPromise,
-        new Promise<void>((resolve) => setTimeout(resolve, 3_500)),
-      ]);
+      const timeout = setTimeout(resolveGather, 1_200);
+      await gatherPromise;
+      clearTimeout(timeout);
 
       if (signal.aborted || this.pc !== pc) throw new Error("Negotiation cancelled");
+      // Earlier candidates are in the SDP. Retain the rest while the offer
+      // is in flight, including during an ICE restart on the same peer.
       const localDesc = pc.localDescription ?? offer;
+      pending = [];
       const offerRes = await fetch("/api/rtc/offer", {
         signal,
         method: "POST",
@@ -442,7 +536,10 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       }
       const ans = (await offerRes.json()) as { pcId: string; sdp: string; type: RTCSdpType };
       if (restart && ans.pcId !== previousId) throw new Error("ICE restart peer mismatch");
+      if (signal.aborted || this.pc !== pc) throw new Error("Negotiation cancelled");
       serverPcId = ans.pcId;
+      for (const candidate of pending) sendCandidate(ans.pcId, candidate);
+      pending = undefined;
       await pc.setRemoteDescription({ type: ans.type, sdp: ans.sdp });
     };
     const handshake = async (restart: boolean) => {
@@ -455,7 +552,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
             deadline = setTimeout(() => reject(new Error("WebRTC connect timeout")), 12_000);
           }),
         ]);
-        return await this.ping(instance, 2_500);
+        return await this.ping(instance, restart ? 5_000 : 2_500);
       } finally {
         abort.abort();
         clearTimeout(deadline);
@@ -503,74 +600,48 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     const id = makeReqId("http", ++this.seq);
     const method = (init.method ?? "GET").toUpperCase();
     const headers = {
-      ...getAuthHeaders(),
+      ...this.authHeaders(),
       ...normalizeHeaders(init.headers),
     };
+    const upload = method === "POST" && /^\/api\/sessions\/[^/?]+\/uploads\//.test(path);
+    const channel = upload ? this.uploadDc : this.dc;
+    if (!channel || channel.readyState !== "open") throw new Error("WebRTC DataChannel closed");
     const bodyBytes = await serializeRequestBody(init.body);
-    if (init.signal?.aborted) throw init.signal.reason;
+    init.signal?.throwIfAborted();
 
     return new Promise<Response>((resolve, reject) => {
-      const timeoutMs = method === "GET" ? 15_000 : 30_000;
-      const timer = setTimeout(() => {
-        const p = this.pendingHttp.get(id);
-        if (!p) return;
-        this.pendingHttp.delete(id);
-        p.cleanupAbort?.();
-        reject(new Error("WebRTC HTTP request timeout"));
-      }, timeoutMs);
-
-      let cleanupAbort: (() => void) | undefined;
-      if (init.signal) {
-        const onAbort = () => {
-          const p = this.pendingHttp.get(id);
-          if (!p) return;
-          this.pendingHttp.delete(id);
-          clearTimeout(p.timer);
-          reject(new DOMException("Aborted", "AbortError"));
-        };
-        init.signal.addEventListener("abort", onAbort, { once: true });
-        cleanupAbort = () => init.signal?.removeEventListener("abort", onAbort);
-      }
-
-      this.pendingHttp.set(id, {
-        chunks: [],
-        resolve,
-        reject,
-        timer,
-        cleanupAbort,
-      });
+      const producer = new AbortController();
+      const cleanup = () => {
+        producer.abort();
+        init.signal?.removeEventListener("abort", onAbort);
+      };
+      const fail = (error: unknown) => {
+        if (!this.pendingHttp.delete(id)) return;
+        clearTimeout(timer);
+        cleanup();
+        if (bodyBytes.length > CHUNK_RAW_SIZE && channel.readyState === "open") {
+          try { channel.send(JSON.stringify({ t: "http_req_cancel", id })); } catch { /* closing */ }
+        }
+        reject(error);
+      };
+      const onAbort = () => fail(new DOMException("Aborted", "AbortError"));
+      const timeoutMs = upload ? 55_000 : method === "GET" ? 15_000 : 30_000;
+      const timer = setTimeout(() => fail(new Error("WebRTC HTTP request timeout")), timeoutMs);
+      init.signal?.addEventListener("abort", onAbort, { once: true });
+      this.pendingHttp.set(id, { channel, chunks: [], resolve, reject, timer, cleanupAbort: cleanup });
 
       try {
-        if (bodyBytes.length === 0) {
-          this.sendJson({ t: "http_req", id, method, path, headers, hasBody: false });
+        const head = { t: "http_req", id, method, path, headers, hasBody: bodyBytes.length > 0 };
+        if (!bodyBytes.length) {
+          channel.send(JSON.stringify(head));
         } else if (bodyBytes.length <= CHUNK_RAW_SIZE) {
-          this.sendJson({
-            t: "http_req",
-            id,
-            method,
-            path,
-            headers,
-            hasBody: true,
-            b64: bytesToBase64(bodyBytes),
-            done: true,
-          });
+          channel.send(JSON.stringify({ ...head, b64: bytesToBase64(bodyBytes), done: true }));
         } else {
-          this.sendJson({ t: "http_req", id, method, path, headers, hasBody: true });
-          for (let offset = 0; offset < bodyBytes.length; offset += CHUNK_RAW_SIZE) {
-            const end = Math.min(bodyBytes.length, offset + CHUNK_RAW_SIZE);
-            this.sendJson({
-              t: "http_req_chunk",
-              id,
-              b64: bytesToBase64(bodyBytes.subarray(offset, end)),
-              done: end === bodyBytes.length,
-            });
-          }
+          channel.send(JSON.stringify(head));
+          void sendBody(channel, id, bodyBytes, upload && this.binaryUploads, producer.signal).catch(fail);
         }
       } catch (err) {
-        this.pendingHttp.delete(id);
-        clearTimeout(timer);
-        cleanupAbort?.();
-        reject(err instanceof Error ? err : new Error(String(err)));
+        fail(err);
       }
     });
   }

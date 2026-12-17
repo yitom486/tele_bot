@@ -335,7 +335,7 @@ export const api = {
 
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      const origin = connection.origin();
+      const origin = connection.uploadOrigin();
       xhr.open("POST", origin + url);
       xhr.timeout = 90_000;
       for (const [k, v] of Object.entries(getAuthHeaders())) {
@@ -359,13 +359,13 @@ export const api = {
           onProgress?.(100);
           resolve({ ok: true, attachment: parsed.attachment });
         } else {
-          if ([502, 503, 504].includes(xhr.status)) connection.failed(origin);
+          if ([502, 503, 504].includes(xhr.status)) connection.coolUpload(origin);
           reject(new Error(apiErrorMessage(xhr.status, parsed.error || `上传失败 (HTTP ${xhr.status})`)));
         }
       };
 
       xhr.onerror = xhr.ontimeout = () => {
-        connection.failed(origin);
+        connection.coolUpload(origin);
         reject(new Error("上传中断，请检查附件状态后再重试"));
       };
       const abort = () => xhr.abort();

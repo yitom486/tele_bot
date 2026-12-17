@@ -205,3 +205,5 @@ webapp:
   # Gateway secrets (TELEGRAM_BOT_TOKEN, TELE_BOT_*, TUNNEL_TOKEN, ...) are stripped;
   # runtime keys such as OPENAI_API_KEY are kept, and SHELL -il preserves user login PATH.
   enableTerminal: true
+
+# Mini App 普通文件超过 25 MiB 时自动分片并支持断网续传，最大 2 GiB，无需额外配置。Telegram Bot API 收发限制不变。

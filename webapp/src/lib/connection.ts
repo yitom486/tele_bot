@@ -3,6 +3,7 @@ import type { WebRoutingDto } from "@shared/contracts";
 import { getAuthHeaders } from "./platform";
 import {
   BrowserWebRtcTransport,
+  handshakeIssue,
   type SocketLike,
   type WebRtcTransportLike,
 } from "./webrtc-transport";
@@ -70,6 +71,7 @@ export class ConnectionManager {
   private config?: WebRoutingDto;
   private generation = 0;
   private rtcFailures = 0;
+  private uploadCooldown = new Map<string, number>();
   private heartbeat?: Promise<number | null>;
   private readonly listeners = new Set<() => void>();
   private readonly cooldown = new Map<Route, number>();
@@ -133,6 +135,7 @@ export class ConnectionManager {
     if (this.config?.instance === config?.instance) return;
     this.generation++;
     this.cooldown.clear();
+    this.uploadCooldown.clear();
     this.rtcFailures = 0;
     this.closeRtc();
     this.config = config;
@@ -311,12 +314,14 @@ export class ConnectionManager {
             }
             this.closeRtc();
             this.webrtcTransport = transport;
+            this.uploadCooldown.delete("webrtc");
+            this.update({ rtcIssue: undefined });
           }
           latency.webrtc = await this.keepAlive();
           if (generation !== this.generation) return;
           this.rtcFailures = 0;
           rtcRetryAt = undefined;
-        } catch {
+        } catch (error) {
           if (generation !== this.generation) {
             if (candidate !== this.webrtcTransport) candidate?.close();
             return;
@@ -324,7 +329,7 @@ export class ConnectionManager {
           if (candidate !== this.webrtcTransport) candidate?.close();
           this.closeRtc();
           rtcRetryAt = this.retryRtcAt();
-          this.update({ rtcIssue: "直连握手失败", confirmingTimeout: false });
+          this.update({ rtcIssue: handshakeIssue(error), confirmingTimeout: false });
           latency.webrtc = null;
         }
       }
@@ -438,7 +443,55 @@ export class ConnectionManager {
     }, signal, expected);
   }
 
+  private uploadTarget() {
+    const available = (key: string) => (this.uploadCooldown.get(key) ?? 0) <= Date.now();
+    if (this.state.active === "webrtc" && !this.state.recoveringIce &&
+        this.webrtcTransport?.isOpen() && this.webrtcTransport.canUpload?.() !== false && available("webrtc")) return "webrtc";
+    return this.uploadOrigin();
+  }
+
+  uploadOrigin() {
+    const origin = this.origin();
+    return (this.uploadCooldown.get(origin) ?? 0) <= Date.now() ? origin : "";
+  }
+
+  coolUpload(target: string) {
+    if (target) this.uploadCooldown.set(target, Date.now() + 30_000);
+  }
+
+  uploadRoute(resumable: boolean) {
+    const target = resumable ? this.uploadTarget() : this.uploadOrigin();
+    if (target === "webrtc") return "WebRTC";
+    if (!target) return "公网";
+    return target === this.originFor("lan") ? "局域网" : "Tailscale";
+  }
+
+  // A stalled upload must not close a working chat. Only the uploader can
+  // decide to reconcile an uncertain receipt; never resend the POST here.
+  private async sendUpload(path: string, init: RequestInit) {
+    const target = this.uploadTarget();
+    const rtc = this.webrtcTransport;
+    const cool = () => {
+      if (target && (target !== "webrtc" || rtc === this.webrtcTransport)) {
+        this.coolUpload(target);
+      }
+    };
+    try {
+      const response = target === "webrtc" && rtc
+        ? await rtc.fetchApi(path, init)
+        : await this.request(target + path, { ...init, redirect: "error", credentials: "omit" });
+      if ([408, 502, 503, 504].includes(response.status)) cool();
+      return response;
+    } catch (error) {
+      if (!init.signal?.aborted || init.signal.reason?.name === "TimeoutError") cool();
+      throw error;
+    }
+  }
+
   async fetchApi(path: string, init: RequestInit = {}) {
+    if (init.method === "POST" && /^\/api\/sessions\/[^/?]+\/uploads\//.test(path)) {
+      return this.sendUpload(path, init);
+    }
     if (path.startsWith("/api/bootstrap") || path.startsWith("/api/rtc/")) {
       return this.request(path, { ...init, redirect: "error" });
     }

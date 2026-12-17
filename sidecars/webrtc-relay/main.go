@@ -16,6 +16,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +32,7 @@ const (
 	maxRespBodyBytes    = 16 * 1024 * 1024
 	maxWsReassemblySize = 4 * 1024 * 1024
 	chunkRawSize        = 24 * 1024
+	uploadProtocol      = "tele-bot-upload-v1"
 )
 
 type relayConfig struct {
@@ -415,7 +417,7 @@ type dcSession struct {
 	wsMu      sync.Mutex
 	wsConns   map[string]*upstreamWS
 	wsPending map[string]*strings.Builder
-	closed    bool
+	closed    atomic.Bool
 }
 
 func newDCSession(peer *managedPeer, dc *webrtc.DataChannel, cfg relayConfig, instanceID string) *dcSession {
@@ -443,7 +445,7 @@ func (s *dcSession) sendJSON(v any) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if s.closed {
+	if s.closed.Load() {
 		return io.ErrClosedPipe
 	}
 	return s.dc.SendText(string(raw))
@@ -451,7 +453,7 @@ func (s *dcSession) sendJSON(v any) error {
 
 func (s *dcSession) closeAllUpstreamWS() {
 	s.wsMu.Lock()
-	s.closed = true
+	s.closed.Store(true)
 	conns := make([]*upstreamWS, 0, len(s.wsConns))
 	for _, c := range s.wsConns {
 		conns = append(conns, c)
@@ -478,6 +480,19 @@ func (s *dcSession) closeAllUpstreamWS() {
 
 func (s *dcSession) handleMessage(msg webrtc.DataChannelMessage) {
 	s.peer.touch()
+	// Binary upload frames contain a one-byte request ID length, the ASCII
+	// request ID, then raw bytes. Only a JSON completion frame may dispatch.
+	if !msg.IsString && s.dc.Protocol() == uploadProtocol {
+		if len(msg.Data) < 3 {
+			return
+		}
+		n := int(msg.Data[0])
+		if n == 0 || n > 64 || len(msg.Data) <= 1+n || len(msg.Data)-1-n > chunkRawSize {
+			return
+		}
+		s.handleHTTPChunk(dcEnvelope{ID: string(msg.Data[1 : 1+n])}, msg.Data[1+n:])
+		return
+	}
 	var env dcEnvelope
 	if err := json.Unmarshal(msg.Data, &env); err != nil {
 		return
@@ -493,7 +508,11 @@ func (s *dcSession) handleMessage(msg webrtc.DataChannelMessage) {
 	case "http_req":
 		s.handleHTTPStart(env)
 	case "http_req_chunk":
-		s.handleHTTPChunk(env)
+		s.handleHTTPChunk(env, nil)
+	case "http_req_cancel":
+		s.reqMu.Lock()
+		delete(s.pendingReq, env.ID)
+		s.reqMu.Unlock()
 	case "ws_open":
 		go s.handleWSOpen(env)
 	case "ws_msg":
@@ -578,11 +597,15 @@ func (s *dcSession) handleHTTPStart(env dcEnvelope) {
 	}
 
 	s.reqMu.Lock()
+	if s.dc.Protocol() == uploadProtocol {
+		// Parts are serialized. Bound unfinished data even after a lost cancel.
+		clear(s.pendingReq)
+	}
 	s.pendingReq[env.ID] = req
 	s.reqMu.Unlock()
 }
 
-func (s *dcSession) handleHTTPChunk(env dcEnvelope) {
+func (s *dcSession) handleHTTPChunk(env dcEnvelope, chunk []byte) {
 	s.reqMu.Lock()
 	req := s.pendingReq[env.ID]
 	if req == nil {
@@ -590,13 +613,16 @@ func (s *dcSession) handleHTTPChunk(env dcEnvelope) {
 		return
 	}
 	if env.B64 != "" {
-		chunk, err := base64.StdEncoding.DecodeString(env.B64)
+		var err error
+		chunk, err = base64.StdEncoding.DecodeString(env.B64)
 		if err != nil {
 			delete(s.pendingReq, env.ID)
 			s.reqMu.Unlock()
 			s.sendHTTPError(env.ID, "invalid base64 chunk")
 			return
 		}
+	}
+	if len(chunk) > 0 {
 		if req.buf.Len()+len(chunk) > maxReqBodyBytes {
 			delete(s.pendingReq, env.ID)
 			s.reqMu.Unlock()
@@ -748,7 +774,7 @@ func (s *dcSession) handleWSOpen(env dcEnvelope) {
 
 	wrapped := &upstreamWS{conn: conn}
 	s.wsMu.Lock()
-	if s.closed {
+	if s.closed.Load() {
 		s.wsMu.Unlock()
 		_ = conn.Close()
 		return
@@ -1030,6 +1056,9 @@ func buildRelayHandler(cfg relayConfig, registry *peerRegistry, disableFilters b
 					session.closeAllUpstreamWS()
 				})
 				dc.OnMessage(session.handleMessage)
+				if dc.Protocol() == uploadProtocol {
+					dc.OnOpen(func() { _ = session.sendJSON(map[string]string{"t": "upload_ready"}) })
+				}
 			})
 
 		}

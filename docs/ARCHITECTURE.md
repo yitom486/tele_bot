@@ -457,3 +457,11 @@ flowchart LR
   5. 在 [`tests/integration/hexagonal-blackbox.test.ts`](../tests/integration/hexagonal-blackbox.test.ts) 与 [`tests/multi-channel-decoupling.test.ts`](../tests/multi-channel-decoupling.test.ts) 补全黑盒端到端用例，并确保 `bun test`（含架构边界检查）全绿。
 - **新增 Mini App UI 组件**：
   - 在 `webapp/` 目录下执行官方 CLI：`bunx shadcn@latest add <component>`（使用 `webapp/components.json` 中的 `base-nova` + `@assistant-ui` registry，禁止任何 `@radix-ui/*`）。
+
+### 大文件上传与附件交付
+
+`attachment-adapter` 调用 `api.ts`，超过 25 MiB 的普通文件进入 `webapp/src/lib/large-upload.ts`。同一页面的编辑器共用串行上传队列。浏览器分块计算 SHA-256，随后从服务端确认的位置逐片读取并经 `connection.fetchApi` 发送。分片与整文件使用独立校验，通信协议和限额统一在 `src/shared/large-upload.ts`。此路径不经过 Telegram Bot 文件下载接口。回执丢失后先用同一文件的 `begin` 重新获取已保存位置或成品回执。上传线路单独记录故障，避免影响聊天。
+
+同一 WebRTC PeerConnection 上有两个有序的 `tele-bot` 数据通道。聊天、心跳和一般 API 走主通道。分片上传使用协议名为 `tele-bot-upload-v1` 的通道。中继通过 `upload_ready` 确认支持二进制，未收到确认时保留 JSON 和 Base64。二进制帧由一字节请求 ID 长度、ASCII 请求 ID 和最多 24 KiB 数据组成。中继按请求 ID 组装，仅收到结束帧后转发，`http_req_cancel` 丢弃尚未转发的缓冲。发送缓冲超过 128 KiB 时暂停读取下一块，降至 64 KiB 后继续。两个通道仍共享同一网络带宽。首次协商和 ICE 重启都在发出 SDP 后暂存迟到的候选地址，待服务端返回对应的连接编号后补发。
+
+每个请求经会话所有权校验，通过 `WorkspaceService` 与 `WorkspaceFsPort` 交给本地适配器。`src/webapp/large-upload.ts` 将工作区真实路径、会话、大小和摘要绑定到 `.tele_bot_uploads/.partial-*`。服务器按文件串行写入，重复的最后一片须逐字节摘要匹配。完整校验并同步后以硬链接发布最终文件，避免覆盖同名文件。重复完成请求会重新验证成品。下载走文件流，大文件发送到 Agent 时只提供工作区路径，不内联文件字节。

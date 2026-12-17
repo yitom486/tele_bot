@@ -17,15 +17,24 @@ export async function exerciseSteering(page: Page, distDir: string) {
   try {
     await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
     const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
+    const live = page.waitForEvent("websocket", ws => new URL(ws.url()).pathname === "/ws");
     await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
     const composer = page.getByRole("textbox", { name: "Message input" });
     await composer.fill("当前任务");
     h.acp.resetGate();
     h.acp.nextScript = { waitForGate: true, answerChunks: ["完成"] };
+    const confirmed = (await live).waitForEvent("framereceived", ({ payload }) => {
+      const frame = JSON.parse(String(payload));
+      return frame.type === "turn_delta" && frame.payload.sessionId === session.id && Boolean(frame.payload.turnId);
+    });
     await page.getByRole("button", { name: "Send message" }).tap();
     const steer = page.getByRole("button", { name: "插队", exact: true });
     await steer.waitFor();
-    await h.acp.waitUntilGateEntered();
+    // The optimistic composer appears before the real turn ID. Let the
+    // batched socket delta reach the watchdog before jumping the clock.
+    await Promise.all([h.acp.waitUntilGateEntered(), confirmed]);
+    await page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     // Simulate a stale idle worker view while the history is still unfinished.
     await page.route("**/state", async (route) => {
       const response = await route.fetch();

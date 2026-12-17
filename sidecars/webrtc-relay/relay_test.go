@@ -32,6 +32,14 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 			seenHeaders.Store("auth", r.Header.Get("X-Telegram-Init-Data"))
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true,"via":"upstream"}`))
+		case "/api/sessions/test/uploads/digest/1048576/part":
+			raw, err := io.ReadAll(r.Body)
+			if err != nil || r.URL.Query().Get("offset") != "0" || r.Method != http.MethodPost ||
+				!bytes.Equal(raw, bytes.Repeat([]byte{0, 255, 1, 127}, 256*1024)) {
+				http.Error(w, "upload chunk mismatch", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte("received"))
 		case "/api/large":
 			raw, _ := io.ReadAll(r.Body)
 			w.Header().Set("Content-Type", "text/plain")
@@ -91,13 +99,18 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 		t.Fatalf("CreateDataChannel: %v", err)
 	}
 
+	protocol := "tele-bot-upload-v1"
+	bulk, err := clientPC.CreateDataChannel("tele-bot", &webrtc.DataChannelInit{Protocol: &protocol})
+	if err != nil {
+		t.Fatal(err)
+	}
 	dcOpen := make(chan struct{})
 	var incomingMu sync.Mutex
 	var envelopes []dcEnvelope
 	notify := make(chan struct{}, 64)
 
 	dc.OnOpen(func() { close(dcOpen) })
-	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+	receive := func(msg webrtc.DataChannelMessage) {
 		var env dcEnvelope
 		if json.Unmarshal(msg.Data, &env) == nil {
 			incomingMu.Lock()
@@ -108,7 +121,9 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 			default:
 			}
 		}
-	})
+	}
+	dc.OnMessage(receive)
+	bulk.OnMessage(receive)
 
 	offer, err := clientPC.CreateOffer(nil)
 	if err != nil {
@@ -299,6 +314,46 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 	incomingMu.Unlock()
 	if assembled.String() != "HELLO_BODY|"+largeBody {
 		t.Fatalf("chunked body mismatch: got len=%d expected=%d", assembled.Len(), len("HELLO_BODY|"+largeBody))
+	}
+
+	// Match the Mini App's one-MiB upload parts and 24-KiB DataChannel frames.
+	upload := bytes.Repeat([]byte{0, 255, 1, 127}, 256*1024)
+	sendEnv(map[string]any{
+		"t": "http_req", "id": "upload", "method": "POST",
+		"path": "/api/sessions/test/uploads/digest/1048576/part?offset=0", "hasBody": true,
+	})
+	for pos := 0; pos < len(upload); pos += 24 * 1024 {
+		end := min(len(upload), pos+24*1024)
+		sendEnv(map[string]any{
+			"t": "http_req_chunk", "id": "upload",
+			"b64": base64.StdEncoding.EncodeToString(upload[pos:end]), "done": end == len(upload),
+		})
+	}
+	got := waitMatching(func(e dcEnvelope) bool { return e.T == "http_res_chunk" && e.ID == "upload" && e.Done })
+	if got.B64 != base64.StdEncoding.EncodeToString([]byte("received")) {
+		t.Fatal("failed to relay one-MiB attachment chunk")
+	}
+
+	waitMatching(func(e dcEnvelope) bool { return e.T == "upload_ready" })
+	if err := bulk.SendText(`{"t":"http_req","id":"bin","method":"POST","path":"/api/sessions/test/uploads/digest/1048576/part?offset=0","hasBody":true}`); err != nil {
+		t.Fatal(err)
+	}
+	for pos := 0; pos < len(upload); pos += chunkRawSize {
+		end := min(len(upload), pos+chunkRawSize)
+		if err := bulk.Send(append([]byte{3, 'b', 'i', 'n'}, upload[pos:end]...)); err != nil {
+			t.Fatal(err)
+		}
+		if pos == 0 {
+			sendEnv(map[string]any{"t": "ping", "id": "parallel"})
+			waitMatching(func(e dcEnvelope) bool { return e.T == "pong" && e.ID == "parallel" })
+		}
+	}
+	if err := bulk.SendText(`{"t":"http_req_chunk","id":"bin","done":true}`); err != nil {
+		t.Fatal(err)
+	}
+	binaryResult := waitMatching(func(e dcEnvelope) bool { return e.T == "http_res_chunk" && e.ID == "bin" && e.Done })
+	if binaryResult.B64 != got.B64 {
+		t.Fatal("binary upload differs from legacy upload")
 	}
 
 	// 4. Reject /webhook/notify with 403

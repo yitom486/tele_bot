@@ -304,6 +304,17 @@ test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, a
   expect((await managerNoLan.readMedia(partPath, signal)).route).toBe("tailscale");
   expect(httpFetchCalls.pop()).toBe(tsOrigin + partPath);
 
+  // A broken upload should cool down only the file path, never replay the write or drop a healthy chat.
+  const upload = "/api/sessions/1/uploads/digest/123/part";
+  const beforeFailure = httpFetchCalls.length;
+  expect((await managerNoLan.fetchApi(upload, { method: "POST" })).status).toBe(502);
+  expect(httpFetchCalls.length).toBe(beforeFailure);
+  expect(managerNoLan.routeKey()).toBe("webrtc");
+  expect(open).toBe(true);
+  expect(managerNoLan.uploadRoute(true)).toBe("Tailscale");
+  await managerNoLan.fetchApi(upload.replace("part", "begin"), { method: "POST" });
+  expect(httpFetchCalls.pop()).toBe(tsOrigin + upload.replace("part", "begin"));
+
   // Write failure (502) does NOT replay on fallback HTTP and degrades cleanly to Tailscale
   nextHttpStatus = 502;
   const postRes = await managerNoLan.fetchApi("/api/sessions/1/prompt", { method: "POST" });
@@ -360,4 +371,21 @@ test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, a
   await managerNoLan.prefer("auto");
   expect(managerNoLan.snapshot().active).toBe("lan");
   expect(open).toBe(false);
+});
+
+test("only a timed-out upload cools its direct route, user cancellation keeps it", async () => {
+  const manager = new ConnectionManager(async (path, init) => {
+    if (path.endsWith("/route-probe")) return Response.json({ instance: config.instance });
+    throw init?.signal?.reason;
+  });
+  manager.configure(config);
+  await manager.prefer("lan");
+  const request = (name: string) => manager.fetchApi("/api/sessions/s/uploads/d/1/part", {
+    method: "POST", signal: AbortSignal.abort(new DOMException("stopped", name)),
+  });
+  await expect(request("AbortError")).rejects.toThrow();
+  expect(manager.uploadOrigin()).toBe(lan);
+  await expect(request("TimeoutError")).rejects.toThrow();
+  expect(manager.uploadOrigin()).toBe("");
+  expect(manager.origin()).toBe(lan);
 });

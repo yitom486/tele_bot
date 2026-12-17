@@ -7,6 +7,7 @@ import type {
 } from "@assistant-ui/react";
 import type { TurnAttachmentDto } from "@shared/contracts";
 import { LARGE_UPLOAD_LIMIT as MAX_FILE_BYTES, SIMPLE_UPLOAD_LIMIT } from "@shared/large-upload";
+import { connection } from "./connection";
 import { api, buildAttachmentUrl } from "./api";
 import { buildComposerCreateAttachment } from "./composer-drafts";
 import { isTransientUploadError, planImageCompression } from "./image-compression";
@@ -140,6 +141,10 @@ export interface AttachmentUploadCallbacks {
   onRemoved?: (serverAttachmentId: string) => void;
 }
 
+// All mounted composers share the mobile uplink. Do not hash or send another
+// file until the previous one has settled, including its reconnect window.
+let uploadTail = Promise.resolve();
+
 export function createTeleBotAttachmentAdapter(
   sessionId: string,
   callbacks?: AttachmentUploadCallbacks,
@@ -151,6 +156,7 @@ export function createTeleBotAttachmentAdapter(
     { controller: AbortController; promise: Promise<TurnAttachmentDto | null>; settle: (value: TurnAttachmentDto | null) => void }
   >();
   let counter = 0;
+  let activeId: string | undefined;
 
   const adapter: AttachmentAdapter = {
     accept: "*",
@@ -196,10 +202,7 @@ export function createTeleBotAttachmentAdapter(
       const controller = new AbortController();
       pendingUploads.set(clientId, { controller, promise: uploadPromise, settle: settleUpload });
 
-      callbacks?.onStatus?.({
-        state: "uploading",
-        label: isImage ? "正在处理图片..." : `正在上传 ${file.name}...`,
-      });
+      if (!activeId) callbacks?.onStatus?.({ state: "uploading", label: "等待上传 " + file.name });
       yield {
         id: clientId,
         type: attachmentType,
@@ -209,36 +212,52 @@ export function createTeleBotAttachmentAdapter(
         status: { type: "running", reason: "uploading", progress: 0 },
       };
 
+      const previous = uploadTail;
+      let unlock!: () => void;
+      uploadTail = new Promise<void>((resolve) => { unlock = resolve; });
+      await previous;
+      const release = () => {
+        if (activeId === clientId) activeId = undefined;
+        unlock();
+      };
+      let result: PendingAttachment;
       try {
+        if (controller.signal.aborted) return;
+        activeId = clientId;
         const prepared = isImage ? await maybeCompressImage(file) : file;
+        if (controller.signal.aborted) return;
         const sizeKb = Math.max(1, Math.round(prepared.size / 1024));
         callbacks?.onStatus?.({
           state: "uploading",
           label: `正在上传 (${sizeKb} KB)...`,
         });
 
+        const initialOrigin = connection.uploadOrigin();
         const uploadOnce = () =>
-          api.uploadAttachment(sessionId, prepared, (pct, stage) => {
+          api.uploadAttachment(sessionId, prepared, (pct, stage, detail) => {
             if (controller.signal.aborted) return;
             const total = (prepared.size / 1048576).toFixed(1);
-            callbacks?.onStatus?.({
-              state: "uploading",
-              label: stage === "hash" ? `计算指纹 ${pct}%` : stage === "verify" ? "正在核验完整文件" :
-                stage === "upload" ? `上传 ${pct}% · ${total} MiB` :
-                pct >= 99 ? "等待服务端确认" : `上传中 ${pct}% (${sizeKb} KB)`,
-            });
+            const route = connection.uploadRoute(prepared.size > SIMPLE_UPLOAD_LIMIT);
+            const label = stage === "hash" ? `计算指纹 ${pct}%` :
+              stage === "recover" ? `网络中断 · ${pct}% · ${detail}` :
+              stage === "verify" ? "正在核验完整文件" :
+              stage === "upload" ? [route, `${pct}% / ${total} MiB`, detail].filter(Boolean).join(" · ") :
+              pct >= 99 ? "等待服务端确认" : `${route} · 上传中 ${pct}% (${sizeKb} KB)`;
+            callbacks?.onStatus?.({ state: "uploading", label: file.name + " · " + label });
           }, controller.signal);
 
         let res: Awaited<ReturnType<typeof api.uploadAttachment>>;
         try {
           res = await uploadOnce();
         } catch (firstErr) {
-          if (controller.signal.aborted || prepared.size > SIMPLE_UPLOAD_LIMIT || !isTransientUploadError(firstErr)) throw firstErr;
+          if (controller.signal.aborted || prepared.size > SIMPLE_UPLOAD_LIMIT ||
+              initialOrigin !== connection.uploadOrigin() || !isTransientUploadError(firstErr)) throw firstErr;
           callbacks?.onStatus?.({
             state: "uploading",
             label: `网络波动，正在自动重试 (${sizeKb} KB)...`,
           });
           await new Promise((r) => window.setTimeout(r, 600));
+          if (controller.signal.aborted || initialOrigin !== connection.uploadOrigin()) throw firstErr;
           res = await uploadOnce();
         }
 
@@ -249,7 +268,7 @@ export function createTeleBotAttachmentAdapter(
         callbacks?.onUploaded?.(res.attachment);
         callbacks?.onStatus?.({ state: "done", label: `已上传 ${res.attachment.name}` });
 
-        yield {
+        result = {
           id: clientId,
           type: res.attachment.kind === "image" ? "image" : "file",
           name: res.attachment.name,
@@ -262,7 +281,7 @@ export function createTeleBotAttachmentAdapter(
         if (controller.signal.aborted) return;
         const message = err instanceof Error ? err.message : "上传失败";
         callbacks?.onStatus?.({ state: "error", label: message });
-        yield {
+        result = {
           id: clientId,
           type: attachmentType,
           name: file.name || "upload",
@@ -271,8 +290,10 @@ export function createTeleBotAttachmentAdapter(
           status: { type: "incomplete", reason: "error", message },
         };
       } finally {
+        release();
         pendingUploads.delete(clientId);
       }
+      yield result;
     },
 
     async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
@@ -294,7 +315,7 @@ export function createTeleBotAttachmentAdapter(
         byServerId.set(uploaded.id, uploaded);
       }
 
-      callbacks?.onStatus?.(null);
+      if (!activeId) callbacks?.onStatus?.(null);
 
       const url = buildAttachmentUrl(sessionId, uploaded.id);
       if (uploaded.kind === "image") {
@@ -341,7 +362,7 @@ export function createTeleBotAttachmentAdapter(
         byClientId.delete(attachment.id);
       }
       callbacks?.onRemoved?.(serverId);
-      callbacks?.onStatus?.(null);
+      if (!activeId || activeId === attachment.id) callbacks?.onStatus?.(null);
     },
   };
 

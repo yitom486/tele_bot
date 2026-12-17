@@ -213,12 +213,12 @@ export const ComposerDraftBridge: FC<{
 };
 
 export const StableComposerExtra: FC = () => {
-  const { view, isUpdating, uploadStatus, onUpdateConfig } = useContext(QuickComposerContext);
+  const { view, isUpdating, onUpdateConfig } = useContext(QuickComposerContext);
   const hasPendingImage = useAuiState((s) =>
     s.composer.attachments.some((a) => a.type === "image"),
   );
 
-  if (!view && !uploadStatus) return null;
+  if (!view) return null;
 
   const modelOpt = view?.meta.modelOption;
   const thinkingOpt = view?.meta.thinkingOption;
@@ -280,26 +280,6 @@ export const StableComposerExtra: FC = () => {
         >
           {approvalShortLabel(approvalMode)}
         </Button>
-      )}
-
-      {uploadStatus?.state === "uploading" && (
-        <Badge
-          variant="outline"
-          className="h-6 shrink-0 gap-1 border-primary/40 bg-primary/15 px-1.5 text-[10px] text-primary"
-        >
-          <Loader2 className="size-3 animate-spin" />
-          {uploadStatus.label || "上传中..."}
-        </Badge>
-      )}
-
-      {uploadStatus?.state === "error" && (
-        <Badge
-          variant="outline"
-          className="h-6 shrink-0 gap-1 border-destructive/40 bg-destructive/15 px-1.5 text-[10px] text-destructive"
-        >
-          <AlertCircle className="size-3" />
-          {uploadStatus.label || "上传失败"}
-        </Badge>
       )}
 
       {hasPendingImage && view && !view.capabilities.supportsImages && (
@@ -410,14 +390,26 @@ export const StableLiveTurnIndicator: FC = () => {
   );
 };
 
-export const StableComposerTop: FC = () => (
-  <>
-    <PendingQuestionCard />
-    <QueueStrip />
-    <SlashCommandMenu />
-    <VoiceRecordingBar />
-  </>
-);
+export const StableComposerTop: FC = () => {
+  const { uploadStatus } = useContext(QuickComposerContext);
+  const count = useAuiState((s) => s.composer.attachments.filter((a) => a.status?.type === "running").length);
+  return (
+    <>
+      <PendingQuestionCard />
+      <QueueStrip />
+      <SlashCommandMenu />
+      <VoiceRecordingBar />
+      {uploadStatus && uploadStatus.state !== "done" && (
+        <Badge variant="outline" role="status"
+          className="h-auto max-w-full gap-1 whitespace-normal break-all px-2 py-1 text-xs text-primary data-[error=true]:text-destructive"
+          data-error={uploadStatus.state === "error"}>
+          {uploadStatus.state === "error" ? <AlertCircle className="size-3 shrink-0" /> : <Loader2 className="size-3 shrink-0 animate-spin" />}
+          {uploadStatus.label}{count > 1 ? ` · 另有 ${count - 1} 个等待` : ""}
+        </Badge>
+      )}
+    </>
+  );
+};
 
 export const THREAD_COMPONENTS = {
   Welcome: TeleBotWelcome,
