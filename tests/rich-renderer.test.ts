@@ -95,7 +95,7 @@ describe("Telegram Rich Renderer", () => {
         plan: [{ content: "secret plan step", status: "pending" }],
       }),
     );
-    expect(statusOnlyDraft.richMessage.markdown).toContain("<tg-thinking>🛠️ 正在调用工具… (第 1 步 · 20s)</tg-thinking>");
+    expect(statusOnlyDraft.richMessage.markdown).toContain("<tg-thinking>🛠️ 已调用 1 项 · 1 项执行中 · 并发峰值 1 (20s)</tg-thinking>");
     expect(statusOnlyDraft.richMessage.markdown).not.toContain("SECRET_THOUGHT_DETAIL");
     expect(statusOnlyDraft.richMessage.markdown).not.toContain("secret_tool_name");
     expect(statusOnlyDraft.richMessage.markdown).not.toContain("<details>");

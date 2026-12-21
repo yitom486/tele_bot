@@ -1,3 +1,4 @@
+import { hostToolPressure } from "../acp/session-memory";
 import { McpConnectionHealth } from "@yitom/acp-client";
 import type { AppConfig } from "../config/schema";
 import { mergeMcpServerLists } from "../domain/rules";
@@ -24,7 +25,7 @@ export class CodemodeMcpProvider implements McpProviderPort {
 
   constructor(
     private readonly config: AppConfig,
-    options?: { upstreamPool?: UpstreamMcpPool },
+    private readonly options?: { upstreamPool?: UpstreamMcpPool; pressure?: typeof hostToolPressure },
   ) {
     this.upstreamPool = options?.upstreamPool ?? new UpstreamMcpPool();
   }
@@ -64,6 +65,7 @@ export class CodemodeMcpProvider implements McpProviderPort {
       allTools: discovery.tools,
       upstreamPool: this.upstreamPool,
       codemodeConfig: this.config.mcp.codemode,
+      pressure: this.options?.pressure ?? hostToolPressure,
     });
 
     const proxy = await startCodemodeMcpProxy({

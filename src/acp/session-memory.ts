@@ -23,6 +23,24 @@ export function hostMemoryPressure(): boolean {
     underMemoryPressure(procFile("/proc/meminfo"), procFile("/proc/pressure/memory"));
 }
 
+export function underCpuPressure(psi: string): boolean {
+  const some = /^some avg10=([\d.]+) avg60=([\d.]+)/m.exec(psi);
+  return Boolean(some && Number(some[1]) >= 20 && Number(some[2]) >= 10);
+}
+
+let cachedPressure: "normal" | "cpu" | "memory" = "normal";
+let nextSample = 0;
+
+export function hostToolPressure() {
+  const now = performance.now();
+  if (process.platform === "linux" && now >= nextSample) {
+    nextSample = now + 1000;
+    cachedPressure = hostMemoryPressure() ? "memory"
+      : underCpuPressure(procFile("/proc/pressure/cpu")) ? "cpu" : "normal";
+  }
+  return cachedPressure;
+}
+
 export function agentRuntime(runtime: AcpRuntimeInfo, highMiB: number): AcpRuntimeInfo {
   if (!highMiB || DEFAULT_RUNTIME_REGISTRY.get(runtime.id)?.transport?.launch) return runtime;
   if (process.platform !== "linux") throw new Error("Agent 内存隔离需要 Linux 和 systemd 用户服务。");

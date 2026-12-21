@@ -145,6 +145,7 @@ export const SessionConfigSchema = z.object({
   defaultApprovalMode: ApprovalModeSchema.default("auto_all"),
   idleTimeoutMs: z.number().int().min(60000).default(1_800_000),
   pressureIdleTimeoutMs: z.union([z.literal(0), z.number().int().min(60_000)]).default(0),
+  buildJobs: z.number().int().min(0).max(256).default(0),
   agentMemoryHighMiB: z.union([z.literal(0), z.number().int().min(128).max(1_048_576)]).default(0),
   healthCheckIntervalMs: z.number().int().min(5000).default(60_000),
   requestTimeoutMs: z.number().int().min(5000).default(120_000),

@@ -193,6 +193,7 @@ export function MessageScroller({
   const viewportRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const followingRef = useRef(followOutput);
+  const prevBusyRef = useRef(busy);
   const programmaticScrollRef = useRef(false);
   const touchActiveRef = useRef(false);
   const userGestureUntilRef = useRef(0);
@@ -506,7 +507,8 @@ export function MessageScroller({
       if (!spring || Math.abs(top - spring.top) > 1) spring = { top, velocity: 0 };
       spring = reduce || !smoothFollow
         ? { top: bottom, velocity: 0 }
-        : stepFollowSpring(spring.top, spring.velocity, bottom, now - previousFrameTime);
+        : stepFollowSpring(spring.top, spring.velocity, bottom, now - previousFrameTime,
+            prevBusyRef.current ? viewport.clientHeight : undefined);
       previousFrameTime = now;
       viewport.scrollTop = spring.top;
       const written = viewport.scrollTop;
@@ -704,7 +706,6 @@ export function MessageScroller({
     };
   }, [followSignal, followOutput, scrollToEnd, setFollowing]);
 
-  const prevBusyRef = useRef(busy);
   useEffect(() => {
     const wasBusy = prevBusyRef.current;
     prevBusyRef.current = busy;

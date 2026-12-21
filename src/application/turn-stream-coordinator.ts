@@ -1,3 +1,4 @@
+import { isRunningTool, isSettledTool, isToolExecution, summarizeTools } from "../shared/tool-activity";
 import type {
   NormalizedAgentEvent,
   SessionRuntimeSnapshot,
@@ -51,6 +52,7 @@ export class TurnStreamCoordinator {
   private thoughtText = "";
   private answerMarkdown = "";
   private readonly tools: ToolTraceItemDto[] = [];
+  private toolCount = 0;
   private readonly toolIndex = new Map<string, number>();
   private plan: Array<{ content: string; status: string; priority?: string }> = [];
   private liveNotice?: TurnNoticeDto;
@@ -292,7 +294,8 @@ export class TurnStreamCoordinator {
         id,
         title: info.title ?? "Tool",
         kind: info.kind,
-        status: "in_progress",
+        status: "pending",
+        approvalOnly: true,
         approvalNote: "⚡ 自动放行",
       });
     }
@@ -302,6 +305,47 @@ export class TurnStreamCoordinator {
     this.scheduleDeferredPersist();
     this.emitLiveDelta();
     if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
+  }
+
+  private recordTool(event: Extract<NormalizedAgentEvent, { type: "tool_call" | "tool_call_update" }>): ToolTraceItemDto {
+    const idx = this.toolIndex.get(event.toolCallId);
+    let tool: ToolTraceItemDto;
+    if (idx === undefined) {
+      tool = { id: event.toolCallId, title: event.title || "Tool", status: "pending" };
+      this.toolIndex.set(tool.id, this.tools.length);
+      this.tools.push(tool);
+    } else {
+      tool = this.tools[idx];
+    }
+    const counted = idx !== undefined && isToolExecution(tool);
+    delete tool.approvalOnly;
+    if (event.title) tool.title = event.title;
+    if (event.kind) tool.kind = event.kind;
+    this.toolCount += Number(isToolExecution(tool)) - Number(counted);
+    if (event.command) tool.command = event.command;
+    if (event.exitCode !== undefined) tool.exitCode = event.exitCode;
+    if (event.filePath) tool.filePath = event.filePath;
+    if (event.diffPreview) tool.diffPreview = event.diffPreview;
+    if (event.opsCard) tool.opsCard = event.opsCard;
+    if (event.type === "tool_call_update" && event.detailDelta) {
+      tool.detail = ((tool.detail ?? "") + event.detailDelta).slice(-1200);
+    } else if (event.detail && (event.type === "tool_call_update" || !tool.detail)) {
+      tool.detail = event.detail;
+    }
+
+    // Late output may enrich a finished card but cannot restart its clock.
+    if (isSettledTool(tool.status)) return tool;
+    if (event.status && !(event.status === "pending" && isRunningTool(tool.status))) {
+      tool.status = event.status;
+    }
+    const now = event.observedAt ?? Date.now();
+    if (isToolExecution(tool) && isRunningTool(tool.status) && tool.startedAt === undefined) {
+      tool.startedAt = now;
+      tool.concurrencyAtStart = summarizeTools(this.tools).running;
+    } else if (isSettledTool(tool.status) && tool.startedAt !== undefined) {
+      tool.durationMs = Math.max(0, now - tool.startedAt);
+    }
+    return tool;
   }
 
   onEvent(event: NormalizedAgentEvent): void {
@@ -369,87 +413,15 @@ export class TurnStreamCoordinator {
         break;
       }
 
-      case "tool_call": {
-        const idx = this.toolIndex.get(event.toolCallId);
-        if (idx === undefined) {
-          this.toolIndex.set(event.toolCallId, this.tools.length);
-          this.tools.push({
-            id: event.toolCallId,
-            title: event.title,
-            kind: event.kind,
-            status: event.status,
-            ...(event.detail ? { detail: event.detail } : {}),
-            ...(event.command ? { command: event.command } : {}),
-            ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
-            ...(event.filePath ? { filePath: event.filePath } : {}),
-            ...(event.diffPreview ? { diffPreview: event.diffPreview } : {}),
-            ...(event.opsCard ? { opsCard: event.opsCard } : {}),
-          });
-        } else {
-          this.tools[idx].title = event.title || this.tools[idx].title;
-          this.tools[idx].kind = event.kind ?? this.tools[idx].kind;
-          this.tools[idx].status = event.status;
-          if (event.detail && !this.tools[idx].detail) {
-            this.tools[idx].detail = event.detail;
-          }
-          if (event.command) this.tools[idx].command = event.command;
-          if (event.exitCode !== undefined) this.tools[idx].exitCode = event.exitCode;
-          if (event.filePath) this.tools[idx].filePath = event.filePath;
-          if (event.diffPreview) this.tools[idx].diffPreview = event.diffPreview;
-          if (event.opsCard) this.tools[idx].opsCard = event.opsCard;
-        }
-        if (this.pendingMessage && !this.pendingMessage.messageId) {
-          this.pendingMessage = null;
-          this.activeTextSegmentMessageId = undefined;
-        }
-        this.ensureToolSegment(event.toolCallId);
-        this.phase = "tooling";
-        this.startThinkingTickTimer();
-        this.scheduleDeferredPersist();
-        this.emitLiveDelta();
-        if (!this.broadcastSuppressed) this.deps.delivery?.onUpdate?.(this.buildSnapshot(this.phase));
-        break;
-      }
-
+      case "tool_call":
       case "tool_call_update": {
-        const idx = this.toolIndex.get(event.toolCallId);
-        if (idx === undefined) {
-          this.toolIndex.set(event.toolCallId, this.tools.length);
-          const initialDetail = event.detail ?? event.detailDelta?.slice(-1200);
-          this.tools.push({
-            id: event.toolCallId,
-            title: event.title ?? "Tool",
-            kind: event.kind,
-            status: event.status ?? "in_progress",
-            ...(initialDetail ? { detail: initialDetail } : {}),
-            ...(event.command ? { command: event.command } : {}),
-            ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
-            ...(event.filePath ? { filePath: event.filePath } : {}),
-            ...(event.diffPreview ? { diffPreview: event.diffPreview } : {}),
-            ...(event.opsCard ? { opsCard: event.opsCard } : {}),
-          });
-        } else {
-          if (event.title) this.tools[idx].title = event.title;
-          if (event.kind) this.tools[idx].kind = event.kind;
-          if (event.status) this.tools[idx].status = event.status;
-          if (event.command) this.tools[idx].command = event.command;
-          if (event.exitCode !== undefined) this.tools[idx].exitCode = event.exitCode;
-          if (event.filePath) this.tools[idx].filePath = event.filePath;
-          if (event.diffPreview) this.tools[idx].diffPreview = event.diffPreview;
-          if (event.opsCard) this.tools[idx].opsCard = event.opsCard;
-          if (event.detailDelta) {
-            const combined = (this.tools[idx].detail ?? "") + event.detailDelta;
-            this.tools[idx].detail = combined.length > 1200 ? combined.slice(-1200) : combined;
-          } else if (event.detail) {
-            this.tools[idx].detail = event.detail;
-          }
-        }
+        const tool = this.recordTool(event);
         if (this.pendingMessage && !this.pendingMessage.messageId) {
           this.pendingMessage = null;
           this.activeTextSegmentMessageId = undefined;
         }
-        this.ensureToolSegment(event.toolCallId);
-        if (event.status === "in_progress" || event.status === "pending") {
+        this.ensureToolSegment(tool.id);
+        if (isRunningTool(tool.status) || tool.status === "pending") {
           this.phase = "tooling";
           this.startThinkingTickTimer();
         }
@@ -616,7 +588,7 @@ export class TurnStreamCoordinator {
       thoughtLength: this.thoughtText.length,
       thoughtText: this.thoughtText,
       ...(delta?.thoughtDelta !== undefined ? { thoughtDelta: delta.thoughtDelta } : {}),
-      toolCount: this.tools.length,
+      toolCount: this.toolCount,
       tools: this.tools.map((t) => ({ ...t })),
       ...(this.plan.length ? { plan: this.plan.map((p) => ({ ...p })) } : {}),
       ...(this.liveNotice ? { liveNotice: { ...this.liveNotice } } : {}),
@@ -680,6 +652,13 @@ export class TurnStreamCoordinator {
           ? "stopped"
           : outcome.interrupted ? "interrupted" : "error";
 
+      // Successful turns may hand a pending ask_question to the reader.
+      if (finalPhase !== "done") {
+        for (const tool of this.tools) {
+          if (!isToolExecution(tool) || isSettledTool(tool.status)) continue;
+          tool.status = finalPhase === "stopped" ? "cancelled" : "interrupted";
+        }
+      }
       const snapshot = this.buildSnapshot(finalPhase, outcome.ok ? undefined : outcome.error);
       const savedTurn = this.persistSnapshot(
         finalPhase,

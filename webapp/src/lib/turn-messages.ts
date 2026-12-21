@@ -82,6 +82,10 @@ function buildToolCallPart(t: ToolTraceItemDto, isStreaming: boolean): MessageCo
   const result = resolveToolCallResult(t, isStreaming);
   const args: Record<string, unknown> = {
     status: t.status,
+    ...(t.startedAt !== undefined ? { startedAt: t.startedAt } : {}),
+    ...(t.durationMs !== undefined ? { durationMs: t.durationMs } : {}),
+    ...(t.concurrencyAtStart !== undefined ? { concurrencyAtStart: t.concurrencyAtStart } : {}),
+    ...(t.approvalOnly ? { approvalOnly: true } : {}),
   };
   if (t.kind) args.kind = t.kind;
   if (t.command) args.command = t.command;

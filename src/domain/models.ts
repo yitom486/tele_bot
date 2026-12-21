@@ -352,6 +352,7 @@ export type NormalizedAgentEvent =
   | { type: "image_output"; sessionId: string; mimeType: string; data: string; uri?: string }
   | {
       type: "tool_call";
+      observedAt?: number;
       sessionId: string;
       toolCallId: string;
       title: string;
@@ -367,6 +368,7 @@ export type NormalizedAgentEvent =
     }
   | {
       type: "tool_call_update";
+      observedAt?: number;
       sessionId: string;
       toolCallId: string;
       title?: string;

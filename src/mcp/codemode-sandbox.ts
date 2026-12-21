@@ -1,3 +1,4 @@
+import { ToolLimiter, type ToolPressure } from "./tool-limiter";
 import { fileURLToPath } from "node:url";
 import {
   CodemodeSandbox,
@@ -155,46 +156,6 @@ function assignPassthroughEntries(
     used.add(candidate);
     return { exposedName: candidate, upstream };
   });
-}
-
-/**
- * Shared counting semaphore used both for worker admission and concurrent upstream tool calls.
- */
-class CountingSemaphore {
-  private active = 0;
-  private readonly waiters: Array<() => void> = [];
-
-  constructor(private readonly limit: number) {}
-
-  async run<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
-    if (signal?.aborted) {
-      throw signal.reason ?? new Error("Aborted");
-    }
-    if (this.active >= this.limit) {
-      await new Promise<void>((resolve, reject) => {
-        const onAbort = () => {
-          const idx = this.waiters.indexOf(wake);
-          if (idx >= 0) this.waiters.splice(idx, 1);
-          reject(signal?.reason ?? new Error("Aborted"));
-        };
-        const wake = () => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        };
-        signal?.addEventListener("abort", onAbort, { once: true });
-        this.waiters.push(wake);
-      });
-    }
-
-    this.active += 1;
-    try {
-      return await fn();
-    } finally {
-      this.active -= 1;
-      const next = this.waiters.shift();
-      next?.();
-    }
-  }
 }
 
 /**
@@ -372,6 +333,7 @@ export function createCodemodeExecutor(options: {
   allTools: readonly UpstreamToolDefinition[];
   upstreamPool: UpstreamMcpPool;
   codemodeConfig: McpCodemodeConfig;
+  pressure?: () => ToolPressure;
 }): CodemodeExecutionExecutor {
   const { orchestrated, passthrough } = partitionOrchestratedTools(options.allTools, options.mode);
   const orchestratedTools = assignOrchestratedEntries(orchestrated);
@@ -382,7 +344,7 @@ export function createCodemodeExecutor(options: {
     passthroughTools.map((item) => [item.exposedName, item]),
   );
 
-  const toolSemaphore = new CountingSemaphore(options.codemodeConfig.maxConcurrentTools);
+  const toolLimiter = new ToolLimiter(options.codemodeConfig.maxConcurrentTools, options.pressure);
   let sessionStore: Record<string, unknown> = {};
   let storeWriteTail: Promise<void> = Promise.resolve();
 
@@ -398,7 +360,7 @@ export function createCodemodeExecutor(options: {
         );
       }
       const normalizedArgs = isRecord(args) ? args : {};
-      return toolSemaphore.run(ctx.signal, async () => {
+      return toolLimiter.run(ctx.signal, async () => {
         const result = await options.upstreamPool.callTool(
           entry.upstream.descriptor,
           entry.upstream.tool.name,
@@ -565,18 +527,18 @@ export function createCodemodeExecutor(options: {
           content: [{ type: "text", text: `Unknown MCP tool "${exposedName}".` }],
         };
       }
-      return options.upstreamPool.callTool(
+      const timeout = AbortSignal.timeout(options.codemodeConfig.timeoutMs);
+      const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      return toolLimiter.run(deadline, () => options.upstreamPool.callTool(
         entry.upstream.descriptor,
         entry.upstream.tool.name,
         args,
-        {
-          signal,
-          timeoutMs: options.codemodeConfig.timeoutMs,
-        },
-      );
+        { signal: deadline, timeoutMs: options.codemodeConfig.timeoutMs },
+      ));
     },
 
     async close() {
+      toolLimiter.close();
       await sandbox.close();
     },
   };

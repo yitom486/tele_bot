@@ -1,46 +1,39 @@
 import { describe, expect, test } from "bun:test";
 import {
-  computeNextStreamPosition,
+  StreamPacer,
   snapToSafeCodepointEnd,
-} from "../webapp/src/hooks/use-smooth-stream-text";
+} from "../webapp/src/lib/stream-pacer";
 import {
   getComplexMarkdownRanges,
   paceComplexMarkdown,
 } from "../webapp/src/lib/streaming-markdown";
 
 describe("smooth streaming text helpers", () => {
-  test("passes tiny chunks immediately and smoothly paces large bursts", () => {
-    expect(computeNextStreamPosition(10, 10, 16)).toBe(10);
-    expect(computeNextStreamPosition(10, 12, 16)).toBe(12);
-
-    // A 60-char Codex burst advances smoothly across ~10-14 frames (~16ms each) instead of slapping all 60 chars at once
-    const firstStep = computeNextStreamPosition(0, 60, 16);
-    expect(firstStep).toBeGreaterThanOrEqual(4);
-    expect(firstStep).toBeLessThanOrEqual(16);
-
-    // Converges to full target length monotonically within ~25 frames
-    let len = 0;
-    let frames = 0;
-    while (len < 60 && frames < 40) {
-      const next = computeNextStreamPosition(len, 60, 16);
-      expect(next).toBeGreaterThan(len);
-      len = next;
-      frames += 1;
+  test("a single burst advances gradually, reaches the end and stays idle", () => {
+    const p = new StreamPacer("", 0);
+    p.append("流".repeat(60), 100);
+    const first = p.advance(116);
+    expect(first).toBeGreaterThanOrEqual(4);
+    expect(first).toBeLessThanOrEqual(16);
+    let end = first;
+    for (let i = 2; i <= 20; i++) {
+      const next = p.advance(100 + i * 16);
+      expect(next).toBeGreaterThanOrEqual(end);
+      end = next;
     }
-    expect(len).toBe(60);
-    expect(frames).toBeGreaterThanOrEqual(6);
-    expect(frames).toBeLessThanOrEqual(30);
+    expect(end).toBe(60);
+    expect(p.pending).toBe(false);
   });
 
-  test("60Hz and 120Hz advance the prose by the same amount over equal time", () => {
+  test("60 and 120 Hz show the same prose within one character over equal time", () => {
     const progress = (hz: number) => {
-      let position = 0;
-      for (let frame = 0; frame < hz / 10; frame++) {
-        position = computeNextStreamPosition(position, 60, 1_000 / hz);
-      }
-      return position;
+      const p = new StreamPacer("", 0);
+      p.append("流".repeat(60), 100);
+      let end = 0;
+      for (let frame = 1; frame <= hz / 10; frame++) end = p.advance(100 + frame * 1000 / hz);
+      return end;
     };
-    expect(progress(120)).toBeCloseTo(progress(60), 8);
+    expect(Math.abs(progress(120) - progress(60))).toBeLessThanOrEqual(1);
   });
 
   test("snapToSafeCodepointEnd never slices UTF-16 surrogate pairs in half", () => {

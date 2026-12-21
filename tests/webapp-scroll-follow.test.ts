@@ -41,3 +41,20 @@ describe("streaming scroll follow", () => {
     expect(topPullOffset(1000)).toBeLessThanOrEqual(42);
   });
 });
+
+test("live follow limits single-frame jumps, catches up and releases near the edge", () => {
+  for (const hz of [60, 120]) {
+    let frame = { top: 0, velocity: 0 };
+    let peak = 0;
+    for (let i = 0; i < hz / 2; i++) {
+      const prev = frame.top;
+      frame = stepFollowSpring(frame.top, frame.velocity, 144, 1000 / hz, 540);
+      expect(frame.top).toBeGreaterThanOrEqual(prev);
+      expect(frame.top).toBeLessThanOrEqual(144);
+      peak = Math.max(peak, frame.top - prev);
+    }
+    expect(peak).toBeLessThan(960 / hz);
+    expect(frame).toEqual({ top: 144, velocity: 0 });
+  }
+  expect(stepFollowSpring(0, 0, 1200, 500, 540)).toEqual({ top: 1200, velocity: 0 });
+});

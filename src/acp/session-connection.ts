@@ -166,6 +166,13 @@ export class SessionConnection {
     const mergedExtraEnv = extraCodexEnv ? { ...(override?.env ?? {}), ...extraCodexEnv } : override?.env;
     const runtimeExtraEnv = withUnifiedRuntimeAuthEnv(record.runtimeId, mergedExtraEnv);
 
+    const jobs = this.deps.config.session.buildJobs;
+    if (jobs) {
+      for (const key of ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL", "CTEST_PARALLEL_LEVEL"]) {
+        runtimeExtraEnv[key] ??= process.env[key] ?? String(jobs);
+      }
+    }
+
     const requestedAcpSessionId = record.acpSessionId;
     const restoreCodex = Boolean(requestedAcpSessionId) && isCodexNativeRuntime(record.runtimeId);
     let resumedUsage: ContextUsageInfo | null = null;

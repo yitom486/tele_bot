@@ -383,6 +383,14 @@ bun run web:publish "$artifact_dir" --ssh your-ssh-alias /absolute/path/to/tele_
 - 每次检查最多提前释放一个连接，记录 `memory_pressure_idle`。常规空闲超时仍按 `idleTimeoutMs` 执行。运行、压缩、连接、审批、交互、认证、额度刷新和排队期间均跳过空闲回收。可在内存紧张的机器上将 `healthCheckIntervalMs` 调为 10000。
 - 配置在负责 ACP 的进程下次启动时生效。更新前确认任务、审批、队列和工作区终端已空闲。修改这两个值为 0 可在下次启动时关闭策略。
 
+### 4.6 工具并发与构建任务
+
+WebSocket 的 `toolCount` 是本轮已收到的独立工具调用数。以 `tools` 中的 `in_progress` 和 `running` 统计当前并发，排除 `approvalOnly`、计划和子代理。可选字段 `startedAt` 使用 Worker 观察到开始事件的 Unix 毫秒时间，`durationMs` 记录到结束事件的间隔，`concurrencyAtStart` 记录开始后的并发数。取本轮最大值即可得到观测峰值。仅上报完成的工具仍计入总数。旧历史缺少计时字段时不补算。
+
+`mcp.codemode.maxConcurrentTools` 限制每个 `tele_bot_mcp` 代理的上游调用，包含通过该代理透传的写操作。Linux 每秒最多采样一次。若 `/proc/pressure/cpu` 的 some avg10 和 avg60 分别达到 20% 和 10%，上限减半。达到 4.5 节的内存压力条件时优先降到原值的四分之一，向下取整且至少保留 1 个名额。压力缓解后恢复。已开始的调用继续执行，排队调用按先后顺序放行，取消或关闭代理时丢弃未执行的请求。编排关闭、直接连接的 MCP 和 Agent 自带工具不受该限制。
+
+`session.buildJobs` 范围为 0 至 256，默认 0 关闭。正值作为新 Agent 进程的 `CARGO_BUILD_JOBS`、`RUST_TEST_THREADS`、`CMAKE_BUILD_PARALLEL_LEVEL` 和 `CTEST_PARALLEL_LEVEL` 默认值。运行时配置、服务环境中的显式值优先。该设置应用于各自的构建或测试命令，多个命令仍可能同时运行。使用独立 Worker 时，配置在 Worker 下次启动后生效。
+
 ## 5. 常用诊断与排障速查
 
 | 现象 | 检查命令 / 排查点 | 处理方式 |

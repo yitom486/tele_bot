@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { summarizeTools } from "../src/shared/tool-activity";
 import { AppEventBus } from "../src/application/event-bus";
 import { TurnService } from "../src/application/turn-service";
 import { TurnStreamCoordinator } from "../src/application/turn-stream-coordinator";
@@ -836,4 +837,64 @@ test("automatic retry after an offline open sends exactly once and preserves FIF
     service.beginDrain();
     db.close();
   }
+});
+
+test("tool concurrency survives replay, terminal duplicates and non-tool trace entries", async () => {
+  const sessionId = "parallel";
+  const coord = new TurnStreamCoordinator({ view: createFakeView(sessionId) });
+  coord.setBroadcastSuppressed(true);
+  coord.onAutoApproved({ id: "approved", optionId: "once" });
+  const emit = (toolCallId: string, status: string, observedAt: number) =>
+    coord.onEvent({ type: "tool_call_update", sessionId, toolCallId, status, observedAt });
+  emit("A", "pending", 500);
+  emit("A", "in_progress", 1000);
+  emit("A", "in_progress", 1100);
+  emit("B", "in_progress", 1300);
+  emit("B", "failed", 1600);
+  emit("C", "in_progress", 1600);
+  emit("B", "in_progress", 1700);
+  emit("A", "completed", 2000);
+  emit("A", "completed", 2700);
+  emit("D", "completed", 2800);
+  coord.onEvent({ type: "plan_proposed", sessionId, text: "next" });
+  coord.onEvent({ type: "subagent_update", sessionId, agentId: "sub", state: "running" });
+  const { tools } = coord.buildSnapshot();
+  expect(summarizeTools(tools)).toEqual({
+    total: 4, running: 1, pending: 0, peak: 2, completed: 2, failed: 1, cancelled: 0,
+  });
+  expect(tools.find(t => t.id === "A")).toMatchObject({ startedAt: 1000, durationMs: 1000, concurrencyAtStart: 1 });
+  expect(tools.find(t => t.id === "B")).toMatchObject({ status: "failed", durationMs: 300, concurrencyAtStart: 2 });
+  expect(tools.find(t => t.id === "C")?.concurrencyAtStart).toBe(2);
+  expect(tools.find(t => t.id === "D")?.durationMs).toBeUndefined();
+  expect(tools.find(t => t.id === "approved")?.startedAt).toBeUndefined();
+  await coord.finish({ ok: false, isCancelled: true, error: "stop" });
+  expect(coord.buildSnapshot().tools.find(t => t.id === "C")?.status).toBe("cancelled");
+});
+
+test("a successful turn can leave an Antigravity question pending without reporting an interruption", async () => {
+  const sessionId = "question";
+  const coord = new TurnStreamCoordinator({ view: createFakeView(sessionId) });
+  coord.onEvent({ type: "tool_call_update", sessionId, toolCallId: "Q", title: "Run ask_question", status: "pending" });
+  await coord.finish({ ok: true });
+  expect(coord.buildSnapshot().tools[0].status).toBe("pending");
+});
+
+test("an approval counts exactly once when a matching execution arrives", async () => {
+  const sessionId = "approval";
+  const counts: number[] = [];
+  const coord = new TurnStreamCoordinator({
+    view: createFakeView(sessionId),
+    onLiveDelta: ({ toolCount, tools }) => {
+      expect(toolCount).toBe(summarizeTools(tools ?? []).total);
+      counts.push(toolCount);
+    },
+  });
+  coord.onAutoApproved({ id: "T", optionId: "once" });
+  expect(counts.at(-1)).toBe(0);
+  coord.onEvent({ type: "tool_call", sessionId, toolCallId: "T", title: "read", status: "in_progress" });
+  coord.onEvent({ type: "tool_call_update", sessionId, toolCallId: "T", status: "completed" });
+  coord.onEvent({ type: "subagent_update", sessionId, agentId: "sub", state: "running" });
+  coord.onEvent({ type: "plan_proposed", sessionId, text: "next" });
+  expect(counts.at(-1)).toBe(1);
+  await coord.finish({ ok: true });
 });

@@ -188,6 +188,10 @@ export class SessionEvents {
       });
     }
 
+    // Stamp before the Worker journals the event. Replaying a turn must not shorten its tool calls.
+    if (event.type === "tool_call" || event.type === "tool_call_update") {
+      event.observedAt ??= Date.now();
+    }
     entry.activeTurnSink?.onEvent(event);
   }
 }

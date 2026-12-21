@@ -254,7 +254,8 @@ describe("CodemodeMcpProvider + pi-codemode end-to-end orchestration", () => {
       },
     });
 
-    const provider = new CodemodeMcpProvider(config);
+    let pressure: "normal" | "memory" = "normal";
+    const provider = new CodemodeMcpProvider(config, { pressure: () => pressure });
     cleanups.push(() => provider.disposeAll());
 
     const attachment1 = await provider.resolveForSession(makeMcpContext("ro-1", "read-only"));
@@ -337,6 +338,16 @@ describe("CodemodeMcpProvider + pi-codemode end-to-end orchestration", () => {
     ]);
     expect(parsedBatch.issues).toBe(3);
     expect(maxObservedConcurrency).toBeGreaterThanOrEqual(2);
+
+    pressure = "memory";
+    maxObservedConcurrency = 0;
+    const limited = await client1.callTool({
+      name: TELE_BOT_CODEMODE_TOOL_NAME,
+      arguments: { code: 'return await Promise.all(["a","b","c"].map(id => tools.get_item({id})))' },
+    });
+    expect(limited.isError).toBeUndefined();
+    expect(maxObservedConcurrency).toBe(1);
+    pressure = "normal";
 
     // Persistence of store()/load() across calls within session 1
     const loadRes = await client1.callTool({

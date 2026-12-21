@@ -11,7 +11,47 @@ export async function exerciseStreamScroll(page: Page, distDir: string) {
   try {
     await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
     const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
+    h.container.repo.saveTurnRecord({
+      sessionId: session.id, userPrompt: "上轮问题", answerMarkdown: "## 上轮建议",
+      thoughtText: "", tools: [], plan: [], phase: "done", elapsedSec: 1,
+      modelLabel: "mock", thinkingLabel: "", modeLabel: "",
+    });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.baseUrl });
     const startedAt = Date.now();
+    const tools = [
+      { id: "one", title: "read a", status: "completed", durationMs: 725, concurrencyAtStart: 1 },
+      { id: "two", title: "read b", status: "in_progress", startedAt, concurrencyAtStart: 2 },
+      { id: "three", title: "read c", status: "pending" },
+    ];
+    h.container.eventBus.emit({
+      type: "turn.delta",
+      payload: {
+        sessionId: session.id, turnId: "scroll-test", startedAt, userPrompt: "滚动验收",
+        phase: "tooling", elapsedSec: 1, thoughtText: "", thoughtLength: 0,
+        toolCount: tools.length, tools, answerMarkdown: "", answerLength: 0, answerPreview: "",
+      },
+    });
+    await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
+    const badge = page.locator('[data-slot="tele-tool-activity"]');
+    await badge.waitFor();
+    const replies = page.locator('[data-role="assistant"]');
+    const previous = replies.filter({ hasText: "上轮建议" });
+    await previous.waitFor();
+    const copy = (reply: typeof previous, name: string) => reply.getByRole("button", { name, exact: true });
+    assert(await copy(previous, "复制文字").isVisible(), "Previous reply lost its copy button while tools ran");
+    assert.equal(await copy(replies.last(), "复制文字").count(), 0);
+    await copy(previous, "复制文字").tap();
+    await page.waitForFunction(async () => (await navigator.clipboard.readText()) === "上轮建议");
+    assert.match(await badge.innerText(), /1 项执行中/);
+    assert.match(await badge.getAttribute("title") ?? "", /已调用 3 项 · 1 项执行中 · 1 项待执行 · 1 项完成 · 并发峰值 2/);
+    const group = page.locator('[data-slot="tool-group-trigger"]').first();
+    await group.waitFor();
+    assert.match(await group.innerText(), /已调用 3 项工具 · 1 项执行中 · 峰值 2/);
+    if (await group.getAttribute("aria-expanded") !== "true") await group.tap();
+    await page.getByText("725 ms", { exact: true }).first().waitFor();
+    console.log("PASS mobile tools: concurrent, pending, peak, completed duration");
+    const settledTools = tools.map(tool => ({ ...tool, status: "completed" }));
+    const toolSegments = tools.map(tool => ({ type: "tool" as const, id: "seg-" + tool.id, toolCallId: tool.id }));
     let answer = "";
     function append(chunk: string) {
       answer += chunk;
@@ -26,15 +66,50 @@ export async function exerciseStreamScroll(page: Page, distDir: string) {
           elapsedSec: 1,
           thoughtText: "",
           thoughtLength: 0,
-          toolCount: 0,
+          toolCount: settledTools.length, tools: settledTools,
           answerMarkdown: answer,
           answerLength: answer.length,
           answerPreview: answer.slice(-80),
-          segments: [{ type: "text", id: "body", text: answer }],
+          segments: [...toolSegments, { type: "text", id: "body", text: answer }],
         },
       });
     }
-    append("首段正文\n\n" + "这是正在生成的段落。\n\n".repeat(36) + "第一批结束");
+    append("**当前回复**");
+    await page.getByText("当前回复", { exact: true }).waitFor();
+    await copy(replies.last(), "复制 MD").tap();
+    await page.waitForFunction(async () => (await navigator.clipboard.readText()) === "**当前回复**");
+    await copy(previous, "复制 MD").tap();
+    await page.waitForFunction(async () => (await navigator.clipboard.readText()) === "## 上轮建议");
+    console.log("PASS mobile copy: previous reply during tools, separate live and history clipboard contents");
+    const live = replies.last().locator(".tele-streamdown").last();
+    const burst = "中文内容应该均匀出现".repeat(8);
+    const sampleFrames = (suffix: string) => live.evaluate((el, target) => {
+      const sizes = new Set<number>();
+      const sample = () => {
+        if (!el.isConnected) return;
+        const text = el.textContent ?? "";
+        sizes.add(text.length);
+        if (text.endsWith(target)) el.setAttribute("data-samples", [...sizes].join(","));
+        else requestAnimationFrame(sample);
+      };
+      el.removeAttribute("data-samples");
+      sample();
+    }, suffix);
+    await sampleFrames(burst);
+    append(burst);
+    await live.and(page.locator("[data-samples]")).waitFor();
+    const sizes = (await live.getAttribute("data-samples"))!.split(",").map(Number);
+    assert(sizes.length >= 3, "Live text bypassed pacing: " + sizes);
+    assert.equal(await live.locator("[data-sd-animate]").count(), 0, "Avoid double animation");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const instant = "减少动效".repeat(12);
+    await sampleFrames(instant);
+    append(instant);
+    await live.and(page.locator("[data-samples]")).waitFor();
+    assert.equal((await live.getAttribute("data-samples"))!.split(",").length, 2);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    console.log("PASS mobile pacing: intermediate text frames, single animation, reduced motion");
+    append("\n\n首段正文\n\n" + "这是正在生成的段落。\n\n".repeat(36) + "第一批结束");
     await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
     const selector = '[data-slot="message-scroller"] section';
     const viewport = page.locator(selector);

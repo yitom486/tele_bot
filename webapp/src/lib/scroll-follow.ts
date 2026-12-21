@@ -1,17 +1,23 @@
 // Exact critically damped spring, in CSS pixels and milliseconds. Carry velocity
 // across new chunks and keep fractional positions even on integer scrollTop engines.
-export function stepFollowSpring(top: number, velocity: number, bottom: number, elapsedMs: number) {
+export function stepFollowSpring(top: number, velocity: number, bottom: number, elapsedMs: number, liveViewport?: number) {
   const gap = bottom - top;
   if (gap <= 0.5) return { top: bottom, velocity: 0 };
   const dt = Math.max(0, elapsedMs);
-  const rate = 0.036;
+  // Live prose should glide across a line wrap. Large inserts must still catch up.
+  if (dt >= 250) return { top: bottom, velocity: 0 };
+  const threshold = liveViewport ? Math.max(100, liveViewport * 0.3) : 0;
+  const excess = Math.max(0, gap - threshold);
+  const cap = liveViewport ? 0.86 + excess / 260 : Infinity;
+  const rate = liveViewport ? 0.019 + 0.008 * Math.min(1, gap / threshold) : 0.036;
+  if (liveViewport) velocity = Math.min(velocity, cap, rate * gap);
   const decay = Math.exp(-rate * dt);
   const slope = rate * gap - velocity;
   const remaining = (gap + slope * dt) * decay;
   if (remaining <= 0.5) return { top: bottom, velocity: 0 };
   return {
-    top: bottom - remaining,
-    velocity: (velocity + rate * slope * dt) * decay,
+    top: liveViewport ? Math.min(top + dt * cap, bottom - remaining) : bottom - remaining,
+    velocity: Math.min(cap, (velocity + rate * slope * dt) * decay),
   };
 }
 

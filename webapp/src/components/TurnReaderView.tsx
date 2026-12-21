@@ -291,7 +291,7 @@ export function TurnReaderView({
             <LiveTurnBadge
               key={`${sessionId}:${liveStream.startedAt ?? liveStream.turnId ?? ""}`}
               phase={liveStream.phase}
-              toolCount={liveStream.toolCount}
+              tools={liveStream.tools}
               elapsedSec={liveStream.elapsedSec}
             />
           )}

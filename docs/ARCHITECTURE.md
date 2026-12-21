@@ -183,7 +183,7 @@ sequenceDiagram
         and Web 工作台实时推流 (0ms 无防抖增量 delta)
             TurnSvc->>Bus: onLiveDelta(thoughtDelta / answerDelta / segmentDelta)
             Bus->>Bus: 缓存全量快照供 hello 恢复 · 对在线 WS 发射紧凑增量 turn_delta
-            Bus-->>User: WebSocket 推送 -> Streamdown 原生 fadeIn 逐词流式动画
+            Bus-->>User: WebSocket 推送 -> 按到包节奏显示新增正文，Streamdown 解析 Markdown
         end
     end
 
@@ -220,7 +220,7 @@ Mini App 用 TanStack Query 的提交参数显示待确认的排队、插队和�
 
 1. **非阻塞轮询与持久化排队/插队**：grammY `bot.start()` 采用严格串行 `getUpdates` 消费循环，所有长耗时回合均通过 `hctx.dispatchTurn()` 异步后台派发，确保 `/stop`、`stopped_message_generation`、`widget_query` 与 `ask`/`auto_readonly` 审批回调按钮**零阻塞即时响应**；会话忙碌时的新消息支持 `follow_up`（写入 SQLite `pending_prompts` 按序执行）与 `steer`（提权至队头并触发 ACP `cancel` 立即插队），带 `requestId` 幂等去重与重启自动续跑。
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
-3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接并驱动 `Streamdown` 原生渐入动画（`streamdown/styles.css` + `animated: fadeIn`）。
+3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接。阅读器只对最新正文片段的显示进度做平滑处理，`Streamdown` 关闭额外逐词动画（`animated={false}`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
 5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.4.8` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `1_800_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流；会话初始化时的配额探针采用短宽限窗口非阻塞后台回填，并经由 `src/shared/quota-format.ts` 统一格式化多池窗口与重置倒计时。
 6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerPrincipalId` 隔离推送），前端收到成功的 `hello` 后一次更新连接状态、活跃回合、待审批请求和排队指令。重连时对照前后回合 ID，旧帧缺少 ID 时用开始时间辅助判断。已结束或切换回合的后台会话会刷新历史与运行状态。队列读取同时检查快照版本和会话队列版本，丢弃过期响应。Mini App 的状态徽标本地刷新计时，思考或工具调用静默时无需重复推送完整快照。连接探活使用 `ping`/`pong`，并发探测共用最早的等待截止时间。连续握手失败时重试间隔逐步增加并加入随机偏移，成功收到 `hello` 后重置。会话列表、初始化数据和状态查询采用 `TurnService` 的运行记录，避免读到 Worker 启动任务前的空闲快照。静默时 `useTurnStalenessWatchdog` 会探活并查询状态。只有会话空闲、刷新后的历史确认同一轮已结束且实时流未变化，才清除实时状态。无论回合成功、被 `/stop` 中断或异常失败，结束路径均触发 `turn.finished`。
@@ -254,6 +254,8 @@ flowchart TD
 
 - **默认启用运行时**：`antigravity-cli`（原生 `agy acp`）、`opencode`、`codex-native`（原生 `codex app-server`，零 bunx 桥接）、`claude`（Claude Code ACP）、`cursor-cli`（Cursor Agent CLI），共 5 个主运行时（支持在 `config.yaml` 中扩展任意内置或自定义 ACP 运行时）。
 - **能力感知默认 Code Mode（PTC）与可插拔 `pi-codemode` MCP 编排**：新会话通过 `session.defaultCodeMode: "on"` 默认请求 ACP 原生 PTC，仅当目标 Agent 在 `initialize` 中声明 `_meta.toolsMode.values` 含 `'ptc'` 时实际下发，未声明则零副作用忽略；`codex-native` 可按需开启 `isolatedCodexCodeModeHome` 自动制备隔离的 `dataDir/codex-home` 启用 `code_mode = true`。同时 `SessionManager` 默认注入基于 `@earendil-works/pi-codemode` 与 `@modelcontextprotocol/{client,server}` 实现的 `CodemodeMcpProvider`（`src/adapters/codemode-mcp.adapter.ts` + `src/mcp/*`）：`orchestrationMode: "off"` 或无 MCP 时零开销直通；开启 `"read-only"` / `"full"` 后自动复用 `UpstreamMcpPool` 聚合多业务 MCP、按只读/写入注解拆分或全量收拢至独立 QuickJS-WASM 沙箱（支持 `searchTools` / `describeTool`、`store`/`load` 会话隔离与并发/超时保护），并通过回环 Bearer 鉴权 HTTP 代理 `tele_bot_mcp` 赋能包括 `antigravity-cli`、`claude`、`cursor-cli` 在内的全系运行时。
+- Worker 在写入回放事件前标记工具事件时间。`TurnStreamCoordinator` 按工具 ID 合并状态、记录首次执行时间、当时并发与结束耗时。重复或迟到的事件可补充输出，不能重启已结束的计时。统计口径由 `src/shared/tool-activity.ts` 统一，历史沿用 `toolsJson`。
+- 原生工具调度归 Agent。`CodemodeMcpProvider` 将主机压力采样函数注入每会话的 `ToolLimiter`，沙箱调用与代理透传写操作共享队列。进程级沙箱数量仍由 `maxWorkers` 限制。`session.buildJobs` 只在创建 ACP 客户端时补充构建和测试环境变量。
 - 每个正在执行的提示词都占用当前连接的回合，即使调用方未传入事件回调。重连后旧回合返回时不能清除新回合状态或取消新审批。本地会话探测按运行时、工作区范围、数量上限和超时合并并发请求。探测结束只释放临时客户端，关闭管理器时取消未完成的探测，过期结果不会写回缓存。
 - 每次 ACP 连接尝试使用独立的 `SessionResources`。连接失败、归档或断开时关闭客户端并逐一释放 MCP 附件。关闭后才返回的附件会立即释放，迟到的会话句柄不会写回 SQLite。
 - `SessionManager` 为每个会话管理待审批请求及取消信号。`src/acp/session-permissions.ts` 在每次请求时读取当前审批策略，处理工具、终端和表单或 URL 确认。已取消的请求不进入自动审批，缺少允许选项的请求转人工处理。
@@ -270,6 +272,7 @@ flowchart TD
 - **HTML 阶段并行预取 `/api/bootstrap`**：`webapp/index.html` 内联无依赖早期预取脚本（配合 `webapp/src/lib/early-bootstrap.ts` 与 `api.ts` 一次性消费），在浏览器下载解析前端 JS 的同时提前发出 `/api/bootstrap`，重叠跨洋网络往返耗时；
 - **按需加载视图与 Markdown**。窄屏在打开会话页时加载 `SessionsPanel`，桌面布局直接挂载侧栏。`ControlsPanel`、`WorkspaceExplorer`、`WorkspaceTerminal` 仍按需加载。空会话不预热 `StreamdownRenderer`，首次渲染正文时加载渲染器，代码、数学公式与 Mermaid 插件按语法加载。
 - **长对话定位**。消息列表按纵向顺序排列。`MessageScroller` 用二分查找定位视口锚点和当前问题，单次遍历匹配问题与回答。导航预览按消息节点缓存短文本，正文变化时清除对应缓存。
+- **流式阅读**。每个正文片段独立使用 `StreamPacer` 估计分包间隔和文字速度。只推进未显示的部分，按短词、Markdown 标记和表格行调整切分，复杂块沿用 Streamdown 分块。收到终稿时在约 90 ms 内显示余文。首次挂载、非追加替换、积压至少 800 个 UTF-16 单元、后台和减少动效模式均直接显示已有正文。复制与持久化使用未截取的内容。阅读器忙碌时按视口和剩余滚动距离调整弹簧速度，保留手动暂停与历史锚点。
 - **历史 Markdown 渲染**。支持 `contentvisibilityautostatechange` 的浏览器会保留消息节点和已测量高度，将远离视口的旧回答切换为文本，返回视口附近时重新挂载 Streamdown。正在生成的回答和最近 16 条消息保持渲染，已挂载的 Mermaid 控件与文件操作栏也会保留。不支持该事件的 WebView 沿用完整渲染。
 - **回复完整性**。合并同一回合的 HTTP 历史和实时消息时，已结束的记录优先于生成中的草稿。当前阅读器在 WebSocket 握手后发现最新历史仍在生成、却没有匹配的实时流时，会重新读取一次历史，补回首次连接前错过的完成通知。
 - **历史缓存**。最近三个会话的阅读器保持挂载，保留已加载的分页。每个阅读器按回合对象复用消息转换结果，切换会话或附件来源后重新生成。`webapp/src/lib/history-cache.ts` 将无人订阅的 TanStack Query 历史缓存限制为最近八个会话，每个最多保留最新 30 轮。迟到的分页响应不能重建已淘汰的缓存或跳过缺失页。此策略不修改 SQLite 记录。

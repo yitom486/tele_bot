@@ -180,7 +180,7 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
                     toolCallId: "tool-1",
                     title: "Read config.ts",
                     kind: "read",
-                    status: "completed",
+                    status: "in_progress",
                   },
                 });
                 emitRef.fn?.({
@@ -272,6 +272,11 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
         },
       });
 
+      emitRef.fn?.({
+        sessionId: "acp-durable-1",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "tool-1", status: "completed" },
+      });
+
       // 4. Boot Gateway #2 on same SQLite + same worker socket — must re-attach seamlessly
       gw2 = createAppContainer({ config, dbPath });
       await gw2.start();
@@ -297,6 +302,9 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
       expect(activeStream.answerMarkdown).toContain("Part 1 before restart.");
       expect(activeStream.answerMarkdown).toContain("Part 2 during downtime.");
       expect(activeStream.toolCount).toBe(1);
+      expect(activeStream.tools[0].startedAt).toBeLessThanOrEqual(stopStart);
+      expect(activeStream.tools[0].durationMs).toBeGreaterThanOrEqual(stopElapsed);
+      expect(activeStream.tools[0].concurrencyAtStart).toBe(1);
 
       // 5. Release the ACP turn so Part 3 streams live to Gateway #2's WS client and finishes
       releasePrompt.resolve();

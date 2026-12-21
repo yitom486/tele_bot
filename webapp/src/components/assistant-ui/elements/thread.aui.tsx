@@ -1,5 +1,6 @@
 "use client";
 
+import { isRunningTool, isToolExecution } from "@shared/tool-activity";
 import { MessageScroller } from "@/components/agents/message-scroller";
 import {
   ComposerAddAttachment,
@@ -103,8 +104,23 @@ const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
   children,
 }) => {
   const [open, setOpen] = useState(false);
-  const running = group.status.type === "running";
-  const count = group.indices.length;
+  const parts = useAuiState((s) => s.message.parts);
+  const isLive = useAuiState((s) => s.message.status?.type === "running");
+  let count = 0;
+  let active = 0;
+  let peak = 0;
+  for (const index of group.indices) {
+    const part = parts[index];
+    if (part?.type !== "tool-call" || !isToolExecution(part.args ?? {})) continue;
+    count++;
+    if (isLive && isRunningTool(part.args?.status)) active++;
+    if (typeof part.args?.concurrencyAtStart === "number") peak = Math.max(peak, part.args.concurrencyAtStart);
+  }
+  const label = [
+    count ? `已调用 ${count} 项工具` : "活动记录",
+    active && `${active} 项执行中`,
+    peak > 1 && `峰值 ${peak}`,
+  ].filter(Boolean).join(" · ");
 
   return (
     <ToolGroupRoot
@@ -114,8 +130,8 @@ const DefaultToolGroup: FC<PropsWithChildren<{ group: ThreadGroupPart }>> = ({
     >
       <ToolGroupTrigger
         count={count}
-        active={running}
-        label={running ? `正在调用 ${count} 项工具…` : `已调用 ${count} 项工具`}
+        active={active > 0}
+        label={label}
       />
       <ToolGroupContent>{children}</ToolGroupContent>
     </ToolGroupRoot>
@@ -969,8 +985,8 @@ const AssistantActionBar: FC = () => {
   };
 
   return (
+    // hideWhenRunning is thread-wide. Keep each reply's text available during later turns.
     <ActionBarPrimitive.Root
-      hideWhenRunning
       className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex flex-wrap items-center gap-1 duration-200"
     >
       {rawMarkdown ? (
@@ -1003,22 +1019,24 @@ const AssistantActionBar: FC = () => {
           </button>
         </>
       ) : null}
-      <AuiIf condition={(s) => s.thread.capabilities.feedback}>
-        <ActionBarPrimitive.FeedbackPositive render={<TooltipIconButton tooltip="Helpful" className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground" />}><ThumbsUpIcon /></ActionBarPrimitive.FeedbackPositive>
-        <ActionBarPrimitive.FeedbackNegative render={<TooltipIconButton tooltip="Not helpful" className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground" />}><ThumbsDownIcon /></ActionBarPrimitive.FeedbackNegative>
+      <AuiIf condition={(s) => s.message.status?.type !== "running"}>
+        <AuiIf condition={(s) => s.thread.capabilities.feedback}>
+          <ActionBarPrimitive.FeedbackPositive render={<TooltipIconButton tooltip="Helpful" className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground" />}><ThumbsUpIcon /></ActionBarPrimitive.FeedbackPositive>
+          <ActionBarPrimitive.FeedbackNegative render={<TooltipIconButton tooltip="Not helpful" className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground" />}><ThumbsDownIcon /></ActionBarPrimitive.FeedbackNegative>
+        </AuiIf>
+        <ActionBarMorePrimitive.Root>
+          <ActionBarMorePrimitive.Trigger render={<TooltipIconButton tooltip="更多" className="size-6 data-[state=open]:bg-accent" />}><MoreHorizontalIcon className="size-3.5" /></ActionBarMorePrimitive.Trigger>
+          <ActionBarMorePrimitive.Content
+            side="bottom"
+            align="start"
+            sideOffset={6}
+            className="aui-action-bar-more-content bg-popover text-popover-foreground data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:animate-out data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 min-w-[8rem] overflow-hidden rounded-xl border p-1.5"
+          >
+            <ActionBarPrimitive.ExportMarkdown render={<ActionBarMorePrimitive.Item className="aui-action-bar-more-item hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none" />}><DownloadIcon className="size-4" />导出 Markdown
+                                </ActionBarPrimitive.ExportMarkdown>
+          </ActionBarMorePrimitive.Content>
+        </ActionBarMorePrimitive.Root>
       </AuiIf>
-      <ActionBarMorePrimitive.Root>
-        <ActionBarMorePrimitive.Trigger render={<TooltipIconButton tooltip="更多" className="size-6 data-[state=open]:bg-accent" />}><MoreHorizontalIcon className="size-3.5" /></ActionBarMorePrimitive.Trigger>
-        <ActionBarMorePrimitive.Content
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          className="aui-action-bar-more-content bg-popover text-popover-foreground data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:animate-in data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=closed]:animate-out data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 min-w-[8rem] overflow-hidden rounded-xl border p-1.5"
-        >
-          <ActionBarPrimitive.ExportMarkdown render={<ActionBarMorePrimitive.Item className="aui-action-bar-more-item hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm outline-none select-none" />}><DownloadIcon className="size-4" />导出 Markdown
-                              </ActionBarPrimitive.ExportMarkdown>
-        </ActionBarMorePrimitive.Content>
-      </ActionBarMorePrimitive.Root>
     </ActionBarPrimitive.Root>
   );
 };

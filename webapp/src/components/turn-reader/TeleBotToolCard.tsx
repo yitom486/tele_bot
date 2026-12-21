@@ -1,7 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   useScrollLock,
-  useToolCallElapsed,
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import {
@@ -62,7 +61,7 @@ const CATEGORY_LABEL: Record<SemanticToolCategory, string> = {
 };
 
 function formatToolDuration(ms: number): string {
-  if (ms < 1000) return "<1s";
+  if (ms < 1000) return `${ms} ms`;
   const seconds = ms / 1000;
   if (seconds < 10) return `${(Math.floor(seconds * 10) / 10).toFixed(1)}s`;
   if (seconds < 60) return `${Math.floor(seconds)}s`;
@@ -162,7 +161,17 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
 
   const collapsibleRef = useRef<HTMLDivElement>(null);
   const lockScroll = useScrollLock(collapsibleRef, ANIMATION_DURATION);
-  const elapsedMs = useToolCallElapsed();
+  const startedAt = typeof args?.startedAt === "number" ? args.startedAt : undefined;
+  const durationMs = typeof args?.durationMs === "number" ? args.durationMs : undefined;
+  const ticking = status?.type === "running" && startedAt !== undefined && durationMs === undefined;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [ticking, startedAt]);
+  const elapsedMs = durationMs ?? (ticking ? Math.max(0, now - startedAt) : undefined);
 
   const meta = useMemo(
     () =>
@@ -210,13 +219,15 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
   const reportedType = status?.type ?? "complete";
   const statusType =
     reportedType === "complete" && isError ? "incomplete" : reportedType;
-  const isRunning = statusType === "running";
+  const pending = args?.status === "pending";
+  const isRunning = statusType === "running" && !pending;
   const isFailed =
     statusType === "incomplete" ||
     Boolean(isError) ||
     (meta.exitCode !== undefined && meta.exitCode !== 0);
   const isCancelled =
-    status?.type === "incomplete" && status.reason === "cancelled";
+    args?.status === "cancelled" || args?.status === "canceled" || args?.status === "interrupted" ||
+    (status?.type === "incomplete" && status.reason === "cancelled");
 
   const CategoryIcon = CATEGORY_ICON[meta.category];
   const Icon = isRunning
@@ -325,6 +336,7 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
         </Badge>
       )}
 
+      {pending && statusType === "running" && <span className="shrink-0 text-[11px] text-muted-foreground">{args?.approvalOnly ? "已放行" : "等待中"}</span>}
       {elapsedMs !== undefined && (
         <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
           {formatToolDuration(elapsedMs)}

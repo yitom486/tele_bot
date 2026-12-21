@@ -130,6 +130,8 @@ mcp:
   orchestrationMode: "off"
   codemode:
     timeoutMs: 30000
+    # Per proxy, shared by sandbox calls and direct writes. Linux CPU / memory pressure
+    # reduces new admissions to one half / one quarter of this value (minimum 1).
     maxConcurrentTools: 8
     maxWorkers: 4
     maxResultChars: 32000
@@ -150,6 +152,9 @@ session:
   # Per external ACP agent and its children. Requires Linux cgroup v2 and systemd-run --user.
   # Set to 3072 for a 3 GiB MemoryHigh soft threshold. Zero keeps the original launcher.
   agentMemoryHighMiB: 0
+  # Default parallelism for Cargo, Rust tests, CMake and CTest in new Agent processes.
+  # Set to 2 on smaller hosts. Zero leaves defaults alone. Explicit environment wins.
+  buildJobs: 0
   # Health check interval for active ACP connections (ms)
   healthCheckIntervalMs: 60000
   # Control-plane RPC timeout (ms)

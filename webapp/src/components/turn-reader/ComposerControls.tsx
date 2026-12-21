@@ -1,3 +1,4 @@
+import { formatToolActivity, summarizeTools } from "@shared/tool-activity";
 import { useContext, useEffect, useRef, type FC, type MutableRefObject } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { AlertCircle, ImageOff, ListPlus, Loader2, Sparkles, Zap } from "lucide-react";
@@ -360,32 +361,29 @@ export const StableLiveTurnIndicator: FC = () => {
   const phase = useWorkbenchStore((s) =>
     sessionId ? s.liveStreams[sessionId]?.phase : undefined,
   );
-  const toolCount = useWorkbenchStore((s) =>
-    sessionId ? s.liveStreams[sessionId]?.toolCount ?? 0 : 0,
-  );
-
-  const label =
-    phase === "tooling"
-      ? toolCount > 0
-        ? `正在执行工具（${toolCount} 项），尚未生成最终回答…`
-        : "正在执行工具，尚未生成最终回答…"
-      : phase === "answering"
-        ? "正在生成回答…"
-        : "正在思考规划，尚未生成最终回答…";
+  const activity = useWorkbenchStore((s) => {
+    const stream = sessionId ? s.liveStreams[sessionId] : undefined;
+    if (!stream?.tools?.length) return stream?.toolCount ? `已调用 ${stream.toolCount} 项` : "";
+    return formatToolActivity(summarizeTools(stream.tools));
+  });
+  const phaseLabel = phase === "answering" ? "正在生成回答" : phase === "tooling" ? "处理中" : "正在思考规划";
+  const label = activity
+    ? phase === "tooling" ? activity : `${phaseLabel} · ${activity}`
+    : `${phaseLabel}…`;
 
   return (
     <div
       data-slot="tele-live-turn-indicator"
       role="status"
       aria-live="polite"
-      className="mt-2 inline-flex items-center gap-2 rounded-full border border-primary/20 bg-primary/[0.05] px-2.5 py-1 text-xs text-muted-foreground"
+      className="mt-2 inline-flex max-w-full items-center gap-2 rounded-2xl border border-primary/20 bg-primary/[0.05] px-2.5 py-1 text-xs text-muted-foreground"
     >
       {phase === "tooling" ? (
         <Loader2 className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" />
       ) : (
         <Sparkles className="size-3.5 shrink-0 animate-pulse text-primary motion-reduce:animate-none" />
       )}
-      <span className="shimmer shimmer-speed-140 font-medium text-foreground/75">{label}</span>
+      <span className="min-w-0 whitespace-normal font-medium tabular-nums text-foreground/80">{label}</span>
     </div>
   );
 };

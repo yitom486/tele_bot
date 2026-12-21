@@ -1,127 +1,61 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { getComplexMarkdownRanges, paceComplexMarkdown } from "../lib/streaming-markdown";
+import { useLayoutEffect, useRef, useState } from "react";
+import { StreamPacer } from "../lib/stream-pacer";
 
-const SMOOTHING_TIME_CONSTANT_MS = 60;
-
-/**
- * Keep fractional progress so more frequent callbacks do not speed up a burst
- * by rounding up one character on every frame.
- */
-export function computeNextStreamPosition(
-  currentLen: number,
-  targetLen: number,
-  dtMs: number,
-): number {
-  if (targetLen <= currentLen) return targetLen;
-  const remaining = targetLen - currentLen;
-  if (remaining <= 2) return targetLen;
-  return currentLen - remaining * Math.expm1(-Math.max(dtMs, 0) / SMOOTHING_TIME_CONSTANT_MS);
-}
-
-/**
- * Avoids slicing a UTF-16 surrogate pair (e.g. emoji) in half.
- */
-export function snapToSafeCodepointEnd(text: string, idx: number): number {
-  if (idx <= 0 || idx >= text.length) return Math.max(0, Math.min(idx, text.length));
-  const prevCode = text.charCodeAt(idx - 1);
-  if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
-    return Math.min(text.length, idx + 1);
-  }
-  return idx;
-}
-
-/**
- * Monotonic, non-replaying adaptive smooth stream text hook:
- * - Initializes to `text.length` on mount so switching tabs or mid-stream
- *   reconnection NEVER replays already-visible text from character 0.
- * - Uses the WebView's animation frames and elapsed time for newly appended prose.
- * - Releases complex Markdown in batches instead of animating each character.
- * - Immediately returns full `text` synchronously when `isStreaming` is false.
- */
+/** Keep a single frame loop per mounted part. New chunks update its target without restarting it. */
 export function useSmoothStreamText(text: string, isStreaming: boolean): string {
-  const [displayedLen, setDisplayedLen] = useState<number>(() => text.length);
-  const displayedLenRef = useRef(displayedLen);
-  const positionRef = useRef(displayedLen);
-  const complexRanges = useMemo(
-    () => isStreaming ? getComplexMarkdownRanges(text) : [],
-    [text, isStreaming],
-  );
-  const targetRef = useRef({ text, complexRanges });
-  const rafRef = useRef<number | null>(null);
-  const lastFrameTimeRef = useRef<number>(0);
-  const lastPaintTimeRef = useRef(-Infinity);
+  const [pacer] = useState(() => new StreamPacer(text, performance.now()));
+  const [shown, setShown] = useState(text.length);
+  const frame = useRef<number | null>(null);
+  const wasStreaming = useRef(isStreaming);
+  const instant = useRef(false);
 
-  useEffect(() => {
-    const isAppend = text.startsWith(targetRef.current.text);
-    targetRef.current = { text, complexRanges };
-    if (
-      !isStreaming ||
-      !isAppend ||
-      typeof window.requestAnimationFrame !== "function" ||
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-    ) {
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-      displayedLenRef.current = text.length;
-      positionRef.current = text.length;
-      lastPaintTimeRef.current = -Infinity;
-      setDisplayedLen(text.length);
-      return;
-    }
-
-    if (displayedLenRef.current >= text.length) {
-      return;
-    }
-
-    if (rafRef.current !== null) {
-      return;
-    }
-
-    lastFrameTimeRef.current = performance.now();
-    const tick = (now: number) => {
-      const { text: target, complexRanges: ranges } = targetRef.current;
-      const cur = displayedLenRef.current;
-      if (cur >= target.length) {
-        rafRef.current = null;
-        return;
-      }
-      const dt = now - lastFrameTimeRef.current;
-      lastFrameTimeRef.current = now;
-      const nextPosition = computeNextStreamPosition(positionRef.current, target.length, dt);
-      const pacedPosition = paceComplexMarkdown(
-        ranges, cur, nextPosition, now - lastPaintTimeRef.current,
-      );
-      const safeNext = snapToSafeCodepointEnd(target, Math.floor(pacedPosition));
-      positionRef.current = Math.max(pacedPosition, safeNext);
-      if (safeNext > cur) {
-        displayedLenRef.current = safeNext;
-        lastPaintTimeRef.current = now;
-        setDisplayedLen(safeNext);
-      }
-
-      if (safeNext < target.length) {
-        rafRef.current = window.requestAnimationFrame(tick);
-      } else {
-        rafRef.current = null;
-      }
-    };
-
-    rafRef.current = window.requestAnimationFrame(tick);
-  }, [text, complexRanges, isStreaming]);
-
-  useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
+  useLayoutEffect(() => () => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    frame.current = null;
   }, []);
 
-  if (!isStreaming || displayedLen >= text.length) {
-    return text;
-  }
-  return text.slice(0, snapToSafeCodepointEnd(text, displayedLen));
+  useLayoutEffect(() => {
+    if (!isStreaming) return;
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const update = () => {
+      instant.current = document.hidden || Boolean(motion?.matches);
+      if (!instant.current) return;
+      if (frame.current !== null) cancelAnimationFrame(frame.current);
+      frame.current = null;
+      setShown(pacer.flush(performance.now()));
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    motion?.addEventListener?.("change", update);
+    return () => {
+      document.removeEventListener("visibilitychange", update);
+      motion?.removeEventListener?.("change", update);
+    };
+  }, [isStreaming, pacer]);
+
+  useLayoutEffect(() => {
+    const now = performance.now();
+    const finishing = wasStreaming.current && !isStreaming;
+    wasStreaming.current = isStreaming;
+    if ((!isStreaming && !finishing) || instant.current || typeof window.requestAnimationFrame !== "function") {
+      pacer.snap(text, now);
+      setShown(text.length);
+      return;
+    }
+
+    pacer.append(text, now);
+    if (finishing) pacer.finish(now);
+    if (!pacer.pending) {
+      setShown(text.length);
+      return;
+    }
+
+    const tick = () => {
+      setShown(pacer.advance(performance.now()));
+      frame.current = pacer.pending ? requestAnimationFrame(tick) : null;
+    };
+    if (frame.current === null) frame.current = requestAnimationFrame(tick);
+  }, [pacer, text, isStreaming]);
+
+  return text.slice(0, shown);
 }

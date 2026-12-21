@@ -1,3 +1,5 @@
+import { formatToolActivity, summarizeTools } from "../shared/tool-activity";
+import type { ToolTraceItemDto } from "../shared/contracts";
 import { InputFile } from "grammy";
 import type { AcpAgentQuota } from "@yitom/acp-client";
 import type {
@@ -20,14 +22,7 @@ import type { ApprovalMode } from "../config/schema";
 import { TELEGRAM_RICH_MAX_CHARS } from "./bot-api-10";
 import { extractMermaidBlocks, type MermaidRenderer } from "../media/mermaid-renderer";
 
-export interface ToolTraceItem {
-  id: string;
-  title: string;
-  kind?: string;
-  status: string;
-  approvalNote?: string;
-  detail?: string;
-}
+export type ToolTraceItem = ToolTraceItemDto;
 
 export interface PlanTraceItem {
   content: string;
@@ -188,8 +183,10 @@ export function formatContextUsageText(usage?: ContextUsageInfo | null): string 
 
 export function formatFooterLine(snapshot: RichTurnSnapshot): string {
   const ctxText = formatContextUsageText(snapshot.contextUsage);
-  const compactToolsBadge =
-    !snapshot.showTools && snapshot.tools.length > 0 ? `🛠️ ${snapshot.tools.length}` : null;
+  const stats = summarizeTools(snapshot.tools);
+  const compactToolsBadge = !snapshot.showTools && stats.total
+    ? `🛠️ ${stats.total}${stats.peak > 1 ? ` · 峰值 ${stats.peak}` : ""}`
+    : null;
   const parts = [
     snapshot.sessionName ? `💬 ${snapshot.sessionName}` : null,
     snapshot.runtimeName,
@@ -213,13 +210,14 @@ function formatToolsSummaryText(tools: ToolTraceItem[]): string {
           ? "✅"
           : t.status === "failed"
             ? "❌"
-            : t.status === "cancelled"
+            : t.status === "cancelled" || t.status === "canceled" || t.status === "interrupted"
               ? "⏹"
               : "⏳";
       const kind = t.kind ? `[${t.kind}] ` : "";
+      const duration = t.durationMs === undefined ? "" : ` · ${t.durationMs} ms`;
       const note = t.approvalNote ? ` (${t.approvalNote})` : "";
       const detail = t.detail ? `\n  > ${t.detail.replace(/\n/g, " ").slice(0, 140)}` : "";
-      return `${i + 1}. ${icon} ${kind}\`${t.title.replace(/`/g, "'")}\`${note}${detail}`;
+      return `${i + 1}. ${icon} ${kind}\`${t.title.replace(/`/g, "'")}\`${duration}${note}${detail}`;
     })
     .join("\n");
 }
@@ -241,14 +239,11 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
   const sections: string[] = [];
 
   if (snapshot.phase === "thinking" || snapshot.phase === "tooling" || !snapshot.answerMarkdown.trim()) {
-    const activeTool = [...snapshot.tools].reverse().find((t) => t.status === "in_progress" || t.status === "pending");
+    const activity = formatToolActivity(summarizeTools(snapshot.tools));
     const elapsedSuffix = snapshot.elapsedSec >= 1 ? ` (${snapshot.elapsedSec}s)` : "";
     let statusLabel: string;
     if (snapshot.phase === "tooling") {
-      statusLabel =
-        snapshot.showTools && activeTool
-          ? `🛠️ 正在执行工具：${activeTool.title}${elapsedSuffix}`
-          : `🛠️ 正在调用工具… (第 ${Math.max(1, snapshot.tools.length)} 步${snapshot.elapsedSec >= 1 ? ` · ${snapshot.elapsedSec}s` : ""})`;
+      statusLabel = `🛠️ ${activity || "处理中"}${elapsedSuffix}`;
     } else if (snapshot.phase === "thinking") {
       statusLabel = `💭 思考中…${elapsedSuffix}`;
     } else {
@@ -267,7 +262,7 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
   if (snapshot.showTools && snapshot.tools.length > 0) {
     const toolList = formatToolsSummaryText(snapshot.tools.slice(-8));
     sections.push(
-      `<details><summary>🛠️ 工具执行 (${snapshot.tools.length} 项)</summary>\n\n${toolList}\n\n</details>`,
+      `<details><summary>🛠️ 活动记录 (${snapshot.tools.length} 项)</summary>\n\n${toolList}\n\n</details>`,
     );
   }
 
@@ -479,7 +474,7 @@ export function buildFinalRichMessages(
   if (snapshot.showTools && snapshot.tools.length > 0) {
     const toolSummary = formatToolsSummaryText(snapshot.tools);
     headerPreamble.push(
-      `<details><summary>🛠️ 工具调用轨迹 (${snapshot.tools.length} 项)</summary>\n\n${toolSummary}\n\n</details>`,
+      `<details><summary>🛠️ ${formatToolActivity(summarizeTools(snapshot.tools), false) || "活动记录"}</summary>\n\n${toolSummary}\n\n</details>`,
     );
   }
 

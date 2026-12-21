@@ -110,6 +110,10 @@ function areToolTracesEqual(
     if (
       x.id !== y.id ||
       x.status !== y.status ||
+      x.startedAt !== y.startedAt ||
+      x.durationMs !== y.durationMs ||
+      x.concurrencyAtStart !== y.concurrencyAtStart ||
+      x.approvalOnly !== y.approvalOnly ||
       x.title !== y.title ||
       x.kind !== y.kind ||
       x.approvalNote !== y.approvalNote ||

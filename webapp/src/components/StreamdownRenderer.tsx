@@ -84,15 +84,6 @@ const shikiTheme: NonNullable<React.ComponentProps<typeof Streamdown>["shikiThem
   "github-light", "github-dark",
 ];
 
-const streamingAnimation = {
-  animation: "fadeIn",
-  duration: 140,
-  easing: "ease-out",
-  sep: "word",
-  stagger: 12,
-  maxBacklogMs: 260,
-} as const;
-
 const MERMAID_ACTIONS = '[data-streamdown="mermaid-block-actions"]';
 
 const streamdownComponents = {
@@ -351,7 +342,7 @@ export interface StreamdownRendererProps {
 
 export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function StreamdownRenderer({
   markdown,
-  isStreaming = false,
+  isStreaming: receiving = false,
   className,
   workspaceRoot: workspaceRootProp,
 }) {
@@ -376,7 +367,9 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     };
   }, []);
 
-  const smoothMarkdown = useSmoothStreamText(markdown, isStreaming);
+  const smoothMarkdown = useSmoothStreamText(markdown, receiving);
+  // Keep attachments and incomplete Markdown in streaming mode until the last visible frame.
+  const isStreaming = receiving || smoothMarkdown.length < markdown.length;
   const citations = useMemo(
     () => prepareReaderCitations(smoothMarkdown, resolvedWorkspaceRoot, isStreaming),
     [smoothMarkdown, resolvedWorkspaceRoot, isStreaming],
@@ -524,7 +517,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
           <Streamdown
             mode={isStreaming || everStreamedRef.current ? "streaming" : "static"}
             isAnimating={isStreaming}
-            animated={isStreaming ? streamingAnimation : false}
+            animated={false}
             components={streamdownComponents}
             caret={undefined}
             parseIncompleteMarkdown={isStreaming}

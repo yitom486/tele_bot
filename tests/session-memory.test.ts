@@ -8,11 +8,12 @@ import { openBotDatabase } from "../src/storage/db";
 import { BotRepository } from "../src/storage/repository";
 import { FakeAcpController, fixtureQuota } from "./integration/harness";
 
-function setup(settings: Record<string, number> = {}) {
+function setup(settings: Record<string, number> = {}, env: Record<string, string> = {}) {
   const db = openBotDatabase(":memory:");
   const repo = new BotRepository(db);
   const config = AppConfigSchema.parse({
     telegram: { enabled: false },
+    runtimes: { overrides: { "codex-native": { env } } },
     session: { idleTimeoutMs: 900_000, pressureIdleTimeoutMs: 300_000, ...settings },
   });
   const acp = new FakeAcpController();
@@ -104,6 +105,7 @@ test("isolation is opt-in and leaves runtimes with their own launcher intact", (
   expect(agentRuntime(embedded, 3072)).toBe(embedded);
   const config = AppConfigSchema.parse({ telegram: { enabled: false } });
   expect(config.session.agentMemoryHighMiB).toBe(0);
+  expect(config.session.buildJobs).toBe(0);
   expect(config.session.pressureIdleTimeoutMs).toBe(0);
 });
 
@@ -135,4 +137,13 @@ test("disabling the early deadline leaves ordinary idle reclamation intact", asy
   expect(h.acp.spawned[0].disconnectedReasons).toEqual([]);
   await h.manager.runHealthCheckTick({ now: Date.now() + 901_000, pressure: false });
   expect(h.acp.spawned[0].disconnectedReasons).toEqual(["idle timeout"]);
+});
+
+test("managed sessions supply opt-in parallel build defaults without replacing explicit limits", async () => {
+  await using h = setup({ buildJobs: 2 }, { CARGO_BUILD_JOBS: "3" });
+  await h.manager.openOrRestoreSession(h.create(1));
+  expect(h.clients[0].env?.CARGO_BUILD_JOBS).toBe("3");
+  for (const key of ["RUST_TEST_THREADS", "CMAKE_BUILD_PARALLEL_LEVEL", "CTEST_PARALLEL_LEVEL"]) {
+    expect(h.clients[0].env?.[key]).toBe(process.env[key] ?? "2");
+  }
 });

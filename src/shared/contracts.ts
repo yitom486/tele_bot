@@ -635,6 +635,11 @@ export interface TurnNoticeDto {
 }
 
 export interface ToolTraceItemDto {
+  /** Worker-observed execution, excluding pending time. Absent for traces without a start event. */
+  startedAt?: number;
+  durationMs?: number;
+  concurrencyAtStart?: number;
+  approvalOnly?: boolean;
   id: string;
   title: string;
   kind?: string;
