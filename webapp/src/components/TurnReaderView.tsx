@@ -1,19 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  AssistantRuntimeProvider,
-  useExternalStoreRuntime,
-  type AppendMessage,
-  type ThreadMessageLike,
-} from "@assistant-ui/react";
-import { AlertCircle, Info, Loader2, Minimize2, Target, X } from "lucide-react";
+import { AssistantRuntimeProvider, useExternalStoreRuntime } from "@assistant-ui/react";
+import { AlertCircle, Minimize2, Target, X } from "lucide-react";
 import { CopyLatestReply } from "@/components/turn-reader/CopyLatestReply";
 import { ReaderWorkspaceContext } from "@/components/turn-reader/ReaderWorkspaceContext";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
-import {
-  ComposerDraftBridge,
-  THREAD_COMPONENTS,
-} from "@/components/turn-reader/ComposerControls";
+import { ComposerDraftBridge, THREAD_COMPONENTS } from "@/components/turn-reader/ComposerControls";
 import { LivePlanCard } from "@/components/turn-reader/LivePlanCard";
 import { PermissionApprovalBanner } from "@/components/turn-reader/PermissionApprovalBanner";
 import { ProposedPlanBanner } from "@/components/turn-reader/ProposedPlanBanner";
@@ -25,127 +17,27 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { useSessionMutations, useSessionState, useSessionTurns } from "@/hooks/use-queries";
-import { probeRealtimeConnection } from "@/hooks/use-realtime";
-import { useTurnStalenessWatchdog } from "@/hooks/use-turn-staleness-watchdog";
-import { useVoiceRecorder } from "@/hooks/use-voice-recorder";
-import { api, type BootstrapResponse } from "@/lib/api";
-import { appendHistoryPage, TURN_PAGE_SIZE as PAGE_SIZE } from "@/lib/history-cache";
-import { connection } from "@/lib/connection";
-import { createTeleBotAttachmentAdapter } from "@/lib/attachment-adapter";
-import {
-  extractPendingQuestion,
-  extractProposedPlan,
-  extractTurnPlan,
-} from "@/lib/pending-question";
+import { useSessionMutations, useSessionState } from "@/hooks/use-queries";
+import { api } from "@/lib/api";
+import { extractPendingQuestion, extractProposedPlan, extractTurnPlan } from "@/lib/pending-question";
 import { haptic } from "@/lib/platform";
-import { isTurnInProgress } from "@/lib/realtime-sync";
-import {
-  buildAssistantContent,
-  toCompleteAttachments,
-  turnToMessages,
-} from "@/lib/turn-messages";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/workbench-store";
-import type {
-  ApprovalModeDto,
-  TurnAttachmentDto,
-  TurnNoticeDto,
-  TurnRecordDto,
-  TurnPhaseDto,
-} from "@shared/contracts";
-
-const INITIAL_PROGRESSIVE_TURNS = 8;
-
-const LiveTurnBadge = memo(function LiveTurnBadge({
-  phase,
-  toolCount,
-  elapsedSec,
-}: {
-  phase: TurnPhaseDto;
-  toolCount: number;
-  elapsedSec: number;
-}) {
-  const [localElapsedSec, setLocalElapsedSec] = useState(elapsedSec);
-  useEffect(() => {
-    const receivedAt = performance.now();
-    const timer = window.setInterval(() => {
-      const estimate = elapsedSec + Math.floor((performance.now() - receivedAt) / 1000);
-      setLocalElapsedSec((previous) => Math.max(previous, estimate));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [elapsedSec]);
-
-  return (
-    <Badge variant="outline" className="gap-1 shrink-0 border-primary/40 bg-primary/15 text-primary">
-      <Loader2 className="size-3 animate-spin motion-reduce:animate-none" />
-      {phase === "tooling" ? `工具 ${toolCount} 项` : phase === "thinking" ? "思考中" : "生成中"}
-      {" · "}{Math.max(elapsedSec, localElapsedSec)}s
-    </Badge>
-  );
-});
+import type { ApprovalModeDto } from "@shared/contracts";
+import { LiveTurnBadge } from "@/components/turn-reader/LiveTurnBadge";
+import { LiveNoticeBanner } from "@/components/turn-reader/LiveNoticeBanner";
+import { useComposerAttachments } from "@/hooks/use-composer-attachments";
+import { useComposerShortcuts } from "@/hooks/use-composer-shortcuts";
+import { useComposerVoice } from "@/hooks/use-composer-voice";
+import { useReaderSync } from "@/hooks/use-reader-sync";
+import { useTurnHistory } from "@/hooks/use-turn-history";
+import { useTurnQueueActions } from "@/hooks/use-turn-queue-actions";
+import { useTurnSubmission } from "@/hooks/use-turn-submission";
 
 function formatCompactTokens(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
   return String(tokens);
-}
-
-const LiveNoticeBanner = memo(function LiveNoticeBanner({ notice }: { notice: TurnNoticeDto }) {
-  const [now, setNow] = useState(() => Date.now());
-  const hasFutureReset = typeof notice.resetsAt === "number" && notice.resetsAt > now;
-
-  useEffect(() => {
-    if (!notice.resetsAt || notice.resetsAt <= Date.now()) return;
-    const timer = window.setInterval(() => {
-      const current = Date.now();
-      setNow(current);
-      if (notice.resetsAt && current >= notice.resetsAt) {
-        window.clearInterval(timer);
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [notice.resetsAt]);
-
-  const remainingSec = hasFutureReset && notice.resetsAt
-    ? Math.max(0, Math.ceil((notice.resetsAt - now) / 1000))
-    : null;
-  const isWarning = /rate|limit|warn|retry|exhaust|quota|error/i.test(
-    `${notice.level ?? ""} ${notice.text}`,
-  );
-
-  return (
-    <div
-      data-slot="tele-live-notice-banner"
-      className={cn(
-        "animate-in fade-in-0 slide-in-from-top-1 duration-150 motion-reduce:animate-none shrink-0 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]",
-        isWarning
-          ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200"
-          : "border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-200",
-      )}
-    >
-      <span className="flex min-w-0 items-center gap-1.5">
-        <Info className="size-3.5 shrink-0" />
-        <span className="min-w-0 break-words">{notice.text}</span>
-      </span>
-      {remainingSec !== null && remainingSec > 0 && (
-        <Badge
-          variant="outline"
-          className="h-4 shrink-0 border-current/35 px-1.5 font-mono text-[10px] tabular-nums"
-        >
-          {remainingSec >= 60
-            ? `${Math.floor(remainingSec / 60)}m ${remainingSec % 60}s`
-            : `${remainingSec}s`}
-        </Badge>
-      )}
-    </div>
-  );
-});
-
-function createRequestId(): string {
-  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export function TurnReaderView({
@@ -156,450 +48,56 @@ export function TurnReaderView({
   isActive?: boolean;
 }) {
   const qc = useQueryClient();
-  const wsConnected = useWorkbenchStore((s) => s.wsConnected);
   const liveStream = useWorkbenchStore((s) => (sessionId ? s.liveStreams[sessionId] : undefined));
-  const upsertLiveStream = useWorkbenchStore((s) => s.upsertLiveStream);
-  const clearLiveStream = useWorkbenchStore((s) => s.clearLiveStream);
-  const pendingPermissionsMap = useWorkbenchStore((s) => s.pendingPermissions);
-  const upsertPendingPermission = useWorkbenchStore((s) => s.upsertPendingPermission);
   const removePendingPermission = useWorkbenchStore((s) => s.removePendingPermission);
-  const queuedPromptsMap = useWorkbenchStore((s) => s.queuedPrompts);
-  const reconcileSessionQueuedPrompts = useWorkbenchStore((s) => s.reconcileSessionQueuedPrompts);
-  const setComposerDraft = useWorkbenchStore((s) => s.setComposerDraft);
-  const clearComposerDraft = useWorkbenchStore((s) => s.clearComposerDraft);
-  const addComposerAttachment = useWorkbenchStore((s) => s.addComposerAttachment);
-  const removeComposerAttachment = useWorkbenchStore((s) => s.removeComposerAttachment);
-  const clearComposerAttachments = useWorkbenchStore((s) => s.clearComposerAttachments);
   const setPendingComposerDraft = useWorkbenchStore((s) => s.setPendingComposerDraft);
-  const busySubmitTriggerRef = useRef<((mode: "follow_up" | "steer") => void) | null>(null);
-  const slashKeyHandlerRef = useRef<
-    ((e: KeyboardEvent<HTMLTextAreaElement>) => boolean) | null
-  >(null);
   const [isConnectingCommands, setIsConnectingCommands] = useState(false);
 
-  const turnsQuery = useSessionTurns(sessionId);
   const stateQuery = useSessionState(sessionId, false);
+  const mutations = useSessionMutations(sessionId);
   const {
     sendPrompt,
-    stopTurn,
     updateConfig,
     compactSession,
     respondPermission,
     cancelQueuedPrompt,
     clearQueuedPrompts,
     steerQueuedPrompt,
-  } = useSessionMutations(sessionId);
-
+  } = mutations;
   const [sendError, setSendError] = useState<string | null>(null);
   const [dismissedProposedPlanKey, setDismissedProposedPlanKey] = useState<string | null>(null);
   const [goalExpanded, setGoalExpanded] = useState(false);
-  const [uploadStatus, setUploadStatus] = useState<{
-    state: "uploading" | "done" | "error";
-    label?: string;
-  } | null>(null);
-  const [exhaustedEarlier, setExhaustedEarlier] = useState(false);
-  const [expandedInitialWindow, setExpandedInitialWindow] = useState(false);
-  const [scrollToBottomSignal, setScrollToBottomSignal] = useState(0);
   const updateConfigMutateRef = useRef(updateConfig.mutate);
   updateConfigMutateRef.current = updateConfig.mutate;
 
   // Reset per-session transient UI state when sessionId changes
   useEffect(() => {
-    setExhaustedEarlier(false);
-    setExpandedInitialWindow(false);
     setSendError(null);
-    setUploadStatus(null);
     setIsConnectingCommands(false);
     setDismissedProposedPlanKey(null);
     setGoalExpanded(false);
   }, [sessionId]);
 
-  // Progressive first-frame mount: render the latest 8 turns immediately, then reveal full history
-  // on the next frame so long 30-turn Markdown threads never freeze mobile WebView on first paint.
-  useEffect(() => {
-    if (expandedInitialWindow || !isActive) return;
-    let rafId = 0;
-    let timerId = 0;
-    rafId = window.requestAnimationFrame(() => {
-      timerId = window.setTimeout(() => {
-        setExpandedInitialWindow(true);
-      }, 16);
-    });
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(timerId);
-    };
-  }, [expandedInitialWindow, isActive, sessionId]);
-
-  // Fallback sync for pending permissions & queued prompts ONLY when WebSocket is disconnected.
-  // While WS is connected, `hello` + live `permission_*` / `queue_updated` frames already keep
-  // Zustand authoritative across all sessions with zero redundant HTTP calls on session switch.
-  useEffect(() => {
-    if (!sessionId || !isActive || wsConnected) return;
-    const boot = qc.getQueryData<BootstrapResponse>(["bootstrap"]);
-    const bootState = qc.getQueryState(["bootstrap"]);
-    if (
-      sessionId === boot?.initialSessionId &&
-      (!bootState?.dataUpdatedAt ||
-        boot.initialPendingPermissions !== undefined ||
-        boot.initialQueuedPrompts !== undefined)
-    ) {
-      return;
-    }
-    let cancelled = false;
-    const { queueRevisions, snapshotRevision, pendingPermissions } = useWorkbenchStore.getState();
-    void api
-      .listPermissions(sessionId)
-      .then((res) => {
-        if (cancelled || useWorkbenchStore.getState().pendingPermissions !== pendingPermissions) return;
-        for (const p of res.permissions) {
-          upsertPendingPermission(p);
-        }
-      })
-      .catch(() => undefined);
-    void api
-      .listQueue(sessionId)
-      .then((res) => {
-        if (cancelled) return;
-        reconcileSessionQueuedPrompts(sessionId, res.items, queueRevisions[sessionId] ?? 0, snapshotRevision);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    sessionId,
-    isActive,
-    wsConnected,
-    qc,
-    upsertPendingPermission,
-    reconcileSessionQueuedPrompts,
-  ]);
-
-  useTurnStalenessWatchdog(isActive ? sessionId : null, liveStream, clearLiveStream);
-
-  const allTurns = turnsQuery.data ?? [];
-  // A turn may finish between the HTTP snapshot and the first socket hello.
-  // Reconcile once per unmatched turn, regardless of which snapshot arrives first.
-  const head = allTurns[0];
-  const hasMatchingStream = liveStream && (!liveStream.turnId || liveStream.turnId === head?.id);
-  const unmatchedTurnId =
-    isActive && wsConnected && !hasMatchingStream && isTurnInProgress(head?.phase) ? head.id : null;
-  const refetchTurns = turnsQuery.refetch;
-  useEffect(() => {
-    // An in-flight history read may itself predate the handshake.
-    if (unmatchedTurnId) void refetchTurns();
-  }, [unmatchedTurnId, refetchTurns]);
-
-  const visibleTurns = useMemo(() => {
-    if (expandedInitialWindow || allTurns.length <= INITIAL_PROGRESSIVE_TURNS) {
-      return allTurns;
-    }
-    return allTurns.slice(0, INITIAL_PROGRESSIVE_TURNS);
-  }, [allTurns, expandedInitialWindow]);
-
   const view = stateQuery.data;
   const workspaceRoot = view?.record.id === sessionId ? view?.record.workspaceRoot : undefined;
   const readerWorkspace = useMemo(() => ({ sessionId, root: workspaceRoot }), [sessionId, workspaceRoot]);
 
-  const sessionPermissions = useMemo(
-    () =>
-      sessionId
-        ? Object.values(pendingPermissionsMap)
-            .filter((p) => p.sessionId === sessionId)
-            .sort((a, b) => a.createdAt - b.createdAt)
-        : [],
-    [pendingPermissionsMap, sessionId],
-  );
-
-  const attachmentHandle = useMemo(
-    () =>
-      sessionId
-        ? createTeleBotAttachmentAdapter(sessionId, {
-            onStatus: (st) => {
-              setUploadStatus(st);
-              if (st?.state === "error" && st.label) {
-                setSendError(st.label);
-              }
-            },
-            onUploaded: (att) => {
-              addComposerAttachment(sessionId, att);
-            },
-            onRemoved: (serverId) => {
-              removeComposerAttachment(sessionId, serverId);
-            },
-          })
-        : null,
-    [sessionId, addComposerAttachment, removeComposerAttachment],
-  );
-
-  const queuedItems = useMemo(
-    () => (sessionId ? queuedPromptsMap[sessionId] ?? [] : []),
-    [queuedPromptsMap, sessionId],
-  );
-
-  const liveTurnId = liveStream?.turnId;
-  // Rebuild attachment URLs when the network changes, including on fallback.
-  const attachmentOrigin = useSyncExternalStore(connection.subscribe, connection.origin);
-
-  // Unchanged records retain object identity across pagination and streaming updates.
-  const messageCache = useMemo(
-    () => new WeakMap<TurnRecordDto, ThreadMessageLike[]>(),
-    [sessionId, attachmentOrigin],
-  );
-  const historicalMessages = useMemo<ThreadMessageLike[]>(() => {
-    if (!sessionId) return [];
-    // listTurns returns newest first; render chronological oldest -> newest.
-    // Memoized independently of liveStream text deltas so streaming never re-parses historical turns.
-    const list: ThreadMessageLike[] = [];
-    for (let i = visibleTurns.length - 1; i >= 0; i--) {
-      const turn = visibleTurns[i];
-      if (liveTurnId && turn.id === liveTurnId) continue;
-      let parts = messageCache.get(turn);
-      if (!parts) {
-        parts = turnToMessages(turn, sessionId);
-        messageCache.set(turn, parts);
-      }
-      list.push(...parts);
-    }
-    return list;
-  }, [sessionId, visibleTurns, liveTurnId, messageCache]);
-
-  const liveMessages = useMemo<ThreadMessageLike[]>(() => {
-    if (!sessionId || !liveStream) return [];
-    const list: ThreadMessageLike[] = [];
-    const liveBaseId = liveStream.turnId || `live-${liveStream.sessionId}`;
-    const liveAttachments = liveStream.attachments ?? [];
-    if (liveStream.userPrompt || liveAttachments.length > 0) {
-      list.push({
-        id: `${liveBaseId}-user`,
-        role: "user",
-        content: liveStream.userPrompt ? [{ type: "text", text: liveStream.userPrompt }] : [],
-        ...(liveAttachments.length > 0
-          ? { attachments: toCompleteAttachments(sessionId, liveAttachments) }
-          : {}),
-      });
-    }
-    list.push({
-      id: `${liveBaseId}-assistant`,
-      role: "assistant",
-      status: { type: "running" },
-      content: buildAssistantContent({
-        sessionId,
-        thoughtText: liveStream.thoughtText,
-        tools: liveStream.tools ?? [],
-        answerMarkdown: liveStream.answerMarkdown || liveStream.answerPreview,
-        outputImages: liveStream.outputImages,
-        segments: liveStream.segments,
-        isStreaming: true,
-      }),
-    });
-    return list;
-  }, [sessionId, liveStream, attachmentOrigin]);
-
-  const messages = useMemo<ThreadMessageLike[]>(
-    () => (liveMessages.length === 0 ? historicalMessages : [...historicalMessages, ...liveMessages]),
-    [historicalMessages, liveMessages],
-  );
-
-  const previewPrompt = useCallback(
-    (id: string, userPrompt: string, attachments?: TurnAttachmentDto[]) => {
-      if (useWorkbenchStore.getState().liveStreams[id]) return;
-      setScrollToBottomSignal((n) => n + 1);
-      upsertLiveStream({
-        sessionId: id,
-        userPrompt,
-        attachments,
-        startedAt: Date.now(),
-        phase: "thinking",
-        elapsedSec: 0,
-        thoughtLength: 0,
-        thoughtText: "",
-        toolCount: 0,
-        tools: [],
-        answerLength: 0,
-        answerMarkdown: "",
-        answerPreview: "",
-      });
-      const preview = useWorkbenchStore.getState().liveStreams[id];
-      return () => {
-        // An acknowledgement can only remove the placeholder it created.
-        if (useWorkbenchStore.getState().liveStreams[id] === preview) clearLiveStream(id);
-      };
-    },
-    [upsertLiveStream, clearLiveStream],
-  );
-
-  const onNew = useCallback(
-    async (message: AppendMessage) => {
-      if (!sessionId) return;
-      const text = message.content
-        .filter((p): p is { type: "text"; text: string } => p.type === "text")
-        .map((p) => p.text)
-        .join("\n")
-        .trim();
-
-      const completeAttachments = message.attachments ?? [];
-      const attachmentIds = completeAttachments
-        .map((a) => attachmentHandle?.resolveServerAttachmentId(a.id) ?? a.id)
-        .filter(Boolean);
-      const persistedAttachments =
-        useWorkbenchStore.getState().composerAttachments[sessionId] ?? [];
-      const attachmentDtos: TurnAttachmentDto[] = completeAttachments.map((a) => {
-        const resolvedId = attachmentHandle?.resolveServerAttachmentId(a.id) ?? a.id;
-        const cached =
-          attachmentHandle?.getUploadedByServerId(resolvedId) ??
-          persistedAttachments.find((item) => item.id === resolvedId);
-        if (cached) return cached;
-        return {
-          id: resolvedId,
-          kind: a.type === "image" ? "image" : "file",
-          name: a.name,
-          mimeType: a.contentType || "application/octet-stream",
-          size: 0,
-          relPath: "",
-        };
-      });
-
-      if (!text && attachmentIds.length === 0) return;
-
-      const displayPrompt =
-        text ||
-        (attachmentDtos.some((a) => a.kind === "image") ? "请查看附图" : "请查看附件");
-
-      const requestId = createRequestId();
-
-      setSendError(null);
-      haptic("light");
-      clearComposerDraft(sessionId);
-      clearComposerAttachments(sessionId);
-      probeRealtimeConnection(3000);
-
-      const rollback = previewPrompt(sessionId, displayPrompt, attachmentDtos.length ? attachmentDtos : undefined);
-
-      try {
-        const res = await sendPrompt.mutateAsync({
-          prompt: text,
-          attachmentIds: attachmentIds.length > 0 ? attachmentIds : undefined,
-          requestId,
-          whenBusy: "follow_up",
-        });
-        if (res.queued) rollback?.();
-      } catch (err) {
-        rollback?.();
-        const msg = err instanceof Error ? err.message : "发送失败，请重试";
-        setSendError(msg);
-      }
-    },
-    [
-      sessionId,
-      attachmentHandle,
-      previewPrompt,
-      clearComposerDraft,
-      clearComposerAttachments,
-      sendPrompt,
-    ],
-  );
-
-  const handleBusySubmit = useCallback<QuickComposerContextValue["onBusySubmit"]>(
-    async (mode, text, attachmentIds) => {
-      if (!sessionId || !attachmentHandle) return false;
-      const stream = useWorkbenchStore.getState().liveStreams[sessionId];
-      if (!stream) return false;
-      setSendError(null);
-      try {
-        const { serverIds, failedIds } = await attachmentHandle.awaitAttachmentIds(attachmentIds);
-        if (failedIds.length) {
-          setSendError("附件上传未完成，请检查附件后重试");
-          return false;
-        }
-        const res = await sendPrompt.mutateAsync({
-          prompt: text,
-          attachmentIds: serverIds.length ? serverIds : undefined,
-          requestId: createRequestId(),
-          whenBusy: mode,
-          busyTurn: { turnId: stream.turnId, startedAt: stream.startedAt },
-        });
-        // A handoff delta (or even the final reply) can arrive before this receipt.
-        if (!res.queued) setScrollToBottomSignal((n) => n + 1);
-        return true;
-      } catch (err) {
-        setSendError(err instanceof Error ? err.message : "提交失败，请重试");
-        return false;
-      }
-    },
-    [sessionId, attachmentHandle, sendPrompt],
-  );
-
-  const handleSteerQueued = useCallback(
-    (queueId: string) => {
-      if (!sessionId) return;
-      setSendError(null);
-      void steerQueuedPrompt
-        .mutateAsync(queueId)
-        .catch((err) => {
-          setSendError(err instanceof Error ? err.message : "插队失败，请重试");
-        });
-    },
-    [sessionId, steerQueuedPrompt],
-  );
-
-  const handleCancelQueued = useCallback(
-    (queueId: string) => {
-      if (!sessionId) return;
-      setSendError(null);
-      void cancelQueuedPrompt
-        .mutateAsync(queueId)
-        .catch((err) => {
-          setSendError(err instanceof Error ? err.message : "撤回排队指令失败");
-        });
-    },
-    [sessionId, cancelQueuedPrompt],
-  );
-
-  const handleClearQueue = useCallback(() => {
-    if (!sessionId) return;
-    setSendError(null);
-    void clearQueuedPrompts
-      .mutateAsync()
-      .catch((err) => {
-        setSendError(err instanceof Error ? err.message : "清空排队队列失败");
-      });
-  }, [sessionId, clearQueuedPrompts]);
-
-  const onCancel = useCallback(async () => {
-    if (!sessionId) return;
-    haptic("medium");
-    await stopTurn.mutateAsync();
-  }, [sessionId, stopTurn]);
-
-  const bootstrapData = qc.getQueryData<BootstrapResponse>(["bootstrap"]);
-  const isBootstrapTurnWindow =
-    bootstrapData?.initialSessionId === sessionId &&
-    typeof bootstrapData.initialHasMoreTurns === "boolean" &&
-    !turnsQuery.isFetchedAfterMount &&
-    allTurns.length <= 8;
-  const hasEarlier =
-    !exhaustedEarlier &&
-    (isBootstrapTurnWindow
-      ? Boolean(bootstrapData.initialHasMoreTurns)
-      : allTurns.length >= PAGE_SIZE);
-
-  const onLoadEarlier = useCallback(async () => {
-    if (!sessionId) return;
-    const res = await api.listTurns(sessionId, {
-      limit: PAGE_SIZE,
-      offset: allTurns.length,
-    });
-    if (res.turns.length < PAGE_SIZE) {
-      setExhaustedEarlier(true);
-    }
-    if (res.turns.length > 0) {
-      qc.setQueryData<TurnRecordDto[]>(["session-turns", sessionId], (prev) =>
-        appendHistoryPage(prev, allTurns.length, res.turns),
-      );
-    }
-  }, [sessionId, allTurns.length, qc]);
+  const { sessionPermissions } = useReaderSync(sessionId, isActive);
+  const { allTurns, messages, hasEarlier, onLoadEarlier } = useTurnHistory(sessionId, isActive, liveStream);
+  const { attachmentHandle, uploadStatus, resolveServerAttachmentId, handleHydrateAttachment } =
+    useComposerAttachments(sessionId, setSendError);
+  const { onNew, previewPrompt, handleBusySubmit, handleSubmitPendingQuestion, scrollToBottomSignal } =
+    useTurnSubmission(sessionId, sendPrompt, attachmentHandle, setSendError);
+  const { onCancel, handleSteerQueued, handleClearQueue, handleCancelQueued, busyFeedback, queuedItems } =
+    useTurnQueueActions(sessionId, liveStream, mutations, setSendError);
+  const { voiceRecorder } = useComposerVoice(sessionId, view, sendPrompt, previewPrompt, setSendError);
+  const {
+    busySubmitTriggerRef,
+    slashKeyHandlerRef,
+    handleBusyEnter,
+    handleComposerTextChange,
+    handleComposerKeyDown,
+  } = useComposerShortcuts(sessionId);
 
   const runtime = useExternalStoreRuntime({
     messages,
@@ -613,11 +111,7 @@ export function TurnReaderView({
   });
 
   const handleQuickUpdateConfig = useCallback(
-    (payload: {
-      configId?: string;
-      value?: string | boolean;
-      approvalMode?: ApprovalModeDto;
-    }) => {
+    (payload: { configId?: string; value?: string | boolean; approvalMode?: ApprovalModeDto }) => {
       updateConfigMutateRef.current(payload);
     },
     [],
@@ -638,18 +132,6 @@ export function TurnReaderView({
   }, [sessionId, qc]);
 
   const isTurnRunning = Boolean(liveStream);
-
-  const resolveServerAttachmentId = useCallback(
-    (attachmentId: string) => attachmentHandle?.resolveServerAttachmentId(attachmentId) ?? attachmentId,
-    [attachmentHandle],
-  );
-
-  const handleHydrateAttachment = useCallback(
-    (att: TurnAttachmentDto) => {
-      attachmentHandle?.registerHydrated(att);
-    },
-    [attachmentHandle],
-  );
 
   const pendingQuestion = useMemo(
     () => (liveStream ? null : extractPendingQuestion(allTurns[0])),
@@ -685,139 +167,6 @@ export function TurnReaderView({
     };
   }, [view?.contextUsage]);
 
-  const handleSubmitPendingQuestion = useCallback(
-    async (answerText: string) => {
-      if (!sessionId) return;
-      const trimmed = answerText.trim();
-      if (!trimmed) return;
-      const requestId = createRequestId();
-      setSendError(null);
-      probeRealtimeConnection(3000);
-      const rollback = previewPrompt(sessionId, trimmed);
-      try {
-        const res = await sendPrompt.mutateAsync({
-          prompt: trimmed,
-          requestId,
-          whenBusy: "follow_up",
-        });
-        if (res.queued) rollback?.();
-      } catch (err) {
-        rollback?.();
-        setSendError(err instanceof Error ? err.message : "提交选项失败，请重试");
-      }
-    },
-    [sessionId, previewPrompt, sendPrompt],
-  );
-
-  const handleVoiceRecorded = useCallback(
-    async ({
-      file,
-      transcript,
-      action,
-    }: {
-      file: File;
-      transcript?: string;
-      action: "send" | "transcribe";
-    }) => {
-      if (!sessionId) return;
-      setSendError(null);
-
-      if (action === "transcribe") {
-        if (view?.capabilities.sttConfigured) {
-          const { attachment: uploaded } = await api.uploadAttachment(sessionId, file);
-          const res = await api.transcribeAudio(sessionId, uploaded.id);
-          const text = res.text.trim();
-          if (text) {
-            haptic("success");
-            setPendingComposerDraft(text);
-          } else {
-            setSendError("未识别到清晰人声，请重试。");
-          }
-          return;
-        }
-        const cleaned = transcript?.trim();
-        if (cleaned) {
-          haptic("success");
-          setPendingComposerDraft(cleaned);
-        } else {
-          setSendError("当前未配置后端语音转文字模型 (media.stt)，请重试。");
-        }
-        return;
-      }
-
-      const { attachment: uploaded } = await api.uploadAttachment(sessionId, file);
-      const requestId = createRequestId();
-      const cleanedTranscript = transcript?.trim();
-      const displayPrompt = cleanedTranscript ? `🎙️ ${cleanedTranscript}` : "🎙️ 语音消息";
-
-      probeRealtimeConnection(3000);
-      const rollback = previewPrompt(sessionId, displayPrompt, [uploaded]);
-
-      try {
-        const res = await sendPrompt.mutateAsync({
-          prompt: "",
-          attachmentIds: [uploaded.id],
-          ...(cleanedTranscript ? { audioFallbackText: cleanedTranscript } : {}),
-          requestId,
-          whenBusy: "follow_up",
-        });
-        if (res.queued) rollback?.();
-      } catch (err) {
-        rollback?.();
-        setSendError(err instanceof Error ? err.message : "语音发送失败，请重试");
-      }
-    },
-    [
-      sessionId,
-      view?.capabilities.sttConfigured,
-      setPendingComposerDraft,
-      sendPrompt,
-      previewPrompt,
-    ],
-  );
-
-  const voiceRecorder = useVoiceRecorder({
-    capabilities: view?.capabilities,
-    onRecorded: handleVoiceRecorded,
-    onError: setSendError,
-  });
-
-  const cancelVoiceRef = useRef(voiceRecorder.cancelRecording);
-  cancelVoiceRef.current = voiceRecorder.cancelRecording;
-
-  useEffect(() => {
-    cancelVoiceRef.current();
-  }, [sessionId]);
-
-  const handleBusyEnter = useCallback((mode: "follow_up" | "steer") => {
-    busySubmitTriggerRef.current?.(mode);
-  }, []);
-
-  const receipt = sendPrompt.context;
-  const queueAdvanced = useWorkbenchStore((s) => !!receipt && (
-    receipt.snapshotRevision !== s.snapshotRevision ||
-    receipt.revision !== (s.queueRevisions[receipt.id] ?? 0)
-  ));
-  const submission = sendPrompt.variables;
-  const target = submission?.busyTurn;
-  const sameTurn = liveStream && target && (target.turnId
-    ? target.turnId === liveStream.turnId
-    : target.startedAt === liveStream.startedAt);
-  const busyFeedback = useMemo<QuickComposerContextValue["busyFeedback"]>(() => {
-    if (!submission || !sameTurn || queuedItems.some((item) => item.requestId === submission.requestId)) {
-      return null;
-    }
-    const text = submission.prompt || `附件（${submission.attachmentIds?.length ?? 0}）`;
-    if (sendPrompt.isPending) {
-      if (queueAdvanced) return null;
-      return { text, label: submission.whenBusy === "steer" ? "正在插队" : "正在排队" };
-    }
-    if (sendPrompt.data?.status === "steered" || sendPrompt.data?.steeredInPlace) {
-      return { text, label: "已送入本轮" };
-    }
-    return null;
-  }, [submission, sameTurn, queuedItems, queueAdvanced, sendPrompt.isPending, sendPrompt.data]);
-
   const quickComposerValue = useMemo<QuickComposerContextValue>(
     () => ({
       sessionId,
@@ -829,9 +178,7 @@ export function TurnReaderView({
       promotingId: steerQueuedPrompt.isPending ? steerQueuedPrompt.variables : undefined,
       isSubmittingBusy: sendPrompt.isPending,
       isMutatingQueue:
-        cancelQueuedPrompt.isPending ||
-        clearQueuedPrompts.isPending ||
-        steerQueuedPrompt.isPending,
+        cancelQueuedPrompt.isPending || clearQueuedPrompts.isPending || steerQueuedPrompt.isPending,
       isConnectingCommands,
       uploadStatus,
       queuedItems,
@@ -874,18 +221,6 @@ export function TurnReaderView({
       handleClearQueue,
     ],
   );
-
-  const handleComposerTextChange = useCallback(
-    (text: string) => {
-      if (!sessionId) return;
-      setComposerDraft(sessionId, text);
-    },
-    [sessionId, setComposerDraft],
-  );
-
-  const handleComposerKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    return slashKeyHandlerRef.current?.(e) ?? false;
-  }, []);
 
   if (!sessionId) {
     return (
@@ -944,8 +279,7 @@ export function TurnReaderView({
                 onClick={() => {
                   haptic("light");
                   compactSession.mutate(undefined, {
-                    onError: (err) =>
-                      setSendError(err instanceof Error ? err.message : "上下文压缩失败"),
+                    onError: (err) => setSendError(err instanceof Error ? err.message : "上下文压缩失败"),
                   });
                 }}
               >

@@ -107,8 +107,12 @@ describe("UI lifecycle decoupling invariants", () => {
     resolve(rootDir, "webapp/src/lib/attachment-adapter.ts"),
     "utf8",
   );
-  const turnReaderSrc = readFileSync(
-    resolve(rootDir, "webapp/src/components/TurnReaderView.tsx"),
+  const submissionSrc = readFileSync(
+    resolve(rootDir, "webapp/src/hooks/use-turn-submission.ts"),
+    "utf8",
+  );
+  const historySrc = readFileSync(
+    resolve(rootDir, "webapp/src/hooks/use-turn-history.ts"),
     "utf8",
   );
   const turnMessagesSrc = readFileSync(
@@ -134,12 +138,12 @@ describe("UI lifecycle decoupling invariants", () => {
     expect(controlsSrc).toContain("supportsNativeSteer");
     expect(adapterSrc).toContain("awaitAttachmentIds");
     expect(adapterSrc).toContain("isValidServerAttachmentId");
-    expect(turnReaderSrc).toContain("awaitAttachmentIds");
+    expect(submissionSrc).toContain("awaitAttachmentIds");
     expect(queueStripSrc).toContain("onClearQueue");
     expect(queueStripSrc).toContain("清空队列");
     expect(turnMessagesSrc).toContain('turn.phase === "stopped"');
     expect(turnMessagesSrc).toContain("本轮已停止");
-    expect(turnReaderSrc).toContain("const liveBaseId = liveStream.turnId || `live-${liveStream.sessionId}`");
+    expect(historySrc).toContain("const liveBaseId = liveStream.turnId || `live-${liveStream.sessionId}`");
     expect(threadAuiSrc).toContain("s.thread.capabilities.switchToBranch");
     expect(terminalSrc).toContain("terminalDrafts[sessionId]");
     expect(terminalSrc).toContain("visibilitychange");
