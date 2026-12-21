@@ -185,6 +185,7 @@ notifications:
 
 webapp:
   # Built-in Hono + Bun WS workbench (React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm + Zustand + TanStack Query)
+  # Chat scroll animations follow the device's reduced motion setting.
   enabled: true
   host: "127.0.0.1"
   port: 8788

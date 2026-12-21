@@ -1,27 +1,43 @@
 import { describe, expect, test } from "bun:test";
-import { getNextFollowScrollTop } from "../webapp/src/lib/scroll-follow";
+import { stepFollowSpring, topPullOffset } from "../webapp/src/lib/scroll-follow";
 
 describe("streaming scroll follow", () => {
-  test("moves partway toward new content and keeps up when more content arrives", () => {
-    const first = getNextFollowScrollTop(300, 324, 16.67);
-    expect(first).toBeGreaterThan(300);
-    expect(first).toBeLessThan(324);
-
-    let position = first;
+  test("eases into each line, keeps velocity across bursts and settles without overshooting", () => {
+    let frame = stepFollowSpring(300, 0, 324, 16.67);
+    expect(frame.top).toBeGreaterThan(300);
+    expect(frame.top).toBeLessThan(306);
+    const next = stepFollowSpring(frame.top, frame.velocity, 324, 16.67);
+    expect(next.top - frame.top).toBeGreaterThan(frame.top - 300);
     for (let index = 0; index < 14; index++) {
-      position = getNextFollowScrollTop(position, 460, 16.67);
+      const previous = frame.top;
+      frame = stepFollowSpring(frame.top, frame.velocity, 460, 16.67);
+      expect(frame.top).toBeGreaterThanOrEqual(previous);
+      expect(frame.top).toBeLessThanOrEqual(460);
     }
-    expect(position).toBe(460);
+    expect(frame).toEqual({ top: 460, velocity: 0 });
   });
 
   test("covers the same distance over equal time at 60 and 120 Hz", () => {
     const advance = (hz: number) => {
-      let position = 0;
+      let frame = { top: 0, velocity: 0 };
       for (let index = 0; index < hz / 20; index++) {
-        position = getNextFollowScrollTop(position, 240, 1000 / hz);
+        frame = stepFollowSpring(frame.top, frame.velocity, 240, 1000 / hz);
       }
-      return position;
+      return frame.top;
     };
     expect(advance(60)).toBeCloseTo(advance(120), 8);
+  });
+
+  test("a collapsed tool, a stalled frame and a small remaining gap settle exactly", () => {
+    expect(stepFollowSpring(500, 2, 300, 16)).toEqual({ top: 300, velocity: 0 });
+    expect(stepFollowSpring(12, 0.8, 16, 16)).toEqual({ top: 16, velocity: 0 });
+    expect(stepFollowSpring(0, 0, 500, 2000)).toEqual({ top: 500, velocity: 0 });
+  });
+
+  test("top edge resistance increases with drag and caps travel", () => {
+    expect(topPullOffset(-10)).toBe(0);
+    expect(topPullOffset(80)).toBeGreaterThan(topPullOffset(40));
+    expect(topPullOffset(80)).toBeLessThan(2 * topPullOffset(40));
+    expect(topPullOffset(1000)).toBeLessThanOrEqual(42);
   });
 });

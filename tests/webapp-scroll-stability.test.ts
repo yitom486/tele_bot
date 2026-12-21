@@ -204,7 +204,7 @@ describe("viewport scroll & horizontal containment invariants", () => {
 
   test("locks horizontal viewport overflow and uses dynamic overflow-anchor when reading history", () => {
     expect(scrollerSrc).toContain("overflow-x-hidden overflow-y-auto");
-    expect(scrollerSrc).toContain('atLiveEdge ? "[overflow-anchor:none]" : "[overflow-anchor:auto]"');
+    expect(scrollerSrc).toContain('busy || atLiveEdge ? "[overflow-anchor:none]" : "[overflow-anchor:auto]"');
     expect(cssSrc).toContain("overscroll-behavior-x: none;");
   });
 

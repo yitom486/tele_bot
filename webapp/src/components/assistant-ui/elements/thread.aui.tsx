@@ -389,7 +389,7 @@ const ThreadRoot: FC<{
         maxRailItems={14}
         railItemSize={7}
         followOutput
-        followThreshold={72}
+        followThreshold={10}
         followSignal={scrollToBottomSignal}
         smooth={false}
         smoothFollow

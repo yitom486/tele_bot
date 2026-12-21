@@ -2,7 +2,7 @@
 // beui.dev/components/agents/message-scroller
 
 import { ArrowDown } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   type ComponentPropsWithRef,
   type Ref,
@@ -16,15 +16,16 @@ import {
   PreviewRail,
   type PreviewRailItem,
 } from "@/components/motion/preview-rail";
-import { Tooltip } from "@/components/motion/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/motion/tooltip";
 import { EASE_OUT } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
 import {
   computeAnchorScrollDelta,
   firstPositionAfter,
-  getNextFollowScrollTop,
+  stepFollowSpring,
   pairMessageReplies,
 } from "@/lib/scroll-follow";
+import { nestedScrollTarget, useTranscriptReducedMotion, useTranscriptTouch } from "@/hooks/use-transcript-touch";
 import { cn } from "@/lib/utils";
 
 // The jump button rises in from the bottom edge and drops back out, faster.
@@ -185,7 +186,7 @@ export function MessageScroller({
   labels,
   ...props
 }: MessageScrollerProps) {
-  const reduce = useReducedMotion() ?? false;
+  const reduce = useTranscriptReducedMotion();
   const t = useMessages("messageScroller", messageScrollerMessages, labels);
   // Read by the stable rail sync so inline `labels` don't rebuild it each render.
   const tRef = useRef(t);
@@ -195,7 +196,7 @@ export function MessageScroller({
   const programmaticScrollRef = useRef(false);
   const touchActiveRef = useRef(false);
   const userGestureUntilRef = useRef(0);
-  const touchOriginYRef = useRef<number | null>(null);
+  const selectingRef = useRef(false);
   const lastScrollTopRef = useRef(0);
   const lastScrollHeightRef = useRef(0);
   const anchorRef = useRef<{ el: HTMLElement; offsetTop: number; scrollTop: number } | null>(null);
@@ -221,6 +222,7 @@ export function MessageScroller({
     onScroll: onViewportScroll,
     onWheel: onViewportWheel,
     onTouchStart: onViewportTouchStart,
+    onTouchMove: onViewportTouchMove,
     onTouchEnd: onViewportTouchEnd,
     onTouchCancel: onViewportTouchCancel,
     onKeyDown: onViewportKeyDown,
@@ -487,44 +489,39 @@ export function MessageScroller({
   const scheduleFollowBottom = useCallback(() => {
     if (!followOutput || followRafRef.current !== undefined) return;
     let previousFrameTime = performance.now();
+    let spring: { top: number; velocity: number } | undefined;
 
     const followFrame = (now: number) => {
       followRafRef.current = undefined;
       const viewport = viewportRef.current;
-      if (!viewport) return;
+      if (!viewport || !viewport.isConnected || !viewport.clientHeight || touchActiveRef.current) return;
+      if (!followingRef.current || selectingRef.current) return;
 
       const top = viewport.scrollTop;
       const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-      const distance = bottom - top;
-      if (!followingRef.current) {
-        // A collapsed trace can bring the live edge back into view.
-        if (distance <= 1 && now > userGestureUntilRef.current && !programmaticScrollRef.current) {
-          setFollowing(true);
-        }
-        captureScrollAnchor();
-        return;
-      }
-      if (distance <= 1) {
-        captureScrollAnchor();
-        return;
-      }
+      if (bottom - top <= 0.5) return;
 
-      const next = reduce || !smoothFollow
-        ? bottom
-        : getNextFollowScrollTop(top, bottom, now - previousFrameTime);
-      viewport.scrollTop = next;
-      followScrollTopRef.current = viewport.scrollTop;
+      // The browser may round scrollTop. Integrate from the fractional position
+      // unless the actual viewport moved independently of our last write.
+      if (!spring || Math.abs(top - spring.top) > 1) spring = { top, velocity: 0 };
+      spring = reduce || !smoothFollow
+        ? { top: bottom, velocity: 0 }
+        : stepFollowSpring(spring.top, spring.velocity, bottom, now - previousFrameTime);
+      previousFrameTime = now;
+      viewport.scrollTop = spring.top;
+      const written = viewport.scrollTop;
+      if (written !== top) followScrollTopRef.current = written;
 
-      if (bottom - followScrollTopRef.current > 1) {
-        previousFrameTime = now;
+      if (spring.top < bottom && bottom - written > 0.5) {
         followRafRef.current = requestAnimationFrame(followFrame);
       } else {
         captureScrollAnchor();
+        updateActiveRailItem();
       }
     };
 
     followRafRef.current = requestAnimationFrame(followFrame);
-  }, [captureScrollAnchor, followOutput, reduce, setFollowing, smoothFollow]);
+  }, [captureScrollAnchor, followOutput, reduce, smoothFollow, updateActiveRailItem]);
 
   const handleScroll = useCallback(() => {
     const viewport = viewportRef.current;
@@ -536,31 +533,26 @@ export function MessageScroller({
     lastScrollTopRef.current = scrollTop;
     lastScrollHeightRef.current = scrollHeight;
 
-    if (programmaticScrollRef.current || scrollTop === followScrollTopRef.current) return;
+    const written = followScrollTopRef.current;
+    followScrollTopRef.current = undefined;
+    if (programmaticScrollRef.current || scrollTop === written) return;
 
     const distance = scrollHeight - scrollTop - clientHeight;
-    const userGestureActive = performance.now() <= userGestureUntilRef.current;
-    if (distance <= followThreshold && (!userGestureActive || distance <= 1 || scrollTop > prevTop + 1)) {
+    // A taller viewport (e.g. keyboard dismissed) can clamp scrollTop at the bottom.
+    const movingUp = distance > 0.5 && scrollTop < prevTop - 0.5 && scrollHeight >= prevHeight - 1;
+    const returning = scrollTop > prevTop && distance <= followThreshold;
+    if (movingUp || selectingRef.current) {
+      cancelFollowAnimation();
+      setFollowing(false);
+    } else if (returning || (distance <= 1 && performance.now() > userGestureUntilRef.current)) {
       setFollowing(true);
-      updateActiveRailItem();
-      captureScrollAnchor();
-      return;
-    }
-
-    const scrolledUpWithoutShrink =
-      scrollTop < prevTop - 2 && scrollHeight >= prevHeight - 2;
-
-    if (followingRef.current && !userGestureActive && !scrolledUpWithoutShrink) {
       scheduleFollowBottom();
-      updateActiveRailItem();
-      captureScrollAnchor();
-      return;
+    } else if (followingRef.current) {
+      scheduleFollowBottom();
     }
-
-    setFollowing(false);
     updateActiveRailItem();
     captureScrollAnchor();
-  }, [captureScrollAnchor, followThreshold, scheduleFollowBottom, setFollowing, updateActiveRailItem]);
+  }, [cancelFollowAnimation, captureScrollAnchor, followThreshold, scheduleFollowBottom, setFollowing, updateActiveRailItem]);
 
   const compensatePrependOrShift = useCallback((): boolean => {
     const viewport = viewportRef.current;
@@ -646,16 +638,38 @@ export function MessageScroller({
   }, [captureScrollAnchor, releaseAfterScroll, scrollToEnd]);
 
   const handleContentLayoutChange = useCallback(() => {
-    if (compensatePrependOrShift()) return;
-    scheduleFollowBottom();
+    if (touchActiveRef.current || compensatePrependOrShift()) return;
+    if (followingRef.current) scheduleFollowBottom();
   }, [compensatePrependOrShift, scheduleFollowBottom]);
 
   const markUserScrollAway = useCallback((windowMs = 800) => {
+    const viewport = viewportRef.current;
+    if (!viewport || viewport.scrollHeight <= viewport.clientHeight + 1) return;
     cancelFollowAnimation();
     programmaticScrollRef.current = false;
     userGestureUntilRef.current = performance.now() + windowMs;
     setFollowing(false);
   }, [cancelFollowAnimation, setFollowing]);
+
+  const touch = useTranscriptTouch(contentRef, reduce, markUserScrollAway);
+  const endTouch = () => {
+    touchActiveRef.current = false;
+    touch.end();
+    if (followingRef.current) scheduleFollowBottom();
+    else captureScrollAnchor();
+  };
+
+  useEffect(() => {
+    const onSelection = () => {
+      const selection = window.getSelection();
+      const viewport = viewportRef.current;
+      selectingRef.current = Boolean(viewport && selection && !selection.isCollapsed &&
+        (viewport.contains(selection.anchorNode) || viewport.contains(selection.focusNode)));
+      if (selectingRef.current) markUserScrollAway();
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, [markUserScrollAway]);
 
   useLayoutEffect(() => {
     followingRef.current = followOutput;
@@ -664,7 +678,9 @@ export function MessageScroller({
       return;
     }
 
-    frameRef.current = requestAnimationFrame(() => scrollToEnd("auto"));
+    frameRef.current = requestAnimationFrame(() => {
+      if (followingRef.current && !touchActiveRef.current) scrollToEnd("auto");
+    });
     return () => {
       if (frameRef.current) cancelAnimationFrame(frameRef.current);
     };
@@ -704,6 +720,7 @@ export function MessageScroller({
         ? null
         : new ResizeObserver(handleContentLayoutChange);
     resizeObserver?.observe(content);
+    if (viewportRef.current) resizeObserver?.observe(viewportRef.current);
 
     const mutationObserver =
       typeof MutationObserver === "undefined"
@@ -711,7 +728,7 @@ export function MessageScroller({
         : new MutationObserver(handleContentLayoutChange);
     mutationObserver?.observe(content, {
       childList: true,
-      characterData: true,
+      characterData: !resizeObserver,
       subtree: true,
     });
 
@@ -860,45 +877,39 @@ export function MessageScroller({
         onViewportScroll?.(event);
       }}
       onWheel={(event) => {
-        if (event.deltaY < 0) {
+        if (event.deltaY < 0 && !nestedScrollTarget(event.target, event.currentTarget)) {
           markUserScrollAway(600);
         }
         onViewportWheel?.(event);
       }}
       onTouchStart={(event) => {
         touchActiveRef.current = true;
-        touchOriginYRef.current = event.touches[0]?.clientY ?? null;
+        cancelFollowAnimation();
+        touch.start(event);
         onViewportTouchStart?.(event);
       }}
       onTouchMove={(event) => {
-        const y = event.touches[0]?.clientY;
-        if (y !== undefined && touchOriginYRef.current !== null) {
-          // Require an intentional downward drag (>= 18px) to treat as scrolling
-          // up toward history so minor finger jiggles or taps never break live follow.
-          if (y - touchOriginYRef.current >= 18) {
-            markUserScrollAway(1200);
-          }
-        }
+        touch.move(event);
+        onViewportTouchMove?.(event);
       }}
       onTouchEnd={(event) => {
-        touchActiveRef.current = false;
-        touchOriginYRef.current = null;
+        if (!event.touches.length) endTouch();
         onViewportTouchEnd?.(event);
       }}
       onTouchCancel={(event) => {
-        touchActiveRef.current = false;
-        touchOriginYRef.current = null;
+        endTouch();
         onViewportTouchCancel?.(event);
       }}
       onKeyDown={(event) => {
-        if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
+        if (["ArrowUp", "PageUp", "Home"].includes(event.key) && !nestedScrollTarget(event.target, event.currentTarget)) {
           markUserScrollAway(600);
         }
         onViewportKeyDown?.(event);
       }}
       className={cn(
         "h-full overflow-x-hidden overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        atLiveEdge ? "[overflow-anchor:none]" : "[overflow-anchor:auto]",
+        // Chrome can anchor to the growing tail even while a selection has paused follow.
+        busy || atLiveEdge ? "[overflow-anchor:none]" : "[overflow-anchor:auto]",
         navigation === "rail"
           ? "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           : "[scrollbar-gutter:stable]",
@@ -921,8 +932,12 @@ export function MessageScroller({
   );
 
   const jumpToLatest = () => {
+    if (selectingRef.current) window.getSelection()?.removeAllRanges();
+    selectingRef.current = false;
+    userGestureUntilRef.current = 0;
     setFollowing(true);
-    scrollToEnd(reduce || !smooth ? "auto" : "smooth");
+    if (smoothFollow && !reduce) scheduleFollowBottom();
+    else scrollToEnd("auto");
   };
   const showJump = jumpButton && followOutput && !atLiveEdge;
 
@@ -968,17 +983,20 @@ export function MessageScroller({
             exit={reduce ? { opacity: 0, transition: JUMP_OUT } : { opacity: 0, y: 8, scale: 0.95, transition: JUMP_OUT }}
             className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center"
           >
-            <Tooltip content={t("jumpToLatest")} side="top">
-              <button
-                type="button"
-                onClick={jumpToLatest}
-                aria-label={t("jumpToLatest")}
-                // Card fill and the strong border: it floats over messages
-                // that share the background, and must read as a control.
-                className="pointer-events-auto inline-flex size-8 items-center justify-center rounded-full border border-(--color-border-strong) bg-card text-muted-foreground shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)] outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97]"
-              >
-                <ArrowDown aria-hidden="true" className="size-4" />
-              </button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={jumpToLatest}
+                  aria-label={t("jumpToLatest")}
+                  // Card fill and the strong border: it floats over messages
+                  // that share the background, and must read as a control.
+                  className="pointer-events-auto inline-flex size-8 items-center justify-center rounded-full border border-(--color-border-strong) bg-card text-muted-foreground shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)] outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97]"
+                >
+                  <ArrowDown aria-hidden="true" className="size-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">{t("jumpToLatest")}</TooltipContent>
             </Tooltip>
           </motion.div>
         ) : null}

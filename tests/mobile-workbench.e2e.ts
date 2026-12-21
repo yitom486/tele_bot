@@ -9,6 +9,7 @@ import { exerciseFileCitations } from "./mobile-file-citations";
 import { exerciseLargeUpload } from "./mobile-large-upload";
 import { exerciseLoginRenewal } from "./mobile-login-renewal";
 import { exerciseSteering } from "./mobile-steering";
+import { exerciseStreamScroll } from "./mobile-stream-scroll";
 
 async function exerciseWorkspaceImages(page: Page, distDir: string) {
   const h = await createIntegrationHarness({ distDir });
@@ -418,6 +419,9 @@ try {
   const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
   const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
   try {
+    const scrollPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseStreamScroll(scrollPage, distDir);
+    await scrollPage.close();
     const transferPage = await browser.newPage({
       viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
     });

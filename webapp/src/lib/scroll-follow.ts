@@ -1,11 +1,23 @@
-const FOLLOW_TIME_CONSTANT_MS = 34;
+// Exact critically damped spring, in CSS pixels and milliseconds. Carry velocity
+// across new chunks and keep fractional positions even on integer scrollTop engines.
+export function stepFollowSpring(top: number, velocity: number, bottom: number, elapsedMs: number) {
+  const gap = bottom - top;
+  if (gap <= 0.5) return { top: bottom, velocity: 0 };
+  const dt = Math.max(0, elapsedMs);
+  const rate = 0.036;
+  const decay = Math.exp(-rate * dt);
+  const slope = rate * gap - velocity;
+  const remaining = (gap + slope * dt) * decay;
+  if (remaining <= 0.5) return { top: bottom, velocity: 0 };
+  return {
+    top: bottom - remaining,
+    velocity: (velocity + rate * slope * dt) * decay,
+  };
+}
 
-/** Move toward a bottom that may still be growing, with the same timing across refresh rates. */
-export function getNextFollowScrollTop(top: number, bottom: number, elapsedMs: number): number {
-  const remaining = bottom - top;
-  if (remaining <= 2) return bottom;
-  const fraction = -Math.expm1(-Math.max(0, elapsedMs) / FOLLOW_TIME_CONSTANT_MS);
-  return top + Math.min(remaining, Math.max(1, remaining * fraction));
+/** Rubber-band only the excess drag beyond the beginning of a scrollable transcript. */
+export function topPullOffset(drag: number): number {
+  return -42 * Math.expm1(-Math.max(0, drag) / 104);
 }
 
 /**
