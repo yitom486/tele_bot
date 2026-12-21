@@ -659,7 +659,7 @@ export class TurnStreamCoordinator {
   }
 
   async finish(
-    outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean },
+    outcome: { ok: true } | { ok: false; error: string; isCancelled?: boolean; interrupted?: boolean },
   ): Promise<TurnRecord | null> {
     if (this.finished) return null;
     this.finished = true;
@@ -678,7 +678,7 @@ export class TurnStreamCoordinator {
           : "done"
         : outcome.isCancelled || this.cancelledByUser
           ? "stopped"
-          : "error";
+          : outcome.interrupted ? "interrupted" : "error";
 
       const snapshot = this.buildSnapshot(finalPhase, outcome.ok ? undefined : outcome.error);
       const savedTurn = this.persistSnapshot(

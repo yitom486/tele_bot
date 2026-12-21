@@ -727,3 +727,33 @@ test("login resumes a blocked head and missing attachments are never sent as tex
   expect(repo.peekPendingPrompt(id)?.lastError).toBe("attachment");
   db.close();
 });
+
+test("an uncertain Worker receipt is interrupted and never automatically submitted twice", async () => {
+  const db = openBotDatabase(":memory:");
+  const repo = new BotRepository(db);
+  const { id } = repo.createSessionRecord({
+    chatId: 1, threadId: 1, runtimeId: "codex-native", workspaceRoot: "/tmp/ws", title: "uncertain",
+  });
+  const view = createFakeView(id);
+  let attempts = 0;
+  const service = new TurnService({
+    repo, eventBus: new AppEventBus(),
+    runtime: {
+      openOrRestoreSession: async () => ({ ok: true, value: view }),
+      getRuntimeView: () => view,
+      ensureInitialAutoTitle: () => undefined,
+      startDetachedTurn: async () => {
+        attempts++;
+        return { ok: false, error: { code: "WORKER_UNAVAILABLE", message: "receipt lost" } };
+      },
+      subscribeTurn: async () => () => {},
+    } as unknown as AgentRuntimePort,
+  });
+  repo.enqueuePendingPrompt({ sessionId: id, mode: "follow_up", promptText: "once", displayPrompt: "once" });
+  service.recoverOnStartup();
+  await service.waitForDrain(500);
+  service.recoverFromSnapshot([]);
+  expect(attempts).toBe(1);
+  expect(service.listTurns(id)[0]?.phase).toBe("interrupted");
+  db.close();
+});

@@ -202,6 +202,8 @@ sequenceDiagram
 
 `SessionService` 保留用例入口，查询与启动数据、创建、导入、控制和认证分别由 `session-query`、`session-creation`、`session-import`、`session-controls`、`session-auth` 实现。认证同步复用同一控制服务重连与刷新配额。在 ACP 层，`SessionManager` 持有会话注册表，`SessionDiscovery` 管理临时探测客户端、缓存和并发合并，关闭时取消所有探测。配额刷新由 `SessionQuota` 在原会话对象上合并并发请求。
 
+`TurnService` 通过 `TurnRegistry` 管理同一会话的占用、取消和停机等待。提交策略由 `PromptSubmission` 决定，`TurnExecutor` 打开会话并执行，两者复用 `PromptAttachments`。独立 Worker 的交接、订阅与确认由 `TurnRecovery` 管理。提交回执不确定时保留中断记录，等待 Worker 握手核对。
+
 `DurablePromptQueue` 负责持久化队列的读写、去重查询、恢复和交接。启动、提升优先级和正常完成都由 `TurnService` 检查会话是否空闲及服务是否正在停止，再决定是否取出下一条。先发送下一轮的首个 `turn.delta`，再发送 `queue.updated`。原生插队失败时，只有原回合仍在执行才会触发中断。若已换轮，指令按普通追加处理，空闲时直接启动。
 
 排队指令由单个网关调度。SQLite 的 `pending_prompts` 以 `state` 区分 pending、claimed、retry_wait 和 failed。同一会话最多领取一条。领取时生成 `turn_id`，队列列表隐藏领取中的记录。打开会话和处理附件后，`commitPendingClaim` 在同一事务内按会话及领取 ID 删除任务并写入初始 thinking 回合，然后才能向 Agent 提交。运行及中断状态沿用 `turns.phase`。进程内启动或外部 Worker 首次有效握手时释放遗留领取，后续重连不能重置当前领取。已交接的回合只按 ID 接管或标记中断，避免重放可能已生效的操作。
