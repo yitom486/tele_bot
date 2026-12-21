@@ -210,6 +210,8 @@ ACP 连接锁与资源释放由 `SessionConnection` 统一处理，回调交给 
 
 排队指令由单个网关调度。SQLite 的 `pending_prompts` 以 `state` 区分 pending、claimed、retry_wait 和 failed。同一会话最多领取一条。领取时生成 `turn_id`，队列列表隐藏领取中的记录。打开会话和处理附件后，`commitPendingClaim` 在同一事务内按会话及领取 ID 删除任务并写入初始 thinking 回合，然后才能向 Agent 提交。运行及中断状态沿用 `turns.phase`。进程内启动或外部 Worker 首次有效握手时释放遗留领取，后续重连不能重置当前领取。已交接的回合只按 ID 接管或标记中断，避免重放可能已生效的操作。
 
+WebRTC 中继保持单个 Go 包。`main.go` 组装配置、注册表与信令服务，`peer.go` 和 `registry.go` 维护连接生命周期，`ice.go` 与 `signaling.go` 处理网络策略和协商。`datachannel.go` 根据协议交给 HTTP、WebSocket 或上传帧处理器，上传分片复用现有 HTTP 请求缓存与大小限制。
+
 阅读页由 `TurnReaderView` 组装，历史与实时消息合并交给 `useTurnHistory`，断线补读由 `useReaderSync` 处理。`useTurnSubmission` 和 `useTurnQueueActions` 共享同一组提交回执。附件适配器、录音及快捷键分别由 `useComposerAttachments`、`useComposerVoice`、`useComposerShortcuts` 管理，计时更新局限在状态徽标和提示组件内。
 
 Mini App 用 TanStack Query 的提交参数显示待确认的排队、插队和提权操作。临时预览只在当前界面显示，持久化队列以服务端确认为准。HTTP 回执写入时检查提交前记录的会话队列版本和连接快照版本，避免覆盖更新的推送。请求失败时保留后续输入并恢复原草稿和已上传附件。
