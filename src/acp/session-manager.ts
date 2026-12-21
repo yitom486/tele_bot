@@ -3,65 +3,34 @@ import {
   AcpSessionHandle,
   parseAcpConfigOptions,
   supportsCodeMode,
-  type AcpAgentCapabilities,
   type AcpAgentQuota,
   type AcpAvailableCommand,
-  type AcpClientOptions,
   type AcpCompactSessionOptions,
   type AcpConfigOption,
-  type AcpConnectionStatus,
   type AcpDisconnectOptions,
   type AcpForkSessionOptions,
   type AcpHostCapabilities,
-  type AcpListSessionsOptions,
-  type AcpMcpHealthMonitor,
   type AcpPromptContentBlock,
   type AcpRewindSessionOptions,
   type AcpSessionEvent,
-  type AcpSessionModes,
-  type AcpSessionOpenReport,
-  type AcpSessionPage,
-  type AcpSessionRestoreMethod,
-  type AcpSessionRestorePolicy,
   type AcpSteerOptions,
-  type AgentInitializeResponse,
   type AppError,
-  type AppResourceReport,
   type Result,
 } from "@yitom/acp-client";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
-import type {
-  PromptAudioInput,
-  SessionRecord,
-} from "../domain/models";
+import type { PromptAudioInput, SessionRecord } from "../domain/models";
 import { agentRuntime, hostMemoryPressure } from "./session-memory";
 import { SessionResources } from "./session-resources";
-import type {
-  ListLocalSessionsPortResult,
-  McpProviderPort,
-  RawLocalRuntimeSessionItem,
-  SessionRepositoryPort,
-} from "../ports/outbound";
-import type {
-  ContextUsageDto,
-  LocalRuntimeDiscoveryStatusDto,
-  ReviewTargetDto,
-  ThreadGoalDto,
-} from "../shared/contracts";
+import type { ListLocalSessionsPortResult, McpProviderPort, SessionRepositoryPort } from "../ports/outbound";
+import type { ReviewTargetDto, ThreadGoalDto } from "../shared/contracts";
 import {
   acpClientEnvWithGatewaySecretsRemoved,
   isAntigravityRuntimeId,
   isGatewaySecretEnvKey,
   listGatewaySecretKeys,
-  omitGatewaySecretEnv,
   withUnifiedRuntimeAuthEnv,
 } from "../shared/gateway-env";
-import {
-  createSessionPermissionCallbacks,
-  type ApprovalEventSink,
-  type PermissionPromptHandler,
-  type SessionPermissionState,
-} from "./session-permissions";
+import { createSessionPermissionCallbacks } from "./session-permissions";
 import { provisionIsolatedCodexHome } from "./codex-code-mode";
 import {
   applyModelVariantFamilies,
@@ -75,7 +44,6 @@ import {
   probeQuotaCompat,
   probeRuntimeCapabilities,
   setConfigOptionCompat,
-  type NormalizedSessionMeta,
   type RuntimeCapabilities,
 } from "./compatibility";
 import { CodexCompaction } from "./codex-compaction";
@@ -86,117 +54,33 @@ import {
   type NormalizedAgentEvent,
 } from "./event-normalizer";
 import {
-  checkRuntimeAvailability,
   isCodexFamilyRuntime,
   isCodexNativeRuntime,
   resolveRuntimeInfo,
   runtimeSupportsQuota,
 } from "./runtime-catalog";
 
-export interface AcpClientLike {
-  readonly isConnected: boolean;
-  readonly currentStatus: AcpConnectionStatus;
-  readonly initializeResponse: AgentInitializeResponse | null;
-  readonly resourceReport: AppResourceReport | null;
-  readonly capabilities?: AcpAgentCapabilities;
-  capabilitiesFor?(sessionId: string): AcpAgentCapabilities;
-  connect(): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>>;
-  createSession(options?: {
-    resumeSessionId?: string | null;
-    restorePolicy?: AcpSessionRestorePolicy;
-    mcpServers?: unknown[];
-    mcpHealth?: AcpMcpHealthMonitor;
-    codeMode?: "on" | "off";
-    suppressReplayUpdates?: boolean;
-    nativeOptions?: Record<string, unknown>;
-  }): Promise<Result<AcpSessionHandle, AppError>>;
-  closeSession?(sessionId: string): Promise<Result<void, AppError>>;
-  listSessions?(options?: AcpListSessionsOptions): Promise<Result<AcpSessionPage, AppError>>;
-  authenticate?(methodId: string): Promise<Result<void, AppError>>;
-  logout?(): Promise<Result<void, AppError>>;
-  requestAgent?(
-    method: string,
-    params?: Record<string, unknown>,
-  ): Promise<Result<unknown, AppError>>;
-  getQuota(sessionIdOrOptions?: Parameters<AcpClient["getQuota"]>[0]): Promise<AcpAgentQuota | null>;
-  getAvailableCommands(sessionId: string): AcpAvailableCommand[] | undefined;
-  disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void>;
-}
-
-export type QuotaProbe = typeof probeQuotaCompat;
-export type AcpClientFactory = (options: AcpClientOptions) => AcpClientLike;
-
-export type { PermissionPromptRequest } from "./session-permissions";
-
-export interface SessionLifecycleListener {
-  onPermissionPrompt?: PermissionPromptHandler;
-  onAsyncAlert?: (alert: {
-    sessionId: string;
-    kind: "disconnected" | "error" | "quota_warning" | "auth_required" | "session_restore_fallback";
-    message: string;
-    authMethods?: RuntimeCapabilities["authMethods"];
-  }) => void | Promise<void>;
-  onConfigOrMetaChanged?: (sessionId: string) => void | Promise<void>;
-}
-
-export interface TurnEventSink extends ApprovalEventSink {
-  onEvent: (event: NormalizedAgentEvent) => void;
-}
-
-export type ContextUsageInfo = ContextUsageDto;
-
-export interface SessionRuntimeView {
-  record: SessionRecord;
-  runtimeName: string;
-  connectionStatus: AcpConnectionStatus | "idle";
-  isTurnRunning: boolean;
-  capabilities: RuntimeCapabilities;
-  configOptions: AcpConfigOption[];
-  meta: NormalizedSessionMeta;
-  availableCommands: AcpAvailableCommand[];
-  quota: AcpAgentQuota | null;
-  contextUsage: ContextUsageInfo | null;
-  threadGoal?: ThreadGoalDto | null;
-  resourceReport: AppResourceReport | null;
-  lastRestoreMethod?: AcpSessionRestoreMethod;
-  lastOpenReport?: AcpSessionOpenReport;
-  lastActivityAt: number;
-  lastError?: string;
-}
-
-interface LocalProbeResult {
-  items: RawLocalRuntimeSessionItem[];
-  status: LocalRuntimeDiscoveryStatusDto;
-}
-
-interface ManagedSession extends SessionPermissionState {
-  record: SessionRecord;
-  client: AcpClientLike | null;
-  handle: AcpSessionHandle | null;
-  capabilities: RuntimeCapabilities | null;
-  sessionModes?: AcpSessionModes;
-  hasNativeModeConfigOption: boolean;
-  rawConfigOptions: AcpConfigOption[];
-  configOptions: AcpConfigOption[];
-  availableCommands: AcpAvailableCommand[];
-  quota: AcpAgentQuota | null;
-  quotaRefreshInFlight: Promise<AcpAgentQuota | null> | null;
-  contextUsage: ContextUsageInfo | null;
-  threadGoal?: ThreadGoalDto | null;
-  resourceReport: AppResourceReport | null;
-  lastRestoreMethod?: AcpSessionRestoreMethod;
-  lastOpenReport?: AcpSessionOpenReport;
-  lastActivityAt: number;
-  lastError?: string;
-  activeTurnSink: TurnEventSink | null;
-  compaction?: CodexCompaction;
-  handledUpdateRaws: WeakSet<object>;
-  resources: SessionResources | null;
-  connectLock: Promise<Result<SessionRuntimeView, AppError>> | null;
-  intentionalDisconnect: boolean;
-  awaitingAuth: boolean;
-  authRequests: number;
-}
+import type {
+  ContextUsageInfo,
+  AcpClientFactory,
+  ManagedSession,
+  SessionLifecycleListener,
+  QuotaProbe,
+  SessionRuntimeView,
+  TurnEventSink,
+} from "./managed-session";
+import { SessionDiscovery } from "./session-discovery";
+import { SessionQuota } from "./session-quota";
+export type {
+  AcpClientLike,
+  AcpClientFactory,
+  SessionLifecycleListener,
+  QuotaProbe,
+  SessionRuntimeView,
+  TurnEventSink,
+  ContextUsageInfo,
+  PermissionPromptRequest,
+} from "./managed-session";
 
 const INTENTIONAL_DISCONNECT_REASONS =
   /^(idle timeout|archived|manual reconnect|reconnecting|shutdown|closed|connect failed)$/i;
@@ -223,6 +107,8 @@ export class SessionManager {
   private checkingHealth = false;
   private healthTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
+  private readonly discovery: SessionDiscovery;
+  private readonly quota: SessionQuota;
 
   constructor(
     private readonly config: AppConfig,
@@ -231,7 +117,15 @@ export class SessionManager {
     private readonly clientFactory: AcpClientFactory = DEFAULT_ACP_CLIENT_FACTORY,
     private readonly mcpProviders: readonly McpProviderPort[] = [],
     private readonly quotaProbe: QuotaProbe = probeQuotaCompat,
-  ) {}
+  ) {
+    this.discovery = new SessionDiscovery(
+      config,
+      clientFactory,
+      clientFactory === DEFAULT_ACP_CLIENT_FACTORY,
+      this.managed,
+    );
+    this.quota = new SessionQuota(config, repo, listener, quotaProbe);
+  }
 
   startHealthLoop(): void {
     if (this.healthTimer || this.disposed) return;
@@ -462,10 +356,11 @@ export class SessionManager {
         this.repo.appendEventLog({
           sessionId: record.id,
           kind: "acp:warn",
-          summary: `Isolated CODEX_HOME provision failed: ${err instanceof Error ? err.message : String(err)}`.slice(
-            0,
-            400,
-          ),
+          summary:
+            `Isolated CODEX_HOME provision failed: ${err instanceof Error ? err.message : String(err)}`.slice(
+              0,
+              400,
+            ),
         });
       }
     }
@@ -478,19 +373,13 @@ export class SessionManager {
       ? {
           ...(override?.hostCapabilities ?? {}),
           elicitation: {
-            form:
-              override?.hostCapabilities?.elicitation?.form ??
-              Boolean(this.listener.onPermissionPrompt),
-            url:
-              override?.hostCapabilities?.elicitation?.url ??
-              Boolean(this.listener.onPermissionPrompt),
+            form: override?.hostCapabilities?.elicitation?.form ?? Boolean(this.listener.onPermissionPrompt),
+            url: override?.hostCapabilities?.elicitation?.url ?? Boolean(this.listener.onPermissionPrompt),
           },
         }
       : override?.hostCapabilities;
 
-    const mergedExtraEnv = extraCodexEnv
-      ? { ...(override?.env ?? {}), ...extraCodexEnv }
-      : override?.env;
+    const mergedExtraEnv = extraCodexEnv ? { ...(override?.env ?? {}), ...extraCodexEnv } : override?.env;
     const runtimeExtraEnv = withUnifiedRuntimeAuthEnv(record.runtimeId, mergedExtraEnv);
 
     const requestedAcpSessionId = record.acpSessionId;
@@ -527,12 +416,18 @@ export class SessionManager {
           if (resources.closed) return;
           entry.compaction?.notify(notification);
           // suppressReplayUpdates also filters the initial usage snapshot. Publish it only after verifying the ID.
-          if (restoreCodex && !entry.handle && notification.sessionId === requestedAcpSessionId &&
-              notification.method === "thread/tokenUsage/updated") {
-            const usage = notification.params.tokenUsage as {
-              last?: { totalTokens?: unknown };
-              modelContextWindow?: unknown;
-            } | undefined;
+          if (
+            restoreCodex &&
+            !entry.handle &&
+            notification.sessionId === requestedAcpSessionId &&
+            notification.method === "thread/tokenUsage/updated"
+          ) {
+            const usage = notification.params.tokenUsage as
+              | {
+                  last?: { totalTokens?: unknown };
+                  modelContextWindow?: unknown;
+                }
+              | undefined;
             const used = usage?.last?.totalTokens;
             const size = usage?.modelContextWindow;
             if (typeof used === "number" && used >= 0 && typeof size === "number" && size > 0) {
@@ -553,8 +448,7 @@ export class SessionManager {
           }
           if (status === "disconnected" && detail && !this.disposed) {
             const isIntentional =
-              entry.intentionalDisconnect ||
-              INTENTIONAL_DISCONNECT_REASONS.test(detail.trim());
+              entry.intentionalDisconnect || INTENTIONAL_DISCONNECT_REASONS.test(detail.trim());
             if (isIntentional) {
               this.repo.appendEventLog({
                 sessionId: record.id,
@@ -640,10 +534,7 @@ export class SessionManager {
     if (!sessionRes.ok) {
       const formattedError = formatAcpErrorWithGuidance(sessionRes.error);
       entry.lastError = formattedError;
-      if (
-        sessionRes.error.code === "UNAUTHORIZED" ||
-        sessionRes.error.nextAction === "authenticate"
-      ) {
+      if (sessionRes.error.code === "UNAUTHORIZED" || sessionRes.error.nextAction === "authenticate") {
         const preCaps = probeRuntimeCapabilities({
           runtimeId: record.runtimeId,
           initResponse: init,
@@ -672,7 +563,9 @@ export class SessionManager {
     const openReport = handle.openReport;
     if (
       restoreCodex &&
-      (handle.sessionId !== requestedAcpSessionId || handle.restoreMethod === "new" || openReport?.sessionRestored === false)
+      (handle.sessionId !== requestedAcpSessionId ||
+        handle.restoreMethod === "new" ||
+        openReport?.sessionRestored === false)
     ) {
       const message = "Codex 未能恢复原会话，已保留原会话绑定。请稍后重试。";
       entry.lastError = message;
@@ -690,8 +583,7 @@ export class SessionManager {
       : undefined;
     entry.hasNativeModeConfigOption = Boolean(findModeConfigOption(rawHandleOptions));
     this.setEntryConfigOptions(entry, rawHandleOptions);
-    const liveCommands =
-      handle.availableCommands ?? client.getAvailableCommands(handle.sessionId) ?? [];
+    const liveCommands = handle.availableCommands ?? client.getAvailableCommands(handle.sessionId) ?? [];
     if (liveCommands.length > 0) {
       entry.availableCommands = liveCommands;
       this.runtimeCommandsCache.set(record.runtimeId, liveCommands);
@@ -706,13 +598,9 @@ export class SessionManager {
           entry.configOptions.some((o) => o.configId === cfgId) ||
           entry.rawConfigOptions.some((o) => o.configId === cfgId)
         ) {
-          const applied = await setConfigOptionCompat(
-            handle,
-            entry.rawConfigOptions,
-            cfgId,
-            cfgVal,
-            { runtimeId: record.runtimeId },
-          );
+          const applied = await setConfigOptionCompat(handle, entry.rawConfigOptions, cfgId, cfgVal, {
+            runtimeId: record.runtimeId,
+          });
           if (resources.closed) return cancelled;
           if (applied.ok) {
             this.setEntryConfigOptions(entry, applied.updatedOptions);
@@ -724,12 +612,9 @@ export class SessionManager {
     // Best-effort non-blocking quota check with short grace window (never slow down session open)
     const INITIAL_QUOTA_WAIT_MS = 350;
     let initialQuotaTimer: ReturnType<typeof setTimeout> | null = null;
-    const initialQuotaPromise = this.quotaProbe(
-      client,
-      record.runtimeId,
-      handle.sessionId,
-      { env: this.quotaEnvironment(record.runtimeId, runtimeExtraEnv) },
-    ).catch(() => null);
+    const initialQuotaPromise = this.quotaProbe(client, record.runtimeId, handle.sessionId, {
+      env: this.quota.environment(record.runtimeId, runtimeExtraEnv),
+    }).catch(() => null);
 
     const quota = await Promise.race([
       initialQuotaPromise.finally(() => {
@@ -765,8 +650,7 @@ export class SessionManager {
             sessionId: record.id,
             kind: "quota_warning",
             message:
-              lateQuota.message ??
-              `额度预警 (${lateQuota.primaryWindow?.percentLeft ?? 0}% remaining)`,
+              lateQuota.message ?? `额度预警 (${lateQuota.primaryWindow?.percentLeft ?? 0}% remaining)`,
           });
         }
         void this.listener.onConfigOrMetaChanged?.(record.id);
@@ -806,9 +690,7 @@ export class SessionManager {
 
     if (restoreFellBack) {
       const attemptsSummary = openReport?.restoreAttempts?.length
-        ? openReport.restoreAttempts
-            .map((a) => `${a.method}${a.error ? `: ${a.error}` : ""}`)
-            .join("；")
+        ? openReport.restoreAttempts.map((a) => `${a.method}${a.error ? `: ${a.error}` : ""}`).join("；")
         : undefined;
       const fallbackMessage = attemptsSummary
         ? `未能恢复原会话上下文（${attemptsSummary}），已自动开启全新 ACP 会话，之前未落盘的对话记忆不会延续。`
@@ -963,11 +845,7 @@ export class SessionManager {
                 ? u.inputTokens + (typeof u.outputTokens === "number" ? u.outputTokens : 0)
                 : undefined;
       const size =
-        typeof u.size === "number"
-          ? u.size
-          : typeof u.maxTokens === "number"
-            ? u.maxTokens
-            : undefined;
+        typeof u.size === "number" ? u.size : typeof u.maxTokens === "number" ? u.maxTokens : undefined;
       if (used !== undefined) {
         entry.contextUsage = {
           used,
@@ -976,13 +854,16 @@ export class SessionManager {
           ...(typeof u.inputTokens === "number" ? { inputTokens: u.inputTokens } : {}),
           ...(typeof u.outputTokens === "number" ? { outputTokens: u.outputTokens } : {}),
           ...(typeof u.cachedReadTokens === "number" ? { cachedReadTokens: u.cachedReadTokens } : {}),
-          ...(typeof u.cachedWriteTokens === "number"
-            ? { cachedWriteTokens: u.cachedWriteTokens }
-            : {}),
+          ...(typeof u.cachedWriteTokens === "number" ? { cachedWriteTokens: u.cachedWriteTokens } : {}),
           ...(typeof u.costUsd === "number" ? { costUsd: u.costUsd } : {}),
         };
         // Native token usage can arrive after the resume RPC and its snapshot.
-        if (entry.handle && !entry.activeTurnSink && !entry.compaction && isCodexNativeRuntime(entry.record.runtimeId)) {
+        if (
+          entry.handle &&
+          !entry.activeTurnSink &&
+          !entry.compaction &&
+          isCodexNativeRuntime(entry.record.runtimeId)
+        ) {
           void this.listener.onConfigOrMetaChanged?.(entry.record.id);
         }
       }
@@ -1027,7 +908,10 @@ export class SessionManager {
       return { ok: false, error: { code: "INVALID_STATE", message: "正在压缩上下文，请稍后再发送。" } };
     }
     if (entry.activeTurnSink) {
-      return { ok: false, error: { code: "INVALID_STATE", message: "当前会话正在生成中，请先停止或等待完成" } };
+      return {
+        ok: false,
+        error: { code: "INVALID_STATE", message: "当前会话正在生成中，请先停止或等待完成" },
+      };
     }
 
     const resources = entry.resources;
@@ -1100,9 +984,11 @@ export class SessionManager {
         error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持原生中途插队 (steer)" },
       };
     }
-    const maybeSteer = (entry.handle as AcpSessionHandle & {
-      steer?: (text: string, opts?: AcpSteerOptions) => Promise<Result<unknown, AppError>>;
-    }).steer;
+    const maybeSteer = (
+      entry.handle as AcpSessionHandle & {
+        steer?: (text: string, opts?: AcpSteerOptions) => Promise<Result<unknown, AppError>>;
+      }
+    ).steer;
     if (typeof maybeSteer !== "function") {
       return {
         ok: false,
@@ -1154,9 +1040,11 @@ export class SessionManager {
         error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持主动压缩上下文 (compact)" },
       };
     }
-    const maybeCompact = (entry.handle as AcpSessionHandle & {
-      compact?: (opts?: AcpCompactSessionOptions) => Promise<Result<unknown, AppError>>;
-    }).compact;
+    const maybeCompact = (
+      entry.handle as AcpSessionHandle & {
+        compact?: (opts?: AcpCompactSessionOptions) => Promise<Result<unknown, AppError>>;
+      }
+    ).compact;
     if (typeof maybeCompact !== "function") {
       return {
         ok: false,
@@ -1217,9 +1105,11 @@ export class SessionManager {
         error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持回退轮次 (rewind)" },
       };
     }
-    const maybeRewind = (entry.handle as AcpSessionHandle & {
-      rewind?: (opts?: AcpRewindSessionOptions) => Promise<Result<unknown, AppError>>;
-    }).rewind;
+    const maybeRewind = (
+      entry.handle as AcpSessionHandle & {
+        rewind?: (opts?: AcpRewindSessionOptions) => Promise<Result<unknown, AppError>>;
+      }
+    ).rewind;
     if (typeof maybeRewind !== "function") {
       return {
         ok: false,
@@ -1260,9 +1150,11 @@ export class SessionManager {
         error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持会话分叉 (fork)" },
       };
     }
-    const maybeFork = (entry.handle as AcpSessionHandle & {
-      fork?: (opts?: AcpForkSessionOptions) => Promise<Result<AcpSessionHandle, AppError>>;
-    }).fork;
+    const maybeFork = (
+      entry.handle as AcpSessionHandle & {
+        fork?: (opts?: AcpForkSessionOptions) => Promise<Result<AcpSessionHandle, AppError>>;
+      }
+    ).fork;
     if (typeof maybeFork !== "function") {
       return {
         ok: false,
@@ -1405,10 +1297,7 @@ export class SessionManager {
     return { ok: true, value: { cleared: Boolean(payload?.cleared ?? true) } };
   }
 
-  async startCodeReview(
-    sessionId: string,
-    target: ReviewTargetDto,
-  ): Promise<Result<unknown, AppError>> {
+  async startCodeReview(sessionId: string, target: ReviewTargetDto): Promise<Result<unknown, AppError>> {
     const openRes = await this.openOrRestoreSession(sessionId);
     if (!openRes.ok) return openRes;
 
@@ -1424,9 +1313,7 @@ export class SessionManager {
     }
     entry.lastActivityAt = Date.now();
     const rpcTarget =
-      target.type === "commit"
-        ? { type: "commit", sha: target.sha, title: target.title ?? null }
-        : target;
+      target.type === "commit" ? { type: "commit", sha: target.sha, title: target.title ?? null } : target;
     const res = await entry.client.requestAgent("review/start", {
       threadId: entry.handle.sessionId,
       target: rpcTarget,
@@ -1500,10 +1387,7 @@ export class SessionManager {
     return { ok: true, value: this.getRuntimeView(sessionId)! };
   }
 
-  async setSessionMode(
-    sessionId: string,
-    modeId: string,
-  ): Promise<Result<SessionRuntimeView, AppError>> {
+  async setSessionMode(sessionId: string, modeId: string): Promise<Result<SessionRuntimeView, AppError>> {
     const openRes = await this.openOrRestoreSession(sessionId);
     if (!openRes.ok) return openRes;
 
@@ -1512,9 +1396,11 @@ export class SessionManager {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
     }
 
-    const maybeSetMode = (entry.handle as AcpSessionHandle & {
-      setMode?: (id: string) => Promise<Result<unknown, AppError>>;
-    }).setMode;
+    const maybeSetMode = (
+      entry.handle as AcpSessionHandle & {
+        setMode?: (id: string) => Promise<Result<unknown, AppError>>;
+      }
+    ).setMode;
     if (typeof maybeSetMode !== "function") {
       return { ok: false, error: { code: "ACP_UNSUPPORTED", message: "当前会话不支持切换模式" } };
     }
@@ -1534,9 +1420,7 @@ export class SessionManager {
     const hasModeOpt = baseOptions.some((opt) => opt.category === "mode" || opt.configId === "mode");
     const updatedRaw = hasModeOpt
       ? baseOptions.map((opt) =>
-          opt.category === "mode" || opt.configId === "mode"
-            ? { ...opt, currentValue: modeId }
-            : opt,
+          opt.category === "mode" || opt.configId === "mode" ? { ...opt, currentValue: modeId } : opt,
         )
       : baseOptions;
     if (hasModeOpt || entry.sessionModes) {
@@ -1597,73 +1481,9 @@ export class SessionManager {
     }
   }
 
-  private quotaEnvironment(
-    runtimeId: string,
-    extraEnv: NodeJS.ProcessEnv | undefined = this.config.runtimes.overrides[runtimeId]?.env,
-  ): NodeJS.ProcessEnv {
-    const env = omitGatewaySecretEnv({
-      ...process.env,
-      ...withUnifiedRuntimeAuthEnv(runtimeId, extraEnv),
-    });
-    // Honor per-runtime isolation before falling back to the host CLI.
-    const command = this.config.runtimes.overrides[runtimeId]?.command;
-    if (isAntigravityRuntimeId(runtimeId) && command) {
-      env.AGY_PATH = extraEnv?.AGY_PATH?.trim() || command;
-    }
-    return env;
-  }
-
   async refreshQuota(sessionId: string): Promise<AcpAgentQuota | null> {
-    const dbRecord = this.repo.getSessionById(sessionId);
-    if (!dbRecord) return null;
-    const entry = this.getOrCreateManaged(dbRecord);
-
-    if (entry.quotaRefreshInFlight) {
-      return entry.quotaRefreshInFlight;
-    }
-
-    const task = (async () => {
-      const q = await this.quotaProbe(
-        entry.client,
-        dbRecord.runtimeId,
-        entry.handle?.sessionId,
-        { force: true, env: this.quotaEnvironment(dbRecord.runtimeId) },
-      );
-      if (!q) {
-        console.warn(
-          `[acp] quota probe returned null runtime=${dbRecord.runtimeId} connected=${Boolean(entry.client?.isConnected)}`,
-        );
-      } else if (q.status === "unavailable" || q.status === "unauthorized") {
-        console.warn(
-          `[acp] quota ${q.status} runtime=${dbRecord.runtimeId}: ${q.message ?? "no message"}`,
-        );
-      }
-      if (q) {
-        entry.quota = q;
-        if (entry.capabilities && !entry.capabilities.supportsQuota) {
-          entry.capabilities = { ...entry.capabilities, supportsQuota: true };
-          this.repo.updateSessionRecord(sessionId, {
-            capabilitiesJson: JSON.stringify(entry.capabilities),
-          });
-        }
-        if (q.status === "warning" || q.status === "exhausted") {
-          void this.listener.onAsyncAlert?.({
-            sessionId,
-            kind: "quota_warning",
-            message: q.message ?? `额度预警 (${q.primaryWindow?.percentLeft ?? 0}% remaining)`,
-          });
-        }
-        return q;
-      }
-      return entry.quota;
-    })().finally(() => {
-      if (entry.quotaRefreshInFlight === task) {
-        entry.quotaRefreshInFlight = null;
-      }
-    });
-
-    entry.quotaRefreshInFlight = task;
-    return task;
+    const record = this.repo.getSessionById(sessionId);
+    return record ? this.quota.refresh(this.getOrCreateManaged(record)) : null;
   }
 
   async authenticate(sessionId: string, methodId: string): Promise<Result<void, AppError>> {
@@ -1716,10 +1536,7 @@ export class SessionManager {
     return snapshots;
   }
 
-  async invalidateRuntimeAuth(
-    runtimeId: string,
-    options?: { reason?: string },
-  ): Promise<string[]> {
+  async invalidateRuntimeAuth(runtimeId: string, options?: { reason?: string }): Promise<string[]> {
     const affected: string[] = [];
     const targetIsAgy = isAntigravityRuntimeId(runtimeId);
     for (const [sessionId, entry] of this.managed) {
@@ -1798,7 +1615,9 @@ export class SessionManager {
     try {
       const now = sample?.now ?? Date.now();
       const { idleTimeoutMs, pressureIdleTimeoutMs } = this.config.session;
-      const pressure = pressureIdleTimeoutMs > 0 && pressureIdleTimeoutMs < idleTimeoutMs &&
+      const pressure =
+        pressureIdleTimeoutMs > 0 &&
+        pressureIdleTimeoutMs < idleTimeoutMs &&
         (sample?.pressure ?? hostMemoryPressure());
       const entries = [...this.managed.values()];
       if (pressure) entries.sort((a, b) => a.lastActivityAt - b.lastActivityAt);
@@ -1807,8 +1626,15 @@ export class SessionManager {
         if (this.disposed) return;
         const sessionId = entry.record.id;
         if (this.managed.get(sessionId) !== entry || entry.connectLock || !entry.client) continue;
-        if (entry.activeTurnSink || entry.compaction || entry.pendingPermissions.size ||
-            entry.pendingElicitations.size || entry.quotaRefreshInFlight || entry.authRequests) continue;
+        if (
+          entry.activeTurnSink ||
+          entry.compaction ||
+          entry.pendingPermissions.size ||
+          entry.pendingElicitations.size ||
+          entry.quotaRefreshInFlight ||
+          entry.authRequests
+        )
+          continue;
         if (!entry.client.isConnected) {
           if (entry.client.currentStatus === "connecting") continue;
           await this.releaseConnection(entry, "closed");
@@ -1824,15 +1650,23 @@ export class SessionManager {
 
         const idleMs = now - entry.lastActivityAt;
         const expired = idleMs >= idleTimeoutMs;
-        const eligible = pressure && !reclaimed && idleMs >= pressureIdleTimeoutMs &&
-          entry.record.acpSessionId && (entry.capabilities?.supportsResume || entry.capabilities?.supportsLoad);
+        const eligible =
+          pressure &&
+          !reclaimed &&
+          idleMs >= pressureIdleTimeoutMs &&
+          entry.record.acpSessionId &&
+          (entry.capabilities?.supportsResume || entry.capabilities?.supportsLoad);
         if (!expired && !eligible) continue;
         if (this.repo.listPendingPrompts(sessionId).length) continue;
         // No await between the last busy check and detaching this connection.
         await this.releaseConnection(entry, "idle timeout", { keepProcessWarm: false });
         reclaimed = true;
         if (!expired) {
-          this.repo.appendEventLog({ sessionId, kind: "memory_pressure_idle", summary: "Released idle ACP connection under memory pressure" });
+          this.repo.appendEventLog({
+            sessionId,
+            kind: "memory_pressure_idle",
+            summary: "Released idle ACP connection under memory pressure",
+          });
         }
         void this.listener.onConfigOrMetaChanged?.(sessionId);
       }
@@ -1841,281 +1675,22 @@ export class SessionManager {
     }
   }
 
-  private readonly localSessionsCache = new Map<string, LocalProbeResult & { expiresAt: number }>();
-  private readonly localProbes = new Map<string, {
-    result: Promise<LocalProbeResult>;
-    stop: (reason: string) => Promise<void>;
-  }>();
-
-  async listLocalSessions(options: {
-    runtimeId?: string;
-    cwd?: string;
-    cwds?: string[];
-    limitPerRuntime?: number;
-    forceRefresh?: boolean;
-  } = {}): Promise<ListLocalSessionsPortResult> {
-    if (this.disposed) return { items: [], runtimes: [] };
-    const now = Date.now();
-    for (const [key, cached] of this.localSessionsCache) {
-      if (cached.expiresAt <= now) this.localSessionsCache.delete(key);
-    }
-    const queryCwds = options.cwd
-      ? [options.cwd]
-      : [...new Set((options.cwds ?? []).filter(Boolean))].slice(0, 6);
-    const rawTargetRuntimeIds = options.runtimeId
-      ? [options.runtimeId]
-      : [...new Set(this.config.runtimes.enabled)];
-    // Codex ACP and Codex Native read the same local ~/.codex store; avoid slow duplicate bunx probing.
-    const targetRuntimeIds =
-      !options.runtimeId && rawTargetRuntimeIds.includes("codex-native")
-        ? rawTargetRuntimeIds.filter((id) => id !== "codex-acp")
-        : rawTargetRuntimeIds;
-    const limitPerRuntime = Math.min(Math.max(options.limitPerRuntime ?? 30, 1), 100);
-    const isSingleRuntime = targetRuntimeIds.length === 1;
-    const probeTimeoutMs = isSingleRuntime ? 10_000 : 6_000;
-    const CACHE_TTL_MS = 30_000;
-
-    const probeOneRuntime = async (runtimeId: string): Promise<LocalProbeResult> => {
-      const runtimeInfo = resolveRuntimeInfo(runtimeId, this.config.runtimes.overrides[runtimeId]);
-      const runtimeName = runtimeInfo?.name ?? runtimeId;
-      if (!runtimeInfo) {
-        return {
-          items: [],
-          status: { runtimeId, runtimeName, status: "unavailable", count: 0, error: "未知运行时" },
-        };
-      }
-
-      const cacheKey = JSON.stringify([runtimeId, options.cwd, queryCwds, limitPerRuntime]);
-      const probeKey = JSON.stringify([cacheKey, probeTimeoutMs]);
-      const pending = this.localProbes.get(probeKey);
-      if (pending) return pending.result;
-      if (!options.forceRefresh) {
-        const cached = this.localSessionsCache.get(cacheKey);
-        if (cached && Date.now() < cached.expiresAt) {
-          return { items: cached.items, status: cached.status };
-        }
-      }
-
-      // Reuse an existing connected client for this runtime when available (zero-spawn fast path),
-      // unless no client is connected yet and local binary/auth probe says unavailable.
-      let reusableClient: AcpClientLike | null = null;
-      for (const managed of this.managed.values()) {
-        if (
-          managed.record.runtimeId === runtimeId &&
-          managed.client?.isConnected &&
-          typeof managed.client.listSessions === "function"
-        ) {
-          reusableClient = managed.client;
-          break;
-        }
-      }
-
-      if (!reusableClient && this.clientFactory === DEFAULT_ACP_CLIENT_FACTORY) {
-        const avail = checkRuntimeAvailability(runtimeId, this.config);
-        if (!avail?.commandFound) {
-          return {
-            items: [],
-            status: {
-              runtimeId,
-              runtimeName,
-              status: "unavailable",
-              count: 0,
-              error: "未安装本地 CLI",
-            },
-          };
-        }
-      }
-
-      let tempClient: AcpClientLike | null = null;
-      let stopped = false;
-      let closing: Promise<void> | undefined;
-      const closeTemporary = async (reason: string) => {
-        if (tempClient) {
-          closing ??= tempClient.disconnect(reason).catch(() => undefined);
-          await closing;
-        }
-      };
-      const runProbe = async (): Promise<LocalProbeResult> => {
-        try {
-          let client = reusableClient;
-          if (!client) {
-            const override = this.config.runtimes.overrides[runtimeId];
-            const probeCwd =
-              queryCwds[0] ?? this.config.workspaces.defaultWorkspace;
-            const probeRuntimeEnv = withUnifiedRuntimeAuthEnv(runtimeId, override?.env);
-            tempClient = this.clientFactory({
-              runtime: runtimeInfo,
-              workspaceRoot: probeCwd,
-              processScopeKey: `tele_bot:list:${runtimeId}:${crypto.randomUUID().slice(0, 8)}`,
-              dataDir: this.config.session.dataDir,
-              clientInfo: { name: "tele_bot", version: "0.1.0" },
-              proxy: override?.proxy,
-              env: acpClientEnvWithGatewaySecretsRemoved(probeRuntimeEnv, process.env),
-              requestTimeoutMs: probeTimeoutMs,
-            });
-            const connectRes = await tempClient.connect();
-            if (stopped) {
-              // A connect can finish after an earlier disconnect found no running process.
-              await closing;
-              if (tempClient.isConnected) await tempClient.disconnect("closed").catch(() => undefined);
-              return cancelled;
-            }
-            if (!connectRes.ok) {
-              return {
-                items: [],
-                status: {
-                  runtimeId,
-                  runtimeName,
-                  status: "error",
-                  count: 0,
-                  error: connectRes.error.message,
-                },
-              };
-            }
-            client = tempClient;
-          }
-
-          if (typeof client.listSessions !== "function") {
-            return {
-              items: [],
-              status: { runtimeId, runtimeName, status: "unsupported", count: 0 },
-            };
-          }
-
-          const deduped = new Map<string, RawLocalRuntimeSessionItem>();
-          const collectPage = (page: AcpSessionPage, fallbackCwd: string) => {
-            for (const s of page.sessions ?? []) {
-              if (!s?.sessionId) continue;
-              if (deduped.has(s.sessionId)) continue;
-              deduped.set(s.sessionId, {
-                runtimeId,
-                runtimeName,
-                acpSessionId: s.sessionId,
-                cwd: s.cwd || fallbackCwd,
-                title: s.title ?? null,
-                updatedAt: s.updatedAt ?? null,
-              });
-            }
-          };
-
-          if (options.cwd) {
-            const listed = await client.listSessions({ cwd: options.cwd });
-            if (!listed.ok) {
-              const unsupported = listed.error.code === "ACP_UNSUPPORTED";
-              return {
-                items: [],
-                status: {
-                  runtimeId,
-                  runtimeName,
-                  status: unsupported ? "unsupported" : "error",
-                  count: 0,
-                  ...(unsupported ? {} : { error: listed.error.message }),
-                },
-              };
-            }
-            collectPage(listed.value, options.cwd);
-          } else {
-            const globalRes = await client.listSessions({});
-            if (globalRes.ok) {
-              collectPage(globalRes.value, this.config.workspaces.defaultWorkspace);
-            } else if (globalRes.error.code === "ACP_UNSUPPORTED") {
-              return {
-                items: [],
-                status: { runtimeId, runtimeName, status: "unsupported", count: 0 },
-              };
-            }
-
-            if (deduped.size === 0 && queryCwds.length > 0) {
-              let lastErr: string | undefined = globalRes.ok ? undefined : globalRes.error.message;
-              let anyOk = globalRes.ok;
-              for (const dir of queryCwds) {
-                if (stopped) break;
-                const res = await client.listSessions({ cwd: dir });
-                if (res.ok) {
-                  anyOk = true;
-                  collectPage(res.value, dir);
-                } else if (res.error.code === "ACP_UNSUPPORTED") {
-                  return {
-                    items: [],
-                    status: { runtimeId, runtimeName, status: "unsupported", count: 0 },
-                  };
-                } else {
-                  lastErr = res.error.message;
-                }
-              }
-              if (!anyOk && lastErr) {
-                return {
-                  items: [],
-                  status: { runtimeId, runtimeName, status: "error", count: 0, error: lastErr },
-                };
-              }
-            }
-          }
-
-          const items = [...deduped.values()].slice(0, limitPerRuntime);
-          return {
-            items,
-            status: { runtimeId, runtimeName, status: "ok", count: items.length },
-          };
-        } catch (err) {
-          return {
-            items: [],
-            status: {
-              runtimeId,
-              runtimeName,
-              status: "error",
-              count: 0,
-              error: err instanceof Error ? err.message : String(err),
-            },
-          };
-        } finally {
-          await closeTemporary("listSessions complete");
-        }
-      };
-
-      const cancelled: LocalProbeResult = {
-        items: [],
-        status: { runtimeId, runtimeName, status: "error", count: 0, error: "探测已取消" },
-      };
-      const cancellation = Promise.withResolvers<LocalProbeResult>();
-      const stop = (reason: string) => {
-        stopped = true;
-        if (reason === "listSessions timeout") {
-          cancelled.status.error = `探测超时 (${Math.round(probeTimeoutMs / 1000)}s)`;
-        }
-        cancellation.resolve(cancelled);
-        return closeTemporary(reason);
-      };
-      const timer = setTimeout(() => void stop("listSessions timeout"), probeTimeoutMs);
-      timer.unref?.();
-      const result = Promise.race([runProbe(), cancellation.promise])
-        .then((value) => {
-          if (stopped || this.disposed) return cancelled;
-          if (value.status.status === "ok") {
-            this.localSessionsCache.set(cacheKey, { ...value, expiresAt: Date.now() + CACHE_TTL_MS });
-          }
-          return value;
-        })
-        .finally(() => {
-          clearTimeout(timer);
-          this.localProbes.delete(probeKey);
-        });
-      this.localProbes.set(probeKey, { result, stop });
-      return result;
-    };
-
-    const settled = await Promise.all(targetRuntimeIds.map((id) => probeOneRuntime(id)));
-    return {
-      items: settled.flatMap((r) => r.items),
-      runtimes: settled.map((r) => r.status),
-    };
+  async listLocalSessions(
+    options: {
+      runtimeId?: string;
+      cwd?: string;
+      cwds?: string[];
+      limitPerRuntime?: number;
+      forceRefresh?: boolean;
+    } = {},
+  ): Promise<ListLocalSessionsPortResult> {
+    return this.discovery.listLocalSessions(options);
   }
 
   async disposeAll(): Promise<void> {
     this.disposed = true;
     this.stopHealthLoop();
-    this.localSessionsCache.clear();
-    const tasks = [...this.localProbes.values()].map((probe) => probe.stop("shutdown"));
+    const tasks = [this.discovery.dispose()];
     for (const sessionId of this.managed.keys()) {
       tasks.push(this.disconnectSession(sessionId, "shutdown"));
     }
