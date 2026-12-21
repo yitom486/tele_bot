@@ -200,6 +200,8 @@ sequenceDiagram
 - 已绑定的 Codex 原生线程用 `restore-only` 和 `excludeTurns: true` 恢复，历史消息从 SQLite 分页读取。恢复失败或返回不同的线程时保留原绑定，避免长历史响应超过传输层单行上限后误建新会话。
 - 手动压缩期间，同一连接拒绝重复压缩和新提示。Worker 等待该线程的压缩结果，收到启动回执时不记成功。完成后先推送用量快照，再返回请求结果。断开或超时会提示用户检查状态。
 
+ACP 连接锁与资源释放由 `SessionConnection` 统一处理，回调交给 `SessionEvents`。提示词、取消和插队由 `SessionPrompts` 处理，运行时控制由 `AcpSessionControls` 处理。`SessionHealth` 通过同一连接释放路径回收空闲资源，检查队列时包含已领取但尚未交接的任务。
+
 `SessionService` 保留用例入口，查询与启动数据、创建、导入、控制和认证分别由 `session-query`、`session-creation`、`session-import`、`session-controls`、`session-auth` 实现。认证同步复用同一控制服务重连与刷新配额。在 ACP 层，`SessionManager` 持有会话注册表，`SessionDiscovery` 管理临时探测客户端、缓存和并发合并，关闭时取消所有探测。配额刷新由 `SessionQuota` 在原会话对象上合并并发请求。
 
 `TurnService` 通过 `TurnRegistry` 管理同一会话的占用、取消和停机等待。提交策略由 `PromptSubmission` 决定，`TurnExecutor` 打开会话并执行，两者复用 `PromptAttachments`。独立 Worker 的交接、订阅与确认由 `TurnRecovery` 管理。提交回执不确定时保留中断记录，等待 Worker 握手核对。
