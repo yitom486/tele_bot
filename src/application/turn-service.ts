@@ -173,6 +173,7 @@ export class TurnService implements TurnUseCases {
   }
 
   cancelTurn(sessionId: string): Promise<void> {
+    this.queue.pause(sessionId);
     return this.registry.cancelTurn(sessionId);
   }
 

@@ -757,3 +757,83 @@ test("an uncertain Worker receipt is interrupted and never automatically submitt
   expect(service.listTurns(id)[0]?.phase).toBe("interrupted");
   db.close();
 });
+
+test("stop during retry wait persists across restarts and manual promotion resumes once", async () => {
+  const db = openBotDatabase(":memory:");
+  const repo = new BotRepository(db);
+  const { id } = repo.createSessionRecord({
+    chatId: 1, threadId: 1, runtimeId: "codex-native", workspaceRoot: "/tmp/ws", title: "stop retry",
+  });
+  const view = createFakeView(id);
+  let attempts = 0;
+  const runtime = {
+    openOrRestoreSession: async () => ++attempts === 1
+      ? { ok: false, error: { code: "OFFLINE", message: "offline" } }
+      : { ok: true, value: view },
+    getRuntimeView: () => view,
+    ensureInitialAutoTitle: () => undefined,
+    cancelTurn: async () => ({ ok: true }),
+    sendPrompt: async () => ({ ok: true }),
+  } as unknown as AgentRuntimePort;
+  const { record } = repo.enqueuePendingPrompt({ sessionId: id, mode: "follow_up", promptText: "recover", displayPrompt: "recover" });
+  const first = new TurnService({ repo, eventBus: new AppEventBus(), runtime });
+  first.recoverOnStartup();
+  await first.waitForDrain(500);
+  expect(first.listQueuedPrompts(id)[0]?.status).toBe("retry_wait");
+  await first.cancelTurn(id);
+  first.beginDrain();
+  expect(repo.peekPendingPrompt(id)?.nextAttemptAt).toBeNull();
+  const second = new TurnService({ repo, eventBus: new AppEventBus(), runtime });
+  second.recoverOnStartup();
+  expect(attempts).toBe(1);
+  await second.promoteQueuedPrompt(id, record.id);
+  await second.waitForDrain(500);
+  expect(attempts).toBe(2);
+  expect(second.listTurns(id).map(turn => turn.phase)).toEqual(["done"]);
+  db.close();
+});
+
+test("automatic retry after an offline open sends exactly once and preserves FIFO", async () => {
+  const db = openBotDatabase(":memory:");
+  const repo = new BotRepository(db);
+  const { id } = repo.createSessionRecord({
+    chatId: 1, threadId: 1, runtimeId: "codex-native", workspaceRoot: "/tmp/ws", title: "retry order",
+  });
+  const view = createFakeView(id);
+  let attempts = 0;
+  const sent: string[] = [];
+  const done = Promise.withResolvers<void>();
+  const service = new TurnService({
+    repo, eventBus: new AppEventBus(),
+    runtime: {
+      openOrRestoreSession: async () => ++attempts === 1
+        ? { ok: false, error: { code: "OFFLINE", message: "offline" } }
+        : { ok: true, value: view },
+      getRuntimeView: () => view,
+      ensureInitialAutoTitle: () => undefined,
+      sendPrompt: async (_id: string, prompt: string) => {
+        sent.push(prompt);
+        if (sent.length === 2) done.resolve();
+        return { ok: true };
+      },
+    } as unknown as AgentRuntimePort,
+  });
+  try {
+    for (const text of ["first", "second"]) {
+      repo.enqueuePendingPrompt({ sessionId: id, mode: "follow_up", promptText: text, displayPrompt: text });
+    }
+    service.recoverOnStartup();
+    await service.waitForDrain(500);
+    expect(repo.peekPendingPrompt(id)?.state).toBe("retry_wait");
+    service.recoverFromSnapshot([]);
+    expect(attempts).toBe(1);
+    await done.promise;
+    await service.waitForDrain(500);
+    expect(sent).toEqual(["first", "second"]);
+    expect(attempts).toBe(3);
+    expect(service.listQueuedPrompts(id)).toEqual([]);
+  } finally {
+    service.beginDrain();
+    db.close();
+  }
+});

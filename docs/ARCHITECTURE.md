@@ -208,7 +208,7 @@ ACP 连接锁与资源释放由 `SessionConnection` 统一处理，回调交给 
 
 `DurablePromptQueue` 负责持久化队列的读写、去重查询、恢复和交接。启动、提升优先级和正常完成都由 `TurnService` 检查会话是否空闲及服务是否正在停止，再决定是否取出下一条。先发送下一轮的首个 `turn.delta`，再发送 `queue.updated`。原生插队失败时，只有原回合仍在执行才会触发中断。若已换轮，指令按普通追加处理，空闲时直接启动。
 
-排队指令由单个网关调度。SQLite 的 `pending_prompts` 以 `state` 区分 pending、claimed、retry_wait 和 failed。同一会话最多领取一条。领取时生成 `turn_id`，队列列表隐藏领取中的记录。打开会话和处理附件后，`commitPendingClaim` 在同一事务内按会话及领取 ID 删除任务并写入初始 thinking 回合，然后才能向 Agent 提交。运行及中断状态沿用 `turns.phase`。进程内启动或外部 Worker 首次有效握手时释放遗留领取，后续重连不能重置当前领取。已交接的回合只按 ID 接管或标记中断，避免重放可能已生效的操作。
+排队指令由单个网关调度。SQLite 的 `pending_prompts` 以 `state` 区分 pending、claimed、retry_wait 和 failed。同一会话最多领取一条。领取时生成 `turn_id`，队列列表隐藏领取中的记录。打开会话和处理附件后，`commitPendingClaim` 在同一事务内按会话及领取 ID 删除任务并写入初始 thinking 回合，然后才能向 Agent 提交。运行及中断状态沿用 `turns.phase`。进程内启动或外部 Worker 首次有效握手时释放遗留领取，后续重连不能重置当前领取。停止时取消重试定时器并将待重试任务持久化为手动恢复状态。已交接的回合只按 ID 接管或标记中断，避免重放可能已生效的操作。
 
 WebRTC 中继保持单个 Go 包。`main.go` 组装配置、注册表与信令服务，`peer.go` 和 `registry.go` 维护连接生命周期，`ice.go` 与 `signaling.go` 处理网络策略和协商。`datachannel.go` 根据协议交给 HTTP、WebSocket 或上传帧处理器，上传分片复用现有 HTTP 请求缓存与大小限制。
 

@@ -910,6 +910,14 @@ export class BotRepository implements SessionRepositoryPort {
     ).run(retryAt === null ? "failed" : "retry_wait", error, retryAt, Date.now(), turnId);
   }
 
+  pausePendingRetries(sessionId: string): boolean {
+    return this.db.query(
+      `UPDATE pending_prompts SET state = 'failed', last_error = 'stopped', next_attempt_at = NULL,
+       claimed_at = NULL, turn_id = NULL, updated_at = ?
+       WHERE session_id = ? AND (state IN ('retry_wait', 'claimed') OR last_error = 'auth')`,
+    ).run(Date.now(), sessionId).changes > 0;
+  }
+
   resumeAuthPrompt(sessionId: string): boolean {
     return this.db.query(
       `UPDATE pending_prompts SET state = 'pending', attempt_count = 0, updated_at = ?, last_error = NULL
@@ -944,7 +952,9 @@ export class BotRepository implements SessionRepositoryPort {
       const nextPriority = Math.max(0, maxRow?.max_p ?? 0) + 1;
       this.db
         .query(
-          "UPDATE pending_prompts SET state = 'pending', last_error = NULL, attempt_count = 0, next_attempt_at = NULL, updated_at = ?, mode = 'steer', priority = ? WHERE session_id = ? AND id = ? AND state != 'claimed'",
+          `UPDATE pending_prompts SET state = 'pending', last_error = NULL, attempt_count = 0,
+           next_attempt_at = NULL, updated_at = ?, mode = 'steer', priority = ?
+           WHERE session_id = ? AND id = ? AND state != 'claimed'`,
         )
         .run(Date.now(), nextPriority, sessionId, queueId);
       const updated = this.db

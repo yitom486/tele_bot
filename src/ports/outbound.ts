@@ -132,6 +132,7 @@ export interface SessionRepositoryPort {
   recoverPendingClaims(): void;
   failPendingClaim(turnId: string, error: PromptFailure, retryAt: number | null): void;
   commitPendingClaim(turn: SaveTurnInput & { id: string }, maxPerSession: number): boolean;
+  pausePendingRetries(sessionId: string): boolean;
   resumeAuthPrompt(sessionId: string): boolean;
   promotePendingPrompt(sessionId: string, queueId: string): PendingPromptRecord | null;
   deletePendingPrompt(sessionId: string, queueId: string): boolean;

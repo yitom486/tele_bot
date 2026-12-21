@@ -87,7 +87,7 @@
    - `{"type":"hello","ok":true,"activeStreams":[...],"pendingPermissions":[...],"queuedPrompts":[...]}`
    - `{"type":"turn_delta","payload":{...}}`
    - `{"type":"turn_finished","turnId":"...","sessionId":"...","turn":{...}}`
-   - 队列条目可带 `status`。首次打开失败后按 2、5、15 秒等待重试（`retry_wait`）。认证暂停（`auth`）在登录重连成功后恢复。其他准备失败或重试耗尽（`failed`）保留原任务，可手动提升重试或撤回。一个 SQLite 库只运行一个调度网关。升级前备份数据库，迁移会为旧任务补上 pending 状态。
+   - 队列条目可带 `status`。首次打开失败后按 2、5、15 秒等待重试（`retry_wait`）。认证暂停（`auth`）在登录重连成功后恢复。其他准备失败或重试耗尽（`failed`）保留原任务，可手动提升重试或撤回。等待重试或登录时可用 `/stop` 暂停自动恢复，任务保留供手动执行。一个 SQLite 库只运行一个调度网关。升级前备份数据库，迁移会为旧任务补上 pending 状态。
    - `{"type":"queue_updated","sessionId":"...","items":[...]}`
    - `{"type":"permission_requested","payload":{...}}`
    - `{"type":"permission_resolved","token":"...","sessionId":"...","statusText":"..."}`

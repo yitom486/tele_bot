@@ -170,6 +170,11 @@ export class DurablePromptQueue {
     this.timers.delete(sessionId);
   }
 
+  pause(sessionId: string): void {
+    this.cancelTimer(sessionId);
+    if (this.repo.pausePendingRetries(sessionId)) this.emitQueueUpdated(sessionId);
+  }
+
   stopTimers(): void {
     for (const sessionId of this.timers.keys()) this.cancelTimer(sessionId);
   }

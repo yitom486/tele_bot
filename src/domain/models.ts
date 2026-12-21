@@ -259,7 +259,7 @@ export interface SaveTurnInput {
   errorMessage?: string | null;
 }
 
-export type PromptFailure = "open" | "auth" | "attachment" | "prepare";
+export type PromptFailure = "open" | "auth" | "attachment" | "prepare" | "stopped";
 
 export interface PendingPromptRecord {
   state: "pending" | "claimed" | "retry_wait" | "failed";
