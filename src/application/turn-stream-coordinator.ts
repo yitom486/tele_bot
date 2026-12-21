@@ -164,28 +164,29 @@ export class TurnStreamCoordinator {
 
   private persistSnapshot(phase: TurnPhaseDto, errorMessage?: string): TurnRecord | null {
     if (!this.deps.repo) return null;
+    return this.deps.repo.saveTurnRecord(this.snapshotInput(phase, errorMessage), this.deps.maxSavedTurnsPerSession ?? 100);
+  }
+
+  snapshotInput(phase = this.phase, errorMessage?: string) {
     const snapshot = this.buildSnapshot(phase, errorMessage);
-    return this.deps.repo.saveTurnRecord(
-      {
-        id: this.turnId,
-        sessionId: this.deps.view.record.id,
-        userPrompt: this.deps.userPrompt ?? "",
-        answerMarkdown: snapshot.answerMarkdown,
-        thoughtText: snapshot.thoughtText,
-        tools: snapshot.tools,
-        plan: snapshot.plan,
-        attachments: snapshot.attachments,
-        outputImages: snapshot.outputImages,
-        segments: snapshot.segments,
-        modelLabel: snapshot.modelLabel,
-        thinkingLabel: snapshot.thinkingLabel,
-        modeLabel: snapshot.modeLabel,
-        phase: snapshot.phase,
-        elapsedSec: snapshot.elapsedSec,
-        errorMessage: snapshot.errorMessage ?? null,
-      },
-      this.deps.maxSavedTurnsPerSession ?? 100,
-    );
+    return {
+      id: this.turnId,
+      sessionId: this.deps.view.record.id,
+      userPrompt: this.deps.userPrompt ?? "",
+      answerMarkdown: snapshot.answerMarkdown,
+      thoughtText: snapshot.thoughtText,
+      tools: snapshot.tools,
+      plan: snapshot.plan,
+      attachments: snapshot.attachments,
+      outputImages: snapshot.outputImages,
+      segments: snapshot.segments,
+      modelLabel: snapshot.modelLabel,
+      thinkingLabel: snapshot.thinkingLabel,
+      modeLabel: snapshot.modeLabel,
+      phase: snapshot.phase,
+      elapsedSec: snapshot.elapsedSec,
+      errorMessage: snapshot.errorMessage ?? null,
+    };
   }
 
   private appendTextSegment(

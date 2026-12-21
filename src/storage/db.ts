@@ -127,6 +127,14 @@ export function migrateDatabase(db: Database): void {
       WHERE request_id IS NOT NULL AND request_id != '';
   `);
 
+  ensureColumn(db, "pending_prompts", "state", "TEXT NOT NULL DEFAULT 'pending'");
+  ensureColumn(db, "pending_prompts", "turn_id", "TEXT");
+  ensureColumn(db, "pending_prompts", "attempt_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "pending_prompts", "next_attempt_at", "INTEGER");
+  ensureColumn(db, "pending_prompts", "last_error", "TEXT");
+  ensureColumn(db, "pending_prompts", "claimed_at", "INTEGER");
+  ensureColumn(db, "pending_prompts", "updated_at", "INTEGER");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_prompt_claim ON pending_prompts(session_id) WHERE state = 'claimed'");
   ensureColumn(db, "sessions", "channel", "TEXT NOT NULL DEFAULT 'telegram'");
   ensureColumn(db, "sessions", "external_chat_id", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "sessions", "external_thread_id", "TEXT NOT NULL DEFAULT ''");

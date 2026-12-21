@@ -629,3 +629,101 @@ describe("Durable turns (deferred progress commits) & persistent prompt queue", 
     db.close();
   });
 });
+
+test("a failed open preserves all queued prompts and pauses the session before dispatch", async () => {
+  const db = openBotDatabase(":memory:");
+  const repo = new BotRepository(db);
+  const { id } = repo.createSessionRecord({
+    chatId: 1, threadId: 1, runtimeId: "codex-native", workspaceRoot: "/tmp/ws", title: "retry",
+  });
+  let opens = 0;
+  const service = new TurnService({
+    repo, eventBus: new AppEventBus(),
+    runtime: {
+      async openOrRestoreSession() {
+        opens++;
+        return { ok: false, error: { code: "OFFLINE", message: "offline" } };
+      },
+    } as unknown as AgentRuntimePort,
+  });
+  try {
+    for (const text of ["a", "b", "c"]) {
+      repo.enqueuePendingPrompt({ sessionId: id, mode: "follow_up", requestId: text, promptText: text, displayPrompt: text });
+    }
+    service.recoverOnStartup();
+    expect(await service.waitForDrain(500)).toBe(true);
+    expect(service.listQueuedPrompts(id).map(item => item.promptText)).toEqual(["a", "b", "c"]);
+    expect(opens).toBe(1);
+    expect(service.listTurns(id)).toHaveLength(0);
+  } finally {
+    service.beginDrain();
+    db.close();
+  }
+});
+
+test("claim survives a failed transaction and restart, dispatched work cannot return to the queue", async () => {
+  const db = openBotDatabase(":memory:");
+  const repo = new BotRepository(db);
+  const { id } = repo.createSessionRecord({
+    chatId: 1, threadId: 1, runtimeId: "codex-native", workspaceRoot: "/tmp/ws", title: "claim",
+  });
+  const { record } = repo.enqueuePendingPrompt({ sessionId: id, mode: "follow_up", promptText: "once", displayPrompt: "once" });
+  const turn = new TurnStreamCoordinator({ view: createFakeView(id), userPrompt: "once" }).snapshotInput();
+  expect(repo.claimPendingPrompt(id, record.id, turn.id)).toBe(true);
+  expect(repo.claimPendingPrompt(id, record.id, "other")).toBe(false);
+  expect(repo.clearPendingPrompts(id)).toBe(0);
+  db.exec("CREATE TRIGGER reject_write BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'disk fault'); END");
+  expect(() => repo.commitPendingClaim(turn, 100)).toThrow("disk fault");
+  db.exec("DROP TRIGGER reject_write");
+  repo.recoverPendingClaims();
+  expect(repo.listPendingPrompts(id)[0]?.id).toBe(record.id);
+  expect(repo.claimPendingPrompt(id, record.id, "new")).toBe(true);
+  expect(repo.commitPendingClaim(turn, 100)).toBe(false);
+  expect(repo.commitPendingClaim({ ...turn, id: "new" }, 100)).toBe(true);
+  const service = new TurnService({ repo, eventBus: new AppEventBus(), runtime: {} as AgentRuntimePort });
+  expect(service.recoverOnStartup().interruptedTurns).toBe(1);
+  expect(service.listQueuedPrompts(id)).toEqual([]);
+  expect(service.listTurns(id)[0]).toMatchObject({ id: "new", phase: "interrupted", userPrompt: "once" });
+  db.close();
+});
+
+test("login resumes a blocked head and missing attachments are never sent as text", async () => {
+  const db = openBotDatabase(":memory:");
+  const repo = new BotRepository(db);
+  const { id } = repo.createSessionRecord({
+    chatId: 1, threadId: 1, runtimeId: "codex-native", workspaceRoot: "/tmp/ws", title: "login",
+  });
+  const view = createFakeView(id);
+  let authenticated = false;
+  const sent: string[] = [];
+  const service = new TurnService({
+    repo, eventBus: new AppEventBus(),
+    workspace: { resolveSessionAttachment: async () => null } as unknown as WorkspaceFsPort,
+    runtime: {
+      openOrRestoreSession: async () => authenticated ? { ok: true, value: view }
+        : { ok: false, error: { code: "UNAUTHORIZED", message: "login" } },
+      getRuntimeView: () => view,
+      ensureInitialAutoTitle: () => undefined,
+      sendPrompt: async (_id: string, text: string) => {
+        expect(repo.listTurnsBySession(id, 10, 0)[0]?.phase).toBe("thinking");
+        sent.push(text);
+        return { ok: true };
+      },
+    } as unknown as AgentRuntimePort,
+  });
+  for (const text of ["first", "missing", "last"]) {
+    repo.enqueuePendingPrompt({ sessionId: id, promptText: text, displayPrompt: text, mode: "follow_up",
+      attachmentIds: text === "missing" ? ["gone"] : [] });
+  }
+  service.recoverOnStartup();
+  await service.waitForDrain(500);
+  expect(service.listQueuedPrompts(id)[0]?.status).toBe("auth");
+  expect(sent).toEqual([]);
+  authenticated = true;
+  service.resumeAfterAuth(id);
+  await service.waitForDrain(500);
+  expect(sent).toEqual(["first"]);
+  expect(service.listQueuedPrompts(id).map(item => item.promptText)).toEqual(["missing", "last"]);
+  expect(repo.peekPendingPrompt(id)?.lastError).toBe("attachment");
+  db.close();
+});

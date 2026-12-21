@@ -1,6 +1,7 @@
 import {
   SessionAccessDeniedError,
   type PrincipalId,
+  type PromptFailure,
   type PromptAudioInput,
   type PromptImageInput,
   type SessionRuntimeSnapshot,
@@ -28,7 +29,7 @@ import type {
   TurnAttachmentDto,
   TurnOutputImageDto,
 } from "../shared/contracts";
-import { DurablePromptQueue } from "./durable-prompt-queue";
+import { DurablePromptQueue, type PromptClaim } from "./durable-prompt-queue";
 import { TurnStreamCoordinator } from "./turn-stream-coordinator";
 
 export type { ExecuteTurnParams, SubmitPromptResult };
@@ -54,7 +55,7 @@ export interface TurnServiceDeps {
  */
 export class TurnService implements TurnUseCases {
   private readonly queue: DurablePromptQueue;
-  private readonly runningSessions = new Map<string, { requestId?: string; paused?: boolean }>();
+  private readonly runningSessions = new Map<string, { requestId?: string; paused?: boolean; cancelled?: boolean }>();
   private readonly activeCoordinators = new Map<string, TurnStreamCoordinator>();
   private readonly workerUnsubscribers = new Map<string, () => void>();
   private readonly attachedTurnIds = new Set<string>();
@@ -62,7 +63,7 @@ export class TurnService implements TurnUseCases {
   private readonly drainWaiters = new Set<() => void>();
 
   constructor(private readonly deps: TurnServiceDeps) {
-    this.queue = new DurablePromptQueue(deps.repo, deps.eventBus);
+    this.queue = new DurablePromptQueue(deps.repo, deps.eventBus, (id) => this.startNextQueuedPrompt(id));
   }
 
   isSessionTurnRunning(sessionId: string): boolean {
@@ -79,6 +80,7 @@ export class TurnService implements TurnUseCases {
 
   beginDrain(): void {
     this.draining = true;
+    this.queue.stopTimers();
     if (this.runningSessions.size === 0) {
       for (const resolve of this.drainWaiters) resolve();
       this.drainWaiters.clear();
@@ -123,7 +125,11 @@ export class TurnService implements TurnUseCases {
 
   private startNextQueuedPrompt(sessionId: string): void {
     if (this.draining || this.runningSessions.has(sessionId)) return;
-    this.queue.startNext(sessionId, (params) => this.executeTurn(params));
+    this.queue.startNext(sessionId, (params, claim) => this.executeTurn(params, claim));
+  }
+
+  resumeAfterAuth(sessionId: string): void {
+    if (this.deps.repo.resumeAuthPrompt(sessionId)) this.startNextQueuedPrompt(sessionId);
   }
 
   async promoteQueuedPrompt(
@@ -151,6 +157,7 @@ export class TurnService implements TurnUseCases {
   }
 
   flushActiveTurns(): void {
+    this.beginDrain();
     for (const unsub of this.workerUnsubscribers.values()) {
       try {
         unsub();
@@ -779,7 +786,7 @@ export class TurnService implements TurnUseCases {
     };
   }
 
-  async executeTurn(params: ExecuteTurnParams): Promise<void> {
+  async executeTurn(params: ExecuteTurnParams, claim?: PromptClaim): Promise<void> {
     const { repo, runtime, channels, eventBus } = this.deps;
     const existingSession = repo.getSessionById(params.sessionId);
     const inboundTarget = this.resolveInboundTarget(params, existingSession);
@@ -837,7 +844,9 @@ export class TurnService implements TurnUseCases {
     }
 
     const cleanReqId = params.requestId?.trim();
-    this.runningSessions.set(params.sessionId, { requestId: cleanReqId });
+    const slot = { requestId: cleanReqId, paused: false, cancelled: false };
+    this.runningSessions.set(params.sessionId, slot);
+    let failure: PromptFailure = "open";
     let emittedFinished = false;
     let handedOffToWorker = false;
     const startedAt = Date.now();
@@ -878,6 +887,9 @@ export class TurnService implements TurnUseCases {
     try {
       const openRes = await runtime.openOrRestoreSession(params.sessionId);
       if (!openRes.ok) {
+        if (["UNAUTHORIZED", "AUTH_REQUIRED"].includes(openRes.error.code) ||
+            ("nextAction" in openRes.error && openRes.error.nextAction === "authenticate") ||
+            runtime.getRuntimeView?.(params.sessionId)?.connectionStatus === "awaiting_auth") failure = "auth";
         await inboundChannel
           ?.sendNotice({
             target: inboundTarget,
@@ -890,6 +902,7 @@ export class TurnService implements TurnUseCases {
         return;
       }
 
+      failure = "prepare";
       const view = runtime.getRuntimeView(params.sessionId) ?? openRes.value;
       const target = sessionToChannelTarget(view.record);
       const channel = channels?.get(view.record.channel);
@@ -901,6 +914,10 @@ export class TurnService implements TurnUseCases {
       const appendedRefs: string[] = [];
       const transcripts: string[] = [];
 
+      if (claim && params.attachmentIds?.length && !this.deps.workspace) {
+        failure = "attachment";
+        return;
+      }
       if (params.attachmentIds?.length && this.deps.workspace) {
         const resolved = await this.resolvePromptAttachmentIds(
           params.sessionId,
@@ -910,6 +927,10 @@ export class TurnService implements TurnUseCases {
           view.capabilities.audioPromptSupport,
           params.audioFallbackText,
         );
+        if (claim && resolved.missingIds.length) {
+          failure = "attachment";
+          return;
+        }
         for (const att of resolved.attachments) {
           if (!seenAttachmentIds.has(att.id)) {
             seenAttachmentIds.add(att.id);
@@ -974,6 +995,7 @@ export class TurnService implements TurnUseCases {
       });
 
       const coordinator = new TurnStreamCoordinator({
+        turnId: claim?.turnId,
         startedAt,
         view,
         userPrompt: cleanDisplayPrompt,
@@ -995,6 +1017,11 @@ export class TurnService implements TurnUseCases {
         delivery,
       });
 
+      if (claim) {
+        if (slot.cancelled || this.runningSessions.get(params.sessionId) !== slot) return;
+        if (!repo.commitPendingClaim(coordinator.snapshotInput(), this.deps.maxSavedTurnsPerSession ?? 100)) return;
+        claim = undefined; // From here on, recover by turnId only. Never replay a possibly submitted prompt.
+      }
       this.activeCoordinators.set(params.sessionId, coordinator);
       coordinator.start();
       void channel?.refreshControlPanel?.(params.sessionId).catch(() => undefined);
@@ -1085,6 +1112,9 @@ export class TurnService implements TurnUseCases {
         emittedFinished = true;
       }
     } finally {
+      if (claim && this.runningSessions.get(params.sessionId) === slot) {
+        this.queue.fail(claim, slot.cancelled ? "prepare" : failure);
+      }
       if (!emittedFinished) {
         emittedFinished = true;
         eventBus.emit({ type: "turn.finished", turnId: "", sessionId: params.sessionId });
@@ -1101,7 +1131,10 @@ export class TurnService implements TurnUseCases {
     opts?: { isSteer?: boolean },
   ): Promise<void> {
     const slot = this.runningSessions.get(sessionId);
-    if (slot) slot.paused = !opts?.isSteer;
+    if (slot) {
+      slot.paused = !opts?.isSteer;
+      slot.cancelled = true;
+    }
     this.activeCoordinators.get(sessionId)?.markCancelledByUser();
     await this.deps.runtime.cancelTurn(sessionId);
   }

@@ -31,6 +31,7 @@ export type TurnPhaseDto =
 export type PromptBusyModeDto = "follow_up" | "steer" | "reject";
 
 export interface QueuedPromptDto {
+  status?: "retry_wait" | "auth" | "failed";
   id: string;
   sessionId: string;
   requestId?: string | null;

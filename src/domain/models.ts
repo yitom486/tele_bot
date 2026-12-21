@@ -259,7 +259,13 @@ export interface SaveTurnInput {
   errorMessage?: string | null;
 }
 
+export type PromptFailure = "open" | "auth" | "attachment" | "prepare";
+
 export interface PendingPromptRecord {
+  state: "pending" | "claimed" | "retry_wait" | "failed";
+  attemptCount: number;
+  nextAttemptAt: number | null;
+  lastError: PromptFailure | null;
   id: string;
   sessionId: string;
   requestId: string | null;

@@ -2,6 +2,7 @@ import type {
   EnqueuePendingPromptInput,
   PendingPromptRecord,
   PrincipalId,
+  PromptFailure,
   PromptImageInput,
 } from "../domain/models";
 import { isSessionOwnedByUser } from "../domain/rules";
@@ -23,8 +24,11 @@ export function toQueuedPromptDto(record: PendingPromptRecord): QueuedPromptDto 
   const attachments = parseJsonArraySafe<TurnAttachmentDto>(record.attachmentsJson);
   const attachmentIds = parseJsonArraySafe<string>(record.attachmentIdsJson);
   const images = parseJsonArraySafe<PromptImageInput>(record.imagesJson);
+  const status = record.state === "retry_wait" ? "retry_wait"
+    : record.state === "failed" ? (record.lastError === "auth" ? "auth" : "failed") : undefined;
   return {
     id: record.id,
+    status,
     sessionId: record.sessionId,
     requestId: record.requestId,
     mode: record.mode,
@@ -59,10 +63,20 @@ function pendingRecordToExecuteParams(record: PendingPromptRecord): ExecuteTurnP
 
 type QueuedResult = Extract<SubmitPromptResult, { status: "queued" }>;
 
+export interface PromptClaim {
+  turnId: string;
+  sessionId: string;
+  attempt: number;
+}
+
 export class DurablePromptQueue {
+  private recovered = false;
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+
   constructor(
     private readonly repo: SessionRepositoryPort,
     private readonly eventBus: EventBusPort,
+    private readonly wake: (sessionId: string) => void,
   ) {}
 
   private emitQueueUpdated(sessionId: string): QueuedPromptDto[] {
@@ -90,12 +104,17 @@ export class DurablePromptQueue {
   cancelQueuedPrompt(sessionId: string, queueId: string): boolean {
     const deleted = this.repo.deletePendingPrompt(sessionId, queueId);
     if (deleted) {
+      if (this.timers.has(sessionId)) {
+        this.cancelTimer(sessionId);
+        this.wake(sessionId);
+      }
       this.emitQueueUpdated(sessionId);
     }
     return deleted;
   }
 
   clearQueuedPrompts(sessionId: string): number {
+    this.cancelTimer(sessionId);
     const count = this.repo.clearPendingPrompts(sessionId);
     if (count > 0) {
       this.emitQueueUpdated(sessionId);
@@ -132,6 +151,10 @@ export class DurablePromptQueue {
   }
 
   recoverSessions(): string[] {
+    if (!this.recovered) {
+      this.repo.recoverPendingClaims();
+      this.recovered = true;
+    }
     const sessions = new Set(this.repo.listAllPendingPrompts().map((item) => item.sessionId));
     const active: string[] = [];
     for (const sessionId of sessions) {
@@ -142,13 +165,44 @@ export class DurablePromptQueue {
     return active;
   }
 
-  startNext(sessionId: string, execute: (params: ExecuteTurnParams) => Promise<void>): void {
-    const next = this.repo.popNextPendingPrompt(sessionId);
-    if (!next) return;
-    // execute emits the initial turn.delta synchronously, before the queue disappears.
-    void execute(pendingRecordToExecuteParams(next)).catch((err) => {
-      console.error("[tele_bot] Queued turn error:", err);
-    });
+  private cancelTimer(sessionId: string): void {
+    clearTimeout(this.timers.get(sessionId));
+    this.timers.delete(sessionId);
+  }
+
+  stopTimers(): void {
+    for (const sessionId of this.timers.keys()) this.cancelTimer(sessionId);
+  }
+
+  fail(claim: PromptClaim, error: PromptFailure): void {
+    const delay = error === "open" ? [2000, 5000, 15000][claim.attempt - 1] : undefined;
+    this.repo.failPendingClaim(claim.turnId, error, delay ? Date.now() + delay : null);
+    this.emitQueueUpdated(claim.sessionId);
+  }
+
+  startNext(sessionId: string, execute: (params: ExecuteTurnParams, claim: PromptClaim) => Promise<void>): void {
+    this.cancelTimer(sessionId);
+    const next = this.repo.peekPendingPrompt(sessionId);
+    if (!next || next.state === "failed" || next.state === "claimed") return;
+    const delay = (next.nextAttemptAt ?? 0) - Date.now();
+    if (delay > 0) {
+      const timer = setTimeout(() => {
+        this.timers.delete(sessionId);
+        this.wake(sessionId);
+      }, delay);
+      timer.unref?.();
+      this.timers.set(sessionId, timer);
+      return;
+    }
+
+    const session = this.repo.getSessionById(sessionId);
+    if (!session || session.archived) return;
+    const turnId = crypto.randomUUID();
+    if (!this.repo.claimPendingPrompt(sessionId, next.id, turnId)) return;
+    // execute emits the first delta synchronously before the item disappears.
+    void execute(pendingRecordToExecuteParams(next), {
+      sessionId, turnId, attempt: next.attemptCount + 1,
+    }).catch((err) => console.error("[tele_bot] Queued turn error:", err));
     this.emitQueueUpdated(sessionId);
   }
 }

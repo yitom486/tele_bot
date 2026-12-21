@@ -40,7 +40,7 @@ export const QueueStrip: FC = () => {
               variant="outline"
               className="h-4 px-1.5 text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300"
             >
-              已暂停
+              {items[0]?.status === "retry_wait" ? "等待重试" : items[0]?.status === "auth" ? "等待登录" : "已暂停"}
             </Badge>
           )}
         </span>
@@ -48,7 +48,7 @@ export const QueueStrip: FC = () => {
           <span className="hidden md:inline text-[10px]">
             {isTurnRunning
               ? "本轮结束后自动按序执行，支持插队或取消"
-              : "上一轮已手动停止，点击「立即执行」继续"}
+              : "可点击「立即执行」重试或继续"}
           </span>
           <Button
             type="button"

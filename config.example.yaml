@@ -143,6 +143,7 @@ session:
   defaultApprovalMode: "auto_all"
   # Disconnect idle ACP child processes after 30 minutes (session ID stays saved for resume)
   idleTimeoutMs: 1800000
+  # Queue recovery uses SQLite and built-in retry delays. No extra service or credentials required.
   # Under Linux memory pressure, release one older resumable idle connection per tick.
   # Use 300000 for 5 minutes. Zero disables early reclamation.
   pressureIdleTimeoutMs: 0

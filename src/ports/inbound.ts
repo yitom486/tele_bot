@@ -276,6 +276,7 @@ export interface SessionUseCases {
 }
 
 export interface TurnUseCases {
+  resumeAfterAuth?(sessionId: string): void;
   executeTurn(params: ExecuteTurnParams): Promise<void>;
   submitPrompt(params: ExecuteTurnParams): Promise<SubmitPromptResult>;
   transcribeSessionAudio?(params: {

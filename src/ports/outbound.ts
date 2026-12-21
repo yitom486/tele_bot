@@ -17,6 +17,7 @@ import type {
   ExternalThreadId,
   NormalizedAgentEvent,
   PendingPromptRecord,
+  PromptFailure,
   PermissionPromptPayload,
   PrincipalId,
   PromptAudioInput,
@@ -126,7 +127,12 @@ export interface SessionRepositoryPort {
   getPendingPromptByRequestId(sessionId: string, requestId: string): PendingPromptRecord | null;
   listPendingPrompts(sessionId: string): PendingPromptRecord[];
   listAllPendingPrompts(): PendingPromptRecord[];
-  popNextPendingPrompt(sessionId: string): PendingPromptRecord | null;
+  peekPendingPrompt(sessionId: string): PendingPromptRecord | null;
+  claimPendingPrompt(sessionId: string, id: string, turnId: string): boolean;
+  recoverPendingClaims(): void;
+  failPendingClaim(turnId: string, error: PromptFailure, retryAt: number | null): void;
+  commitPendingClaim(turn: SaveTurnInput & { id: string }, maxPerSession: number): boolean;
+  resumeAuthPrompt(sessionId: string): boolean;
   promotePendingPrompt(sessionId: string, queueId: string): PendingPromptRecord | null;
   deletePendingPrompt(sessionId: string, queueId: string): boolean;
   clearPendingPrompts(sessionId: string): number;

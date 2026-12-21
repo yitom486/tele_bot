@@ -202,6 +202,8 @@ sequenceDiagram
 
 `DurablePromptQueue` 负责持久化队列的读写、去重查询、恢复和交接。启动、提升优先级和正常完成都由 `TurnService` 检查会话是否空闲及服务是否正在停止，再决定是否取出下一条。先发送下一轮的首个 `turn.delta`，再发送 `queue.updated`。原生插队失败时，只有原回合仍在执行才会触发中断。若已换轮，指令按普通追加处理，空闲时直接启动。
 
+排队指令由单个网关调度。SQLite 的 `pending_prompts` 以 `state` 区分 pending、claimed、retry_wait 和 failed。同一会话最多领取一条。领取时生成 `turn_id`，队列列表隐藏领取中的记录。打开会话和处理附件后，`commitPendingClaim` 在同一事务内按会话及领取 ID 删除任务并写入初始 thinking 回合，然后才能向 Agent 提交。运行及中断状态沿用 `turns.phase`。进程内启动或外部 Worker 首次有效握手时释放遗留领取，后续重连不能重置当前领取。已交接的回合只按 ID 接管或标记中断，避免重放可能已生效的操作。
+
 Mini App 用 TanStack Query 的提交参数显示待确认的排队、插队和提权操作。临时预览只在当前界面显示，持久化队列以服务端确认为准。HTTP 回执写入时检查提交前记录的会话队列版本和连接快照版本，避免覆盖更新的推送。请求失败时保留后续输入并恢复原草稿和已上传附件。
 
 独立 Worker 模式下，`RemoteAcpRuntimeAdapter` 在首次握手及每次重连成功后把 `hello.activeTurns` 交给 `TurnService.recoverFromSnapshot`。网关依据同一份快照接回任务、标记已中断的回合，并为已空闲的会话恢复排队指令。连接失败或协议不兼容时，网关保留数据库中的未完成状态和队列，等待下次握手。进程内模式启动时直接按空快照恢复。
@@ -348,6 +350,13 @@ erDiagram
     }
 
     pending_prompts {
+        TEXT state
+        TEXT turn_id
+        INTEGER attempt_count
+        INTEGER next_attempt_at
+        TEXT last_error
+        INTEGER claimed_at
+        INTEGER updated_at
         TEXT id PK "排队指令 UUID"
         TEXT session_id FK "关联 sessions.id"
         TEXT request_id "幂等去重请求 ID (session_id + request_id 唯一)"

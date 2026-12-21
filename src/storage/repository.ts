@@ -9,6 +9,7 @@ import type {
   ExternalChatId,
   ExternalThreadId,
   PendingPromptRecord,
+  PromptFailure,
   PrincipalId,
   RecentWorkspaceStat,
   SaveTurnInput,
@@ -735,6 +736,10 @@ export class BotRepository implements SessionRepositoryPort {
   }
 
   private mapPendingPromptRow(row: {
+    state: PendingPromptRecord["state"];
+    attempt_count: number;
+    next_attempt_at: number | null;
+    last_error: PromptFailure | null;
     id: string;
     session_id: string;
     request_id: string | null;
@@ -757,6 +762,10 @@ export class BotRepository implements SessionRepositoryPort {
       id: row.id,
       sessionId: row.session_id,
       requestId: row.request_id,
+      state: row.state,
+      attemptCount: row.attempt_count,
+      nextAttemptAt: row.next_attempt_at,
+      lastError: row.last_error,
       mode: row.mode === "steer" ? "steer" : "follow_up",
       priority: row.priority,
       promptText: row.prompt_text,
@@ -850,7 +859,7 @@ export class BotRepository implements SessionRepositoryPort {
     const rows = this.db
       .query<any, [string]>(
         `SELECT * FROM pending_prompts
-         WHERE session_id = ?
+         WHERE session_id = ? AND state != 'claimed'
          ORDER BY priority DESC, created_at ASC, rowid ASC`,
       )
       .all(sessionId);
@@ -860,35 +869,70 @@ export class BotRepository implements SessionRepositoryPort {
   listAllPendingPrompts(): PendingPromptRecord[] {
     const rows = this.db
       .query<any, []>(
-        `SELECT * FROM pending_prompts
+        `SELECT * FROM pending_prompts WHERE state != 'claimed'
          ORDER BY session_id ASC, priority DESC, created_at ASC, rowid ASC`,
       )
       .all();
     return rows.map((r) => this.mapPendingPromptRow(r));
   }
 
-  popNextPendingPrompt(sessionId: string): PendingPromptRecord | null {
-    const tx = this.db.transaction(() => {
-      const row = this.db
-        .query<any, [string]>(
-          `SELECT * FROM pending_prompts
-           WHERE session_id = ?
-           ORDER BY priority DESC, created_at ASC, rowid ASC
-           LIMIT 1`,
-        )
-        .get(sessionId);
-      if (!row) return null;
-      this.db.query("DELETE FROM pending_prompts WHERE id = ?").run(row.id);
-      return this.mapPendingPromptRow(row);
-    });
-    return tx();
+  peekPendingPrompt(sessionId: string): PendingPromptRecord | null {
+    const row = this.db.query<Parameters<BotRepository["mapPendingPromptRow"]>[0], [string]>(
+      `SELECT * FROM pending_prompts WHERE session_id = ?
+       ORDER BY priority DESC, created_at ASC, rowid ASC LIMIT 1`,
+    ).get(sessionId);
+    return row ? this.mapPendingPromptRow(row) : null;
+  }
+
+  claimPendingPrompt(sessionId: string, id: string, turnId: string): boolean {
+    const now = Date.now();
+    return this.db.query(
+      `UPDATE pending_prompts SET state = 'claimed', turn_id = ?, claimed_at = ?, updated_at = ?,
+       attempt_count = attempt_count + 1, next_attempt_at = NULL, last_error = NULL
+       WHERE session_id = ? AND id = ? AND (state = 'pending' OR (state = 'retry_wait' AND next_attempt_at <= ?))
+       AND NOT EXISTS (SELECT 1 FROM pending_prompts WHERE session_id = ? AND state = 'claimed')`,
+    ).run(turnId, now, now, sessionId, id, now, sessionId).changes === 1;
+  }
+
+  // Called once per gateway, after the first valid Worker hello. Claimed rows
+  // have never crossed the transactional dispatch boundary below.
+  recoverPendingClaims(): void {
+    this.db.query(
+      `UPDATE pending_prompts SET state = 'pending', turn_id = NULL, claimed_at = NULL,
+       updated_at = ? WHERE state = 'claimed'`,
+    ).run(Date.now());
+  }
+
+  failPendingClaim(turnId: string, error: PromptFailure, retryAt: number | null): void {
+    this.db.query(
+      `UPDATE pending_prompts SET state = ?, last_error = ?, next_attempt_at = ?, updated_at = ?,
+       turn_id = NULL, claimed_at = NULL WHERE turn_id = ? AND state = 'claimed'`,
+    ).run(retryAt === null ? "failed" : "retry_wait", error, retryAt, Date.now(), turnId);
+  }
+
+  resumeAuthPrompt(sessionId: string): boolean {
+    return this.db.query(
+      `UPDATE pending_prompts SET state = 'pending', attempt_count = 0, updated_at = ?, last_error = NULL
+       WHERE session_id = ? AND state = 'failed' AND last_error = 'auth'`,
+    ).run(Date.now(), sessionId).changes > 0;
+  }
+
+  commitPendingClaim(turn: SaveTurnInput & { id: string }, maxPerSession: number): boolean {
+    return this.db.transaction(() => {
+      const removed = this.db.query(
+        "DELETE FROM pending_prompts WHERE session_id = ? AND turn_id = ? AND state = 'claimed'",
+      ).run(turn.sessionId, turn.id);
+      if (!removed.changes) return false;
+      this.saveTurnRecord(turn, maxPerSession);
+      return true;
+    })();
   }
 
   promotePendingPrompt(sessionId: string, queueId: string): PendingPromptRecord | null {
     const tx = this.db.transaction(() => {
       const existing = this.db
         .query<any, [string, string]>(
-          "SELECT * FROM pending_prompts WHERE session_id = ? AND id = ?",
+          "SELECT * FROM pending_prompts WHERE session_id = ? AND id = ? AND state != 'claimed'",
         )
         .get(sessionId, queueId);
       if (!existing) return null;
@@ -900,9 +944,9 @@ export class BotRepository implements SessionRepositoryPort {
       const nextPriority = Math.max(0, maxRow?.max_p ?? 0) + 1;
       this.db
         .query(
-          "UPDATE pending_prompts SET mode = 'steer', priority = ? WHERE session_id = ? AND id = ?",
+          "UPDATE pending_prompts SET state = 'pending', last_error = NULL, attempt_count = 0, next_attempt_at = NULL, updated_at = ?, mode = 'steer', priority = ? WHERE session_id = ? AND id = ? AND state != 'claimed'",
         )
-        .run(nextPriority, sessionId, queueId);
+        .run(Date.now(), nextPriority, sessionId, queueId);
       const updated = this.db
         .query<any, [string]>("SELECT * FROM pending_prompts WHERE id = ?")
         .get(queueId);
@@ -913,14 +957,14 @@ export class BotRepository implements SessionRepositoryPort {
 
   deletePendingPrompt(sessionId: string, queueId: string): boolean {
     const res = this.db
-      .query("DELETE FROM pending_prompts WHERE session_id = ? AND id = ?")
+      .query("DELETE FROM pending_prompts WHERE session_id = ? AND id = ? AND state != 'claimed'")
       .run(sessionId, queueId);
     return Number(res.changes ?? 0) > 0;
   }
 
   clearPendingPrompts(sessionId: string): number {
     const res = this.db
-      .query("DELETE FROM pending_prompts WHERE session_id = ?")
+      .query("DELETE FROM pending_prompts WHERE session_id = ? AND state != 'claimed'")
       .run(sessionId);
     return Number(res.changes ?? 0);
   }

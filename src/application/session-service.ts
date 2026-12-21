@@ -186,7 +186,7 @@ export interface SessionServiceDeps {
   config: AppConfig;
   repo: SessionRepositoryPort;
   runtime: AgentRuntimePort;
-  turns?: Pick<TurnUseCases, "isSessionTurnRunning">;
+  turns?: Pick<TurnUseCases, "isSessionTurnRunning" | "resumeAfterAuth">;
   runtimeAuth?: RuntimeAuthPort;
   workspace: WorkspaceFsPort;
   channels?: ChannelRegistryPort;
@@ -925,6 +925,7 @@ export class SessionService implements SessionUseCases {
 
   async reconnectSession(sessionId: string) {
     const res = await this.deps.runtime.reconnectSession(sessionId);
+    if (res.ok) this.deps.turns?.resumeAfterAuth?.(sessionId);
     const view = this.deps.runtime.getRuntimeView(sessionId);
     const channel = view ? this.deps.channels?.get(view.record.channel) : undefined;
     await channel?.refreshControlPanel?.(sessionId).catch(() => undefined);
