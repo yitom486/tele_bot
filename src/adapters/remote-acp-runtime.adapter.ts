@@ -564,20 +564,32 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
     };
   }
 
+  private async openRemoteSession(
+    method: "openOrRestoreSession" | "reconnectSession",
+    sessionId: string,
+  ): Promise<DomainResult<SessionRuntimeSnapshot>> {
+    const before = this.snapshots.get(sessionId);
+    const res = await this.call<DomainResult<SessionRuntimeSnapshot>>(method, { sessionId });
+    if (res.ok) {
+      // The worker pushes a fresh snapshot before replying. Its usage may be newer
+      // than the original open result, even when both arrive in one socket read.
+      const current = this.snapshots.get(sessionId);
+      if (current && current !== before && current.record.acpSessionId === res.value.record.acpSessionId) {
+        return { ok: true, value: current };
+      }
+      this.snapshots.set(sessionId, res.value);
+    } else {
+      const latest = await this.call<SessionRuntimeSnapshot | null>("getRuntimeView", {
+        sessionId,
+      }).catch(() => null);
+      if (latest) this.snapshots.set(sessionId, latest);
+    }
+    return res;
+  }
+
   async openOrRestoreSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>> {
     try {
-      const res = await this.call<DomainResult<SessionRuntimeSnapshot>>("openOrRestoreSession", {
-        sessionId,
-      });
-      if (res.ok) {
-        this.snapshots.set(sessionId, res.value);
-      } else {
-        const latest = await this.call<SessionRuntimeSnapshot | null>("getRuntimeView", {
-          sessionId,
-        }).catch(() => null);
-        if (latest) this.snapshots.set(sessionId, latest);
-      }
-      return res;
+      return await this.openRemoteSession("openOrRestoreSession", sessionId);
     } catch (err) {
       return {
         ok: false,
@@ -872,18 +884,7 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
   }
 
   async reconnectSession(sessionId: string): Promise<DomainResult<SessionRuntimeSnapshot>> {
-    const res = await this.call<DomainResult<SessionRuntimeSnapshot>>("reconnectSession", {
-      sessionId,
-    });
-    if (res.ok) {
-      this.snapshots.set(sessionId, res.value);
-    } else {
-      const latest = await this.call<SessionRuntimeSnapshot | null>("getRuntimeView", {
-        sessionId,
-      }).catch(() => null);
-      if (latest) this.snapshots.set(sessionId, latest);
-    }
-    return res;
+    return this.openRemoteSession("reconnectSession", sessionId);
   }
 
   async archiveSession(sessionId: string): Promise<void> {

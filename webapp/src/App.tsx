@@ -237,16 +237,17 @@ export function App() {
       >
         {/* Top Header */}
         <header className="shrink-0 border-b border-border bg-card/80 px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
             <span className="font-bold text-sm tracking-tight shrink-0">tele_bot</span>
             {currentSession && (
-              <Badge variant="secondary" className="truncate max-w-[150px] sm:max-w-xs">
-                {currentSession.displayTitle}
+              <Badge variant="secondary" className="min-w-0 shrink justify-start sm:max-w-xs"
+                title={currentSession.displayTitle}>
+                <span className="truncate">{currentSession.displayTitle}</span>
               </Badge>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <div className="hidden md:flex items-center gap-1 rounded-lg bg-muted p-0.5">
               {navItems
                 .filter((n) => !n.mobileOnly)

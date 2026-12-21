@@ -1,6 +1,6 @@
 import {
-  AcpClient,
-  AcpSessionHandle,
+  type AcpClient,
+  type AcpSessionHandle,
   DEFAULT_RUNTIME_REGISTRY,
   findModelConfigOption,
   hasSessionCapability,
@@ -28,6 +28,8 @@ import {
   formatAcpErrorWithGuidance,
   formatConfigOptionCurrentLabel,
 } from "../shared/acp-format";
+import { parseAuthStatusOutput } from "../shared/cli-auth-status";
+import { isAntigravityRuntimeId, omitGatewaySecretEnv, withUnifiedRuntimeAuthEnv } from "../shared/gateway-env";
 import type { AudioPromptSupportDto } from "../shared/contracts";
 import { isCodexNativeRuntime, runtimeSupportsQuota } from "./runtime-catalog";
 
@@ -423,83 +425,72 @@ function parseAgyUsageJson(payload: unknown, runtimeId: string): AcpAgentQuota |
   };
 }
 
-async function probeAntigravityQuotaFast(options?: {
-  env?: NodeJS.ProcessEnv;
-  signal?: AbortSignal;
-}): Promise<AcpAgentQuota | null> {
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    ...(options?.env ?? {}),
-    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-  };
-  const command = (env.AGY_PATH || "agy").trim() || "agy";
-  let proc: ReturnType<typeof Bun.spawn>;
+async function execNonInteractiveAgy(
+  command: string,
+  args: ["login", "--status"] | ["usage", "--json"],
+  env: Record<string, string>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<{ stdout: string; stderr: string; exitCode: number } | null> {
+  if (signal?.aborted) return null;
   try {
-    proc = Bun.spawn([command, "usage", "--json"], {
-      env,
-      stdout: "pipe",
-      stderr: "pipe",
+    const proc = Bun.spawn([command, ...args], {
+      env, stdin: "ignore", stdout: "pipe", stderr: "pipe",
     });
+    const stop = () => {
+      if (proc.exitCode === null && !proc.signalCode) proc.kill("SIGKILL");
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      return signal?.aborted || proc.signalCode ? null : { stdout, stderr, exitCode };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+    }
   } catch {
     return null;
   }
-  const stdoutStream = proc.stdout;
-  const stderrStream = proc.stderr;
-  if (
-    !stdoutStream ||
-    typeof stdoutStream === "number" ||
-    !stderrStream ||
-    typeof stderrStream === "number"
-  ) {
-    try {
-      proc.kill();
-    } catch {
-      // already exited
-    }
-    return null;
+}
+
+async function probeAntigravityQuota(
+  runtimeId: string,
+  options?: { env?: NodeJS.ProcessEnv; signal?: AbortSignal },
+): Promise<AcpAgentQuota | null> {
+  const env = omitGatewaySecretEnv(withUnifiedRuntimeAuthEnv(runtimeId, {
+    ...process.env, ...options?.env,
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    DISPLAY: undefined, WAYLAND_DISPLAY: undefined, BROWSER: undefined,
+  }));
+  const command = env.AGY_PATH?.trim() || "agy";
+  const status = await execNonInteractiveAgy(command, ["login", "--status"], env, 5_000, options?.signal);
+  if (!status) return null;
+  const auth = parseAuthStatusOutput(runtimeId, status.exitCode, `${status.stdout}\n${status.stderr}`);
+  if (auth.error || auth.stale) return null;
+  const unauthorized = (): AcpAgentQuota => ({
+    runtimeId,
+    provider: "Antigravity",
+    status: "unauthorized",
+    message: "Antigravity CLI 未登录或凭证已过期，请在终端或 Mini App 完成登录",
+    updatedAt: Date.now(),
+  });
+  if (!auth.loggedIn) return unauthorized();
+  if (status.exitCode !== 0) return null;
+  const usage = await execNonInteractiveAgy(command, ["usage", "--json"], env, 15_000, options?.signal);
+  if (!usage) return null;
+  if (usage.exitCode !== 0) {
+    const failure = parseAuthStatusOutput(runtimeId, usage.exitCode, `${usage.stdout}\n${usage.stderr}`);
+    return failure.loggedIn || failure.error ? null : unauthorized();
   }
-
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try {
-      proc.kill();
-    } catch {
-      // already exited
-    }
-  }, 15_000);
-  timer.unref?.();
-  const onAbort = () => {
-    try {
-      proc.kill();
-    } catch {
-      // already exited
-    }
-  };
-  options?.signal?.addEventListener("abort", onAbort, { once: true });
-
   try {
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(stdoutStream).text(),
-      new Response(stderrStream).text(),
-      proc.exited,
-    ]);
-    if (timedOut || options?.signal?.aborted || exitCode !== 0) return null;
-    const raw = stdout.trim();
-    if (!raw) return null;
-    if (/not (?:signed|logged) in|sign in|authenticate/i.test(`${raw}\n${stderr}`)) return null;
-    let payload: unknown;
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      return null;
-    }
-    return parseAgyUsageJson(payload, "antigravity-cli");
+    return parseAgyUsageJson(JSON.parse(usage.stdout), runtimeId);
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
-    options?.signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -512,13 +503,8 @@ export async function probeQuotaCompat(
   sessionId?: string,
   options?: { force?: boolean; env?: NodeJS.ProcessEnv; signal?: AbortSignal },
 ): Promise<AcpAgentQuota | null> {
-  // Antigravity's AcpClient.getQuota internally runs the slow
-  // `agy -p /usage` prompt probe (~10-20s, often times out). Prefer the direct
-  // `agy usage --json` subcommand first so quota refreshes stay fast.
-  if (/^(antigravity-cli|agy)$/i.test(runtimeId)) {
-    const fastQuota = await probeAntigravityQuotaFast(options);
-    if (fastQuota) return fastQuota;
-  }
+  // Both SDK quota paths can launch an interactive OAuth prompt via agy -p /usage.
+  if (isAntigravityRuntimeId(runtimeId)) return probeAntigravityQuota(runtimeId, options);
 
   if (client && typeof client.getQuota === "function") {
     try {
@@ -535,10 +521,7 @@ export async function probeQuotaCompat(
       // Some ACP servers advertise quota support but return null instead of
       // throwing. Other runtimes must keep null as a definitive result so we
       // never unexpectedly execute a local CLI probe.
-      if (quota || !/^(antigravity-cli|agy)$/i.test(runtimeId)) return quota;
-      console.warn(
-        `[acp] ${runtimeId} ACP getQuota returned null; falling back to standalone CLI quota probe`,
-      );
+      return quota;
     } catch {
       // fall through to standalone runtime probe on unexpected client error
     }

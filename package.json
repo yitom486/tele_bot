@@ -11,6 +11,7 @@
     "worker": "bun src/worker/acp-worker.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
+    "test:live:agy": "bun tests/live/agy-auth.ts",
     "test:mobile": "bun tests/mobile-workbench.e2e.ts",
     "test:stability": "bun tests/stability.bench.ts",
     "check:changed": "bun src/scripts/check-changed.ts",

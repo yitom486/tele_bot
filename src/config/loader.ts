@@ -315,6 +315,8 @@ export function formatRedactedConfigSummary(config: AppConfig): Record<string, u
       defaultApprovalMode: config.session.defaultApprovalMode,
       defaultCodeMode: config.session.defaultCodeMode,
       idleTimeoutMs: config.session.idleTimeoutMs,
+      pressureIdleTimeoutMs: config.session.pressureIdleTimeoutMs,
+      agentMemoryHighMiB: config.session.agentMemoryHighMiB,
       healthCheckIntervalMs: config.session.healthCheckIntervalMs,
       perTopicIsolation: config.session.perTopicIsolation,
       maxSavedTurnsPerSession: config.session.maxSavedTurnsPerSession,

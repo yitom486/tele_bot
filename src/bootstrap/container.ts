@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { Bot } from "grammy";
-import { SessionManager, type AcpClientFactory } from "../acp/session-manager";
+import { SessionManager, type AcpClientFactory, type QuotaProbe } from "../acp/session-manager";
 import { AcpRuntimeAdapter } from "../adapters/acp-runtime.adapter";
 import { BunTerminalAdapter } from "../adapters/bun-terminal.adapter";
 import { CliRuntimeAuthAdapter } from "../adapters/cli-runtime-auth.adapter";
@@ -65,6 +65,7 @@ export interface CreateAppContainerOptions {
   webAuthProviders?: WebAuthProviderPort[];
   mcpProviders?: McpProviderPort[];
   acpClientFactory?: AcpClientFactory;
+  quotaProbe?: QuotaProbe;
   mermaidRenderer?: MermaidRenderer | null;
   webrtcRelay?: WebRtcRelayPort;
   distDir?: string;
@@ -199,6 +200,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
       },
       options.acpClientFactory,
       mcpProviders,
+      options.quotaProbe,
     );
     runtimeAdapter = new AcpRuntimeAdapter(config, sessionManager);
   }

@@ -50,6 +50,9 @@ function createTestConfig(rootDir: string, socketPath: string): AppConfig {
     runtimes: {
       defaultRuntime: "antigravity-cli",
       enabled: ["antigravity-cli"],
+      overrides: {
+        "antigravity-cli": { command: join(rootDir, "no-host-agy") },
+      },
     },
     runtimeHost: {
       mode: "worker_socket",

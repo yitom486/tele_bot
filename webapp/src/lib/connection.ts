@@ -495,6 +495,10 @@ export class ConnectionManager {
     if (path.startsWith("/api/bootstrap") || path.startsWith("/api/rtc/")) {
       return this.request(path, { ...init, redirect: "error" });
     }
+    // The WebRTC relay times out after 30s. Compaction waits for a terminal event and must never be replayed.
+    if (this.state.active === "webrtc" && init.method === "POST" && /^\/api\/sessions\/[^/?]+\/compact$/.test(path)) {
+      return this.request(path, { ...init, redirect: "error" });
+    }
     const readOnly = (init.method ?? "GET") === "GET" && !path.includes("connect=1");
 
     const rtc = this.webrtcTransport;

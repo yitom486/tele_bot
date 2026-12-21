@@ -2,6 +2,7 @@
 
 import { lazy, memo, Suspense, type FC } from "react";
 import { useAuiState, type TextMessagePartProps } from "@assistant-ui/react";
+import { formatFileCitations } from "@shared/file-citations";
 import { classifyInterimNarrationIndices } from "@/lib/assistant-parts";
 import { cn } from "@/lib/utils";
 
@@ -21,7 +22,7 @@ const PlainMarkdownFallback = memo(function PlainMarkdownFallback({
 }) {
   return (
     <div className={cn("whitespace-pre-wrap break-words text-sm leading-relaxed", className)}>
-      {text}
+      {formatFileCitations(text)}
     </div>
   );
 });

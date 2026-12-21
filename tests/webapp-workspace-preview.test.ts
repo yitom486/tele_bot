@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { resolveWorkspaceMarkdownLink } from "../webapp/src/lib/workspace-preview";
+import { resolveWorkspaceMarkdownLink, workspacePreviewFormat } from "../webapp/src/lib/workspace-preview";
+
+test("offers attachment previews only for supported workspace formats", () => {
+  expect(workspacePreviewFormat("source.md")).toBe("markdown");
+  expect(workspacePreviewFormat("view.htm")).toBe("html");
+  expect(workspacePreviewFormat("image.PNG")).toBe("image");
+  expect(workspacePreviewFormat("brief.txt")).toBe("text");
+  expect(workspacePreviewFormat("report.pdf")).toBeNull();
+  expect(workspacePreviewFormat("report.html.zip")).toBeNull();
+});
 
 describe("workspace Markdown links", () => {
   test("resolves local files and heading anchors relative to the opened file", () => {

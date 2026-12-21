@@ -290,3 +290,24 @@ describe("Telegram Rich Renderer", () => {
     expect(orchPanel.markdown).toContain("服务端固定");
   });
 });
+
+test("draft, plain fallback and final messages replace output citations before truncation", () => {
+  const tag = ':codex-file-citation{path="/home/user/work/out/report.pdf" purpose="output"}';
+  const snapshot = makeSnapshot({ answerMarkdown: "结果 " + tag });
+  const draft = buildDraftRichMessage(snapshot);
+  const final = buildFinalRichMessages(snapshot);
+  for (const text of [draft.richMessage.markdown, draft.plainFallback, final.messages[0].markdown,
+    final.fallbackHtmls[0], final.fallbackPlains[0]]) {
+    expect(text).not.toContain("codex-file-citation");
+    expect(text).not.toContain("/home/");
+    expect(text).toContain("report.pdf");
+  }
+  expect(final.attachments).toHaveLength(0);
+  for (const length of [3_800, 22_000]) {
+    const long = buildDraftRichMessage({ ...snapshot, answerMarkdown: tag + "x".repeat(length - 39) });
+    expect(long.plainFallback).not.toContain("/work/");
+    expect(long.richMessage.markdown).not.toContain("/work/");
+  }
+  const huge = buildFinalRichMessages({ ...snapshot, answerMarkdown: "x".repeat(61_000) + tag });
+  expect(huge.attachments[0].content.toString()).not.toContain("/home/");
+});

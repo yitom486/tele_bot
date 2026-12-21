@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AcpClient, AcpSessionHandle } from "@yitom/acp-client";
 import {
   extractSessionMeta,
@@ -6,6 +9,7 @@ import {
   isReadOnlyToolCall,
   logoutCompat,
   pickAutoApproveOptionId,
+  probeQuotaCompat,
   probeRuntimeCapabilities,
   setConfigOptionCompat,
 } from "../src/acp/compatibility";
@@ -209,5 +213,127 @@ describe("ACP compatibility & normalizer", () => {
     expect(resolveRuntimeInfo("codex-acp")?.supportTier).toBe("tier1-verified");
     expect(resolveRuntimeInfo("claude")?.supportTier).toBe("tier2-contract");
     expect(resolveRuntimeInfo("antigravity-cli")?.supportTier).toBe("tier2-contract");
+  });
+
+  test("probeQuotaCompat checks `agy login --status` first and never triggers usage or -p /usage when unauthorized", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tele-bot-agy-unauth-"));
+    try {
+      const sentinel = join(tmp, "should-not-spawn-usage");
+      const fakeAgy = join(tmp, "fake-agy");
+      writeFileSync(
+        fakeAgy,
+        `#!/usr/bin/env bun
+import { writeFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args[0] === "login" && args[1] === "--status") {
+  console.error("Error: not signed in; run 'agy login' to sign in");
+  process.exit(1);
+}
+writeFileSync(${JSON.stringify(sentinel)}, args.join(" "), "utf8");
+process.exit(0);
+`,
+        "utf8",
+      );
+      chmodSync(fakeAgy, 0o755);
+
+      const quota = await probeQuotaCompat(null, "antigravity-cli", "s-unauth", {
+        env: { AGY_PATH: fakeAgy },
+      });
+      expect(quota).not.toBeNull();
+      expect(quota!.provider).toBe("Antigravity");
+      expect(quota!.status).toBe("unauthorized");
+      expect(existsSync(sentinel)).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("Antigravity quota ignores stale credentials, unexpected exits and ambiguous status without starting a prompt", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tele-bot-agy-safe-"));
+    try {
+      const sentinel = join(tmp, "unexpected-command");
+      const fakeAgy = join(tmp, "fake-agy");
+      writeFileSync(fakeAgy, `#!/usr/bin/env bun
+import { writeFileSync } from "node:fs";
+if (process.argv.slice(2).join(" ") !== "login --status") {
+  writeFileSync(${JSON.stringify(sentinel)}, process.argv.slice(2).join(" "));
+  process.exit(1);
+}
+console.error(process.env.STATUS_OUTPUT);
+process.exit(Number(process.env.STATUS_EXIT));
+`, { mode: 0o755 });
+      for (const [output, exit, expected] of [
+        ["Signed in as sample@example.invalid (Google OAuth).\nError: could not verify saved credentials: EOF", 1, undefined],
+        ["Error: could not verify saved credentials: EOF", 1, undefined],
+        ["Unknown flag --status", 1, undefined],
+        ["", 0, undefined],
+        ["Not signed in.", 0, "unauthorized"],
+        ["Credentials expired", 1, "unauthorized"],
+      ] as const) {
+        const quota = await probeQuotaCompat(null, "agy", "status", {
+          env: { AGY_PATH: fakeAgy, STATUS_OUTPUT: output, STATUS_EXIT: String(exit) },
+        });
+        expect(quota?.status).toBe(expected);
+        expect(existsSync(sentinel)).toBe(false);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("Antigravity never delegates to a wrapped client that could start interactive OAuth", async () => {
+    let calls = 0;
+    const client = { getQuota: async () => { calls++; return null; } };
+    const quota = await probeQuotaCompat(client, "antigravity-cli", "missing", {
+      env: { AGY_PATH: "/nonexistent-tele-bot-test-agy" },
+    });
+    expect(quota).toBeNull();
+    expect(calls).toBe(0);
+  });
+
+  test("probeQuotaCompat parses fast `agy usage --json` output when signed in", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tele-bot-agy-ok-"));
+    try {
+      const fakeAgy = join(tmp, "fake-agy");
+      writeFileSync(
+        fakeAgy,
+        `#!/usr/bin/env bun
+const args = process.argv.slice(2);
+if (args[0] === "login" && args[1] === "--status") {
+  console.log("Signed in as test@example.com (Google OAuth).");
+  process.exit(0);
+}
+if (args[0] === "usage" && args[1] === "--json") {
+  console.log(JSON.stringify({
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Claude / GPT",
+            buckets: [{ name: "5h limit", window: "5h", remaining_fraction: 0.72 }]
+          }
+        ]
+      }
+    }
+  }));
+  process.exit(0);
+}
+process.exit(1);
+`,
+        "utf8",
+      );
+      chmodSync(fakeAgy, 0o755);
+
+      const quota = await probeQuotaCompat(null, "antigravity-cli", "s-ok", {
+        env: { AGY_PATH: fakeAgy },
+      });
+      expect(quota).not.toBeNull();
+      expect(quota!.status).toBe("ok");
+      expect(quota!.provider).toBe("Antigravity");
+      expect(quota!.primaryWindow?.percentLeft).toBe(72);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

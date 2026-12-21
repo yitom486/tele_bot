@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { createIntegrationHarness } from "./integration/harness";
+import { exerciseFileCitations } from "./mobile-file-citations";
 import { exerciseLargeUpload } from "./mobile-large-upload";
 import { exerciseLoginRenewal } from "./mobile-login-renewal";
 import { exerciseSteering } from "./mobile-steering";
@@ -432,6 +433,11 @@ try {
     });
     await exerciseSteering(steeringPage, distDir);
     await steeringPage.close();
+    const citationPage = await browser.newPage({
+      viewport: { width: 360, height: 780 }, isMobile: true, hasTouch: true, locale: "zh-CN",
+    });
+    await exerciseFileCitations(citationPage, distDir);
+    await citationPage.close();
     const imagePage = await browser.newPage({
       viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
     });

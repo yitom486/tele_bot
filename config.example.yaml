@@ -44,6 +44,8 @@ media:
     # args: ["-m", "/path/to/ggml-small.bin", "-l", "zh", "--no-timestamps", "-f", "{file}"]
 
 workspaces:
+  # Reply attachments resolve inside each session workspace, including .tele_bot_uploads/.
+  # The reader requests a file only after a user chooses to download or send it.
   defaultWorkspace: "/path/to/projects/tele_bot"
   presets:
     tele_bot: "/path/to/projects/tele_bot"
@@ -141,6 +143,12 @@ session:
   defaultApprovalMode: "auto_all"
   # Disconnect idle ACP child processes after 30 minutes (session ID stays saved for resume)
   idleTimeoutMs: 1800000
+  # Under Linux memory pressure, release one older resumable idle connection per tick.
+  # Use 300000 for 5 minutes. Zero disables early reclamation.
+  pressureIdleTimeoutMs: 0
+  # Per external ACP agent and its children. Requires Linux cgroup v2 and systemd-run --user.
+  # Set to 3072 for a 3 GiB MemoryHigh soft threshold. Zero keeps the original launcher.
+  agentMemoryHighMiB: 0
   # Health check interval for active ACP connections (ms)
   healthCheckIntervalMs: 60000
   # Control-plane RPC timeout (ms)
@@ -181,10 +189,10 @@ webapp:
   port: 8788
   # HTTPS URL exposed via Cloudflare Tunnel / Tailscale Funnel / reverse proxy (or TELE_BOT_WEBAPP_URL)
   publicUrl: "${TELE_BOT_WEBAPP_URL}"
-  # Optional HTTPS origins forwarding to this same server. Remove unused keys.
-  # Set the matching variables in .env before uncommenting. Requires devBypass off.
   # Telegram launch and renewal window in seconds (60–604800). Reopen after 30 days at most.
   initDataMaxAgeSec: 604800
+  # Optional HTTPS origins forwarding to this same server. Remove unused keys.
+  # Set the matching variables in .env before uncommenting. Requires devBypass off.
   # directOrigins:
   #   tailscale: "${TELE_BOT_TAILSCALE_ORIGIN}"
   #   lan: "${TELE_BOT_LAN_ORIGIN}"

@@ -43,7 +43,7 @@
 | `POST` | `/api/sessions/:id/config` | Telegram `initData` | 修改 `configId/value`、`approvalMode`、`showThinking`、`showTools`、`codeMode` |
 | `POST` | `/api/sessions/:id/quota/refresh` | Telegram `initData` | 刷新当前运行时配额并广播 `quota_updated` 事件 |
 | `POST` | `/api/sessions/:id/reconnect` | Telegram `initData` | 强制重连当前会话的 ACP 运行时 |
-| `POST` | `/api/sessions/:id/compact` | Telegram `initData` | 主动压缩当前会话上下文（可选 `{ instructions }`；能力门控） |
+| `POST` | `/api/sessions/:id/compact` | Telegram `initData` | 主动压缩当前会话上下文（可选 `{ instructions }`）。Codex 原生会话等待完成确认，最长等待 105 秒。WebRTC 连接下该请求走同源 HTTPS，超时不自动重发 |
 | `POST` | `/api/sessions/:id/rewind` | Telegram `initData` | 回退历史轮次/检查点（可选 `{ numTurns, dryRun }`；能力门控） |
 | `POST` | `/api/sessions/:id/fork` | Telegram `initData` | 从当前会话分叉出严格隔离的新会话/话题（可选 `{ title, upToMessageId, lastTurnId, beforeTurnId }`；能力门控） |
 | `GET` | `/api/sessions/:id/goal` | Telegram `initData` | 读取 Codex 原生会话的线程目标（`thread/goal/get`） |
@@ -369,11 +369,24 @@ bun run web:publish "$artifact_dir" --ssh your-ssh-alias /absolute/path/to/tele_
 
 脚本定期触发垃圾回收并记录 JavaScript 堆大小，浏览器还会记录文档、DOM 节点和事件监听器数量。比较预热后多轮样本的趋势。堆采样不涵盖全部进程内存，模拟请求耗时也无法推算真实模型吞吐量。
 
+### 4.5 Linux 会话内存管理
+
+`session.agentMemoryHighMiB` 与 `session.pressureIdleTimeoutMs` 都默认关闭。启用前确认主机提供 cgroup v2 的 memory 控制器，并在服务账号下运行以下检查。若 systemd 用户总线不可用或命令缺少所需参数，保持第一项为 0。启用后启动失败会返回错误，避免在无隔离的情况下静默重试。
+
+```bash
+/usr/bin/systemd-run --user --scope --quiet --collect --expand-environment=no --property=MemoryHigh=3072M -- /usr/bin/true
+```
+
+- `agentMemoryHighMiB: 3072` 给新启动的标准 ACP 子进程及其后代设置 3 GiB 的 `MemoryHigh`，不设置 `MemoryMax`。超出软阈值可能触发回收和限速。整机内存耗尽时，系统仍可能终止进程。使用 `systemctl --user list-units 'tele-bot-agent-*.scope'` 查看各组。独立启动的终端、临时探测客户端和自带启动器的运行时不在此范围内。
+- `pressureIdleTimeoutMs: 300000` 仅在小于 `idleTimeoutMs` 时生效。可用内存不超过总内存的 15%，或 `/proc/pressure/memory` 中 `full` 的 10 秒和 60 秒平均值分别达到 10% 和 3% 时，优先释放最久闲置且可恢复的连接。单独的交换分区占用不会触发回收。指标缺失时仅依赖可读指标。
+- 每次检查最多提前释放一个连接，记录 `memory_pressure_idle`。常规空闲超时仍按 `idleTimeoutMs` 执行。运行、压缩、连接、审批、交互、认证、额度刷新和排队期间均跳过空闲回收。可在内存紧张的机器上将 `healthCheckIntervalMs` 调为 10000。
+- 配置在负责 ACP 的进程下次启动时生效。更新前确认任务、审批、队列和工作区终端已空闲。修改这两个值为 0 可在下次启动时关闭策略。
+
 ## 5. 常用诊断与排障速查
 
 | 现象 | 检查命令 / 排查点 | 处理方式 |
 | :--- | :--- | :--- |
-| 某运行时不可用或认证失败 | `bun run smoke:runtimes` | 检查对应 CLI 是否在 `PATH`（以及 systemd `Environment=PATH`）中，并先在本机完成对应 CLI 登录 |
+| 某运行时不可用或认证失败 | `bun run smoke:runtimes` 默认跳过真实额度。按需加 `--with-quota`。 | 检查对应 CLI 是否在 `PATH`（以及 systemd `Environment=PATH`）中，并先在本机完成对应 CLI 登录 |
 | Mini App 登录提示 `Executable not found in $PATH` | `systemctl --user show tele-bot.service -p Environment`；`ls ~/.local/bin/agy` | 确认服务 `PATH` 含 CLI 安装目录（如 `%h/.local/bin`），或在 `config.yaml` 的 `runtimes.overrides.<id>.command` 配置绝对路径；远端登录子进程会继承 `PATH`/`HOME` 并剔除网关密钥 |
 | Antigravity TUI/Tailscale 已登录，Mini App 仍显示旧账号 / 状态未知 | 检查服务环境是否强制文件存储 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，并刷新状态 | Tailscale SSH 会话默认把凭证写入文件，而 `systemd --user`（带 `DBUS_SESSION_BUS_ADDRESS`）默认优先读 OS Keyring。`tele_bot` 已统一为所有 `agy` 子进程（ACP/CLI 探测/终端）注入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，并在 `auth/status` 检测切换或外部登录后自动失效旧会话并重连；若服务进程是旧版，重启 `tele-bot-worker.service` 与 `tele-bot.service` 即可 |
 | 运行 Agent 回合中出现 `ACP worker restarted during turn` | 检查是否在由 `tele-bot-worker.service` 托管的 Agent 回合内执行了重启 Worker 命令 | 禁止在活跃 Agent 回合内部执行 `systemctl --user restart tele-bot-worker.service`：Worker 进程正是当前回合子进程的宿主，自重启会直接杀掉正在执行命令的 Agent 进程并中断回合；如需重启 Worker，请从独立终端执行 |

@@ -435,7 +435,9 @@ export function isInsideTelegramWebApp(
 export async function triggerPlatformDownload(
   url: string,
   fileName: string,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; method: "telegram" | "browser" | "unsupported" | "unconfirmed" }> {
+  if (signal?.aborted) throw signal.reason;
   const absUrl = new URL(url, window.location.origin).toString();
   const tg = getTg();
 
@@ -444,28 +446,32 @@ export async function triggerPlatformDownload(
       typeof tg?.downloadFile === "function" &&
       (typeof tg.isVersionAtLeast !== "function" || tg.isVersionAtLeast("8.0"));
     if (canNativeDownload && tg?.downloadFile) {
-      return await new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
+        // Telegram owns the OS prompt. A closed reader must stop waiting for its callback.
         let settled = false;
+        const cleanup = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
+        };
+        const cancel = () => {
+          cleanup();
+          reject(signal?.reason);
+        };
         const timer = window.setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            resolve({ ok: false, method: "unconfirmed" });
-          }
+          cleanup();
+          resolve({ ok: false, method: "unconfirmed" });
         }, 30_000);
+        signal?.addEventListener("abort", cancel, { once: true });
         try {
           tg.downloadFile!({ url: absUrl, file_name: fileName }, (accepted) => {
-            if (!settled) {
-              settled = true;
-              window.clearTimeout(timer);
-              resolve({ ok: accepted, method: "telegram" });
-            }
+            cleanup();
+            resolve({ ok: accepted === true, method: "telegram" });
           });
         } catch {
-          if (!settled) {
-            settled = true;
-            window.clearTimeout(timer);
-            resolve({ ok: false, method: "unsupported" });
-          }
+          cleanup();
+          resolve({ ok: false, method: "unsupported" });
         }
       });
     }

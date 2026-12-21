@@ -25,6 +25,7 @@ import { api } from "@/lib/api";
 import { useMediaDownload } from "@/hooks/use-media-download";
 import { haptic, mountPlatformBackButton } from "@/lib/platform";
 import { WorkspaceCodePreview } from "./WorkspaceCodePreview";
+import { workspacePreviewFormat } from "@/lib/workspace-preview";
 import { WorkspaceMarkdownPreview } from "./WorkspaceMarkdownPreview";
 
 interface WorkspaceFilePreviewProps {
@@ -78,10 +79,11 @@ export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
 function WorkspaceFileContents({
   sessionId, path, fragment, onOpenFile, onQuote,
 }: Pick<WorkspaceFilePreviewProps, "sessionId" | "fragment" | "onOpenFile" | "onQuote"> & { path: string }) {
-  const isHtmlFile = /\.(?:html|htm)$/i.test(path);
+  const format = workspacePreviewFormat(path);
+  const isHtmlFile = format === "html";
   const isSvgFile = /\.svg$/i.test(path);
-  const isImageFile = /\.(?:png|jpe?g|webp|gif|svg)$/i.test(path);
-  const isMarkdownPath = /\.(?:md|markdown|mdown|mkd)$/i.test(path);
+  const isImageFile = format === "image";
+  const isMarkdownPath = format === "markdown";
 
   const [showSource, setShowSource] = useState(false);
   const [wrap, setWrap] = useState(false);

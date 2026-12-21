@@ -1,12 +1,13 @@
-import { ACP_CLIENT_VERSION, probeRuntimeQuota } from "@yitom/acp-client";
+import { ACP_CLIENT_VERSION } from "@yitom/acp-client";
+import { probeQuotaCompat } from "../acp/compatibility";
 import { checkRuntimeAvailability } from "../acp/runtime-catalog";
 import { AppConfigSchema } from "../config/schema";
-import { withUnifiedRuntimeAuthEnv } from "../shared/gateway-env";
+import { omitGatewaySecretEnv, withUnifiedRuntimeAuthEnv } from "../shared/gateway-env";
 import { formatQuotaResetTime, formatQuotaStatusLabel } from "../shared/quota-format";
 import { measureControlPanelWidget } from "../telegram/widget-panel";
 
 async function main(): Promise<void> {
-  const skipQuota = process.argv.includes("--skip-quota");
+  const skipQuota = !process.argv.includes("--with-quota") || process.argv.includes("--skip-quota");
   console.log(`=== @yitom/acp-client npm version: ${ACP_CLIENT_VERSION} ===`);
 
   const dummyConfig = AppConfigSchema.parse({
@@ -29,11 +30,13 @@ async function main(): Promise<void> {
   }
 
   if (skipQuota) {
-    console.log("\n=== Quota Probe Check: skipped (--skip-quota) ===");
+    console.log("\n=== Quota Probe Check: skipped (opt in with --with-quota) ===");
   } else {
     console.log("\n=== Quota Probe Check (read-only) ===");
     const quotaResults = await Promise.allSettled(
-      targets.map((id) => probeRuntimeQuota(id, { env: withUnifiedRuntimeAuthEnv(id, process.env) })),
+      targets.map((id) => probeQuotaCompat(null, id, undefined, {
+        env: withUnifiedRuntimeAuthEnv(id, omitGatewaySecretEnv(process.env)),
+      })),
     );
     targets.forEach((id, idx) => {
       const q = quotaResults[idx];

@@ -85,4 +85,17 @@ describe("normalizeStreamdownMarkdown", () => {
     const outWithRoot = normalizeStreamdownMarkdown(input, "/home/tty123/projects/montree");
     expect(outWithRoot).toContain("SDK 会话选项 (`docs/api-reference.md:50`)");
   });
+
+  test("shows the report and archive names instead of Codex directives or machine paths in copied replies", () => {
+    const root = "/home/user/lexdistill";
+    const answer = ["pdf", "zip"].map((ext) =>
+      ':codex-file-citation{path="' + root + '/.tele_bot_uploads/LexDistill-Beta-20261217.' + ext + '" purpose="output"}'
+    ).join("\n\n");
+    const copied = normalizeStreamdownMarkdown(answer, root);
+    expect(copied).not.toContain("codex-file-citation");
+    expect(copied).not.toContain("/home/");
+    expect(copied).not.toContain(".tele_bot_uploads");
+    expect(copied).toContain("LexDistill-Beta-20261217.pdf");
+    expect(copied).toContain("LexDistill-Beta-20261217.zip");
+  });
 });

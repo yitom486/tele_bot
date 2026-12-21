@@ -399,6 +399,9 @@ describe("@yitom/acp-client@0.4.1 integration", () => {
               },
               compact: async (cOpts?: { instructions?: string }) => {
                 compactCalls.push(cOpts);
+                capturedCallbacks?.onNativeNotification?.({
+                  method: "thread/compacted", sessionId: "acp-native-1", params: {},
+                });
                 return { ok: true, value: {} };
               },
               rewind: async (rOpts?: { numTurns?: number; dryRun?: boolean }) => {

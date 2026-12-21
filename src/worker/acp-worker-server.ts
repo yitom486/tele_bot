@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Socket, SocketListener } from "bun";
 import type { Database } from "bun:sqlite";
-import { SessionManager, type AcpClientFactory, type PermissionPromptRequest } from "../acp/session-manager";
+import { SessionManager, type AcpClientFactory, type QuotaProbe, type PermissionPromptRequest } from "../acp/session-manager";
 import { CodemodeMcpProvider } from "../adapters/codemode-mcp.adapter";
 import { FileDeliveryMcpProvider } from "../adapters/file-delivery-mcp.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
@@ -79,6 +79,7 @@ export interface AcpWorkerServerOptions {
   socketPath?: string;
   dbPath?: string;
   acpClientFactory?: AcpClientFactory;
+  quotaProbe?: QuotaProbe;
   mcpProviders?: McpProviderPort[];
 }
 
@@ -150,6 +151,7 @@ export class AcpWorkerServer {
       },
       options.acpClientFactory,
       this.mcpProviders,
+      options.quotaProbe,
     );
   }
 
@@ -741,12 +743,15 @@ export class AcpWorkerServer {
         case "cancelTurn":
           result = await this.sessionManager.cancelTurn(String(p.sessionId));
           break;
-        case "compactSession":
+        case "compactSession": {
+          const sid = String(p.sessionId);
           result = await this.sessionManager.compactSession(
-            String(p.sessionId),
+            sid,
             p.options as { instructions?: string } | undefined,
           );
+          this.emitSnapshotUpdate(sid, this.sessionManager.getRuntimeView(sid));
           break;
+        }
         case "rewindSession":
           result = await this.sessionManager.rewindSession(
             String(p.sessionId),

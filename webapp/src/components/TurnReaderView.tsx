@@ -6,7 +6,9 @@ import {
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { AlertCircle, Check, Copy, Info, Loader2, Minimize2, Target, X } from "lucide-react";
+import { AlertCircle, Info, Loader2, Minimize2, Target, X } from "lucide-react";
+import { CopyLatestReply } from "@/components/turn-reader/CopyLatestReply";
+import { ReaderWorkspaceContext } from "@/components/turn-reader/ReaderWorkspaceContext";
 import { Thread } from "@/components/assistant-ui/elements/thread.aui";
 import {
   ComposerDraftBridge,
@@ -188,7 +190,6 @@ export function TurnReaderView({
     steerQueuedPrompt,
   } = useSessionMutations(sessionId);
 
-  const [copiedLatest, setCopiedLatest] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [dismissedProposedPlanKey, setDismissedProposedPlanKey] = useState<string | null>(null);
   const [goalExpanded, setGoalExpanded] = useState(false);
@@ -298,6 +299,8 @@ export function TurnReaderView({
   }, [allTurns, expandedInitialWindow]);
 
   const view = stateQuery.data;
+  const workspaceRoot = view?.record.id === sessionId ? view?.record.workspaceRoot : undefined;
+  const readerWorkspace = useMemo(() => ({ sessionId, root: workspaceRoot }), [sessionId, workspaceRoot]);
 
   const sessionPermissions = useMemo(
     () =>
@@ -960,22 +963,7 @@ export function TurnReaderView({
           )}
         </div>
 
-        {latestAnswer && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-6 sm:h-7 shrink-0 px-2 text-[11px] sm:text-xs"
-            onClick={() => {
-              void navigator.clipboard.writeText(latestAnswer);
-              haptic("success");
-              setCopiedLatest(true);
-              setTimeout(() => setCopiedLatest(false), 1500);
-            }}
-          >
-            {copiedLatest ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-            复制最新回复
-          </Button>
-        )}
+        {latestAnswer && <CopyLatestReply markdown={latestAnswer} />}
       </div>
 
       {/* Active /goal objective pill */}
@@ -1066,24 +1054,26 @@ export function TurnReaderView({
 
       {/* assistant-ui Thread */}
       <Card className="flex-1 min-h-0 overflow-hidden py-0">
-        <QuickComposerContext.Provider value={quickComposerValue}>
-          <AssistantRuntimeProvider runtime={runtime}>
-            <ComposerDraftBridge
-              sessionId={sessionId}
-              busySubmitTriggerRef={busySubmitTriggerRef}
-              onHydrateAttachment={handleHydrateAttachment}
-            />
-            <Thread
-              components={THREAD_COMPONENTS}
-              autoFocus={false}
-              scrollerKey={sessionId}
-              scrollToBottomSignal={scrollToBottomSignal}
-              onComposerTextChange={handleComposerTextChange}
-              onBusyEnter={handleBusyEnter}
-              onComposerKeyDown={handleComposerKeyDown}
-            />
-          </AssistantRuntimeProvider>
-        </QuickComposerContext.Provider>
+        <ReaderWorkspaceContext.Provider value={readerWorkspace}>
+          <QuickComposerContext.Provider value={quickComposerValue}>
+            <AssistantRuntimeProvider runtime={runtime}>
+              <ComposerDraftBridge
+                sessionId={sessionId}
+                busySubmitTriggerRef={busySubmitTriggerRef}
+                onHydrateAttachment={handleHydrateAttachment}
+              />
+              <Thread
+                components={THREAD_COMPONENTS}
+                autoFocus={false}
+                scrollerKey={sessionId}
+                scrollToBottomSignal={scrollToBottomSignal}
+                onComposerTextChange={handleComposerTextChange}
+                onBusyEnter={handleBusyEnter}
+                onComposerKeyDown={handleComposerKeyDown}
+              />
+            </AssistantRuntimeProvider>
+          </QuickComposerContext.Provider>
+        </ReaderWorkspaceContext.Provider>
       </Card>
     </div>
   );

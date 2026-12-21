@@ -133,6 +133,8 @@ export function formatLocalFileLink(
   return cleanLabel;
 }
 
+export const MAX_WORKSPACE_REFERENCES = 12;
+
 export interface ReferencedWorkspaceFile {
   imageAlt?: string;
   relPath: string;
@@ -147,19 +149,27 @@ export function resolveWorkspaceReference(
   if (!url || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(url) && !isLocalPathOrFileUrl(url)) {
     return undefined;
   }
-  const root = normalizeSlashPath(workspaceRoot ?? "");
   const ref = extractLocalFileRef(url);
-  let relPath = ref.decodedPath;
+  const relPath = workspaceRelativePath(ref.decodedPath, workspaceRoot, image && !isLocalFileUrl(url));
+  return relPath ? { relPath, fileName: ref.basename, lineRange: ref.lineRange } : null;
+}
+
+/** Receives a literal filesystem path. Only URL callers should decode % escapes or strip fragments. */
+export function workspaceRelativePath(
+  path: string, workspaceRoot?: string, allowBare = false,
+): string | null {
+  const root = normalizeSlashPath(workspaceRoot ?? "");
+  let relPath = path;
   if (root && relPath.startsWith(root + "/")) {
     relPath = relPath.slice(root.length + 1);
   } else if (relPath.startsWith("./")) {
     relPath = relPath.slice(2);
-  } else if (!image || isLocalFileUrl(url)) {
+  } else if (!allowBare) {
     return null;
   }
   if (!relPath || /^(?:\/|[a-z]:)/i.test(relPath) || relPath.includes("\0") ||
       relPath.split("/").some((part) => !part || part === "." || part === "..")) return null;
-  return { relPath, fileName: ref.basename, lineRange: ref.lineRange };
+  return relPath;
 }
 
 /**
@@ -169,7 +179,7 @@ export function resolveWorkspaceReference(
 export function extractWorkspaceFileLinks(
   markdown: string,
   workspaceRoot?: string,
-  maxItems = 12,
+  maxItems = MAX_WORKSPACE_REFERENCES,
 ): ReferencedWorkspaceFile[] {
   if (!markdown || !markdown.includes("](")) return [];
   const seen = new Set<string>();

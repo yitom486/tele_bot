@@ -5,11 +5,15 @@ import { join } from "node:path";
 import type { AcpAgentQuota, AcpClientOptions, AcpConfigOption, AcpSessionHandle } from "@yitom/acp-client";
 import { Bot } from "grammy";
 import type { Update } from "@grammyjs/types";
-import type { AcpClientLike } from "../../src/acp/session-manager";
+import type { AcpClientLike, QuotaProbe } from "../../src/acp/session-manager";
 import { createAppContainer, type AppContainer } from "../../src/bootstrap/container";
 import { AppConfigSchema, type AppConfig } from "../../src/config/schema";
 import type { WebRtcRelayPort } from "../../src/ports/outbound";
 import type { WebAppRealtimeEvent } from "../../src/shared/contracts";
+
+// The injected client owns the fixture account. Never probe the host when disconnected.
+export const fixtureQuota: QuotaProbe = async (client, _runtimeId, sessionId, options) =>
+  client ? client.getQuota({ sessionId, ...options }) : null;
 
 export interface RecordedBotApiCall {
   method: string;
@@ -83,7 +87,7 @@ export class FakeAcpController {
     const controller = this;
     return (opts: AcpClientOptions): AcpClientLike => {
       const idx = controller.spawned.length + 1;
-      const acpSessionId = `acp-sess-${idx}`;
+      let acpSessionId = `acp-sess-${idx}`;
       const runtimeId =
         typeof opts.runtime === "string" ? opts.runtime : opts.runtime?.id ?? "unknown";
       const cwd = opts.workspaceRoot ?? "";
@@ -288,7 +292,12 @@ export class FakeAcpController {
             },
           };
         },
-        async createSession() {
+        async createSession(options) {
+          if (options?.restorePolicy === "restore-only" && options.resumeSessionId) {
+            acpSessionId = options.resumeSessionId;
+            record.acpSessionId = acpSessionId;
+            Object.assign(handle, { sessionId: acpSessionId, restoreMethod: "resume" });
+          }
           return { ok: true, value: handle };
         },
         async getQuota() {
@@ -371,7 +380,7 @@ export async function createIntegrationHarness(opts?: {
   const config: AppConfig = AppConfigSchema.parse({
     // The fake ACP controller owns quota data. Keep usage probes off the host account.
     runtimes: {
-      overrides: { "antigravity-cli": { env: { AGY_PATH: join(rootDir, "no-host-agy") } } },
+      overrides: { "antigravity-cli": { command: join(rootDir, "no-host-agy") } },
     },
     telegram: {
       botToken,
@@ -500,6 +509,7 @@ export async function createIntegrationHarness(opts?: {
     dbPath: ":memory:",
     bot,
     acpClientFactory: acp.createFactory(),
+    quotaProbe: fixtureQuota,
     mermaidRenderer: null,
     webrtcRelay: opts?.webrtcRelay,
     distDir: opts?.distDir ?? distDir,

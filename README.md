@@ -34,11 +34,12 @@
   - **可选直连与 WebRTC P2P**。支持配置 `webapp.directOrigins`（`lan` / `tailscale`）以及可选内置 Go `pion/webrtc` Sidecar（`webapp.webrtc.enabled: true`），优先局域网，其余线路按延迟优选。点顶部网络状态可查看心跳、故障原因与重试倒计时。支持 ICE 重启和自动回退，请保留用于页面加载和信令协商的公网入口。详见[接入与回退步骤](./docs/OPERATIONS.md#direct-routes)。
   - 移动端可按住右侧目录条沿刻度滑动查看问题摘要，松手跳到对应消息。回合进行时，状态徽标在本地刷新计时。
   - 工作区 Markdown 文件用 TanStack Markdown 预览，可切换源码并打开文档中的工作区文件链接。源码与 Git Diff 支持语法高亮；文件预览可用关闭按钮、Esc 或 Telegram 返回键退出。
-  - 阅读页可直接预览回复中的工作区 PNG、JPEG、WebP 和 GIF。建议把要展示的截图放在当前工作区的 `.tele_bot_uploads/`，使用 `![首页](./.tele_bot_uploads/home.png)` 引用。正文靠近视口时加载缩略图，点击打开原图画廊，支持双指缩放、左右滑动和键盘切图。画廊下方显示原图读取的线路和耗时。加载失败时可以重试。遇到网络、解码或服务端异常时，还可以点击「用下载通道预览」，在阅读页查看原图，不会自动发送到聊天。每段回复最多识别 12 个不同的文件，末尾提供下载和发送按钮。工作区外的图片需由 Agent 放入工作区后重新引用。要在 Telegram 聊天中实际收到附件，请让 Agent 调用 `tele_send_file` 或点击发送按钮。
+  - **阅读页附件**。Codex 回复中的 `:codex-file-citation{path="./.tele_bot_uploads/report.pdf" purpose="output"}` 会在原处显示文件名、「下载」和「发到对话」。重新打开历史回复也能使用。图片、Markdown、HTML 和常用文本附件支持点击「预览」在工作区打开。复制回复和新发出的 Telegram 文字只保留文件名。卡片引用当前工作区中的文件，点击时读取当时的内容，文件已移走或删除时需要重新生成。打开消息不会自动发送附件。
+  - 阅读页可直接预览回复中的工作区 PNG、JPEG、WebP 和 GIF。建议把要展示的截图放在当前工作区的 `.tele_bot_uploads/`，使用 `![首页](./.tele_bot_uploads/home.png)` 引用。正文靠近视口时加载缩略图，点击打开原图画廊，支持双指缩放、左右滑动和键盘切图。画廊下方显示原图读取的线路和耗时。加载失败时可以重试。遇到网络、解码或服务端异常时，还可以点击「用下载通道预览」，在阅读页查看原图，不会自动发送到聊天。每段回复最多为 12 个不同的文件提供操作，普通文件链接的按钮位于段末，与正文中的附件卡片去重。工作区外的图片需由 Agent 放入工作区后重新引用。要在 Telegram 聊天中实际收到附件，请让 Agent 调用 `tele_send_file` 或点击发送按钮。
   - 图片读取、下载通道预览和网页下载可经局域网、WebRTC、Tailscale 或公网。Telegram 系统下载需要 HTTPS，直连入口可用时先验证文件，再交给系统下载。取消下载不会转发到聊天。
-  - 工作区支持完整预览 HTML 和图片（上限 10 MB），下载文件或将文件发送到当前对话（上限 25 MB）。支持文档投递的会话还会提供 `tele_send_file` 工具，供 Agent 直接发送工作区内的文件。
   - 从手机发送大型 PDF 时，在工作台当前会话点击 `+` → 文件，选择原文件，等校验完成后发送。推荐放在手机的 `Download/教材`，隐藏的 `.local` 可能不会出现在选择器里。手机目录与主机目录相互独立。
   - 普通文件超过 25 MiB 自动分片，单个最大 2 GiB。多选文件按顺序上传。分片上传时显示线路、速度和预计剩余时间。保持页面打开，短暂断网后会从服务器确认的位置自动续传。若已重开页面或自动恢复停止，在原会话重选同一文件即可续传。主动点 × 会尝试清除未完成的上传。图片仍以 15 MiB 为限。上传只保存到工作区，发送时向 Agent 提供路径，不会自动导入教材。
+  - 工作区支持完整预览 HTML 和图片（上限 10 MB），下载文件或将文件发送到当前对话（上限 25 MB）。支持文档投递的会话还会提供 `tele_send_file` 工具，供 Agent 直接发送工作区内的文件。
   - 文件和图表的临时下载链接最长有效 5 分钟。网关最多缓存 64 个文件、合计 64 MiB，超限时最早生成的链接会提前失效。如遇 404，可重新导出。
 - **Bot API 10.4 交互式 HTML Widget 与细粒度审批策略**
   - 在话题内发送并置顶压缩体积 `<= 4KB` 的交互式 HTML Widget（降级兼容 Rich Status Card），支持气泡内一键切换审批模式（有意默认为 `auto_all` 全自动：写文件与执行命令等工具调用会自动放行；也可改为 `auto_readonly` / `ask`）、模型、配置、配额、停止与重连。
@@ -120,7 +121,7 @@ TELEGRAM_BOT_TOKEN=123456789:your-bot-token
 bun run smoke:runtimes
 ```
 
-该脚本检查默认启用的五个运行时以及 `opencode-v2`、`claude-native` 的命令、凭据状态和配额，并测量 Widget HTML 压缩体积。加上 `--skip-quota` 可跳过配额查询。
+默认检查本机运行时的命令与凭据可用性，并测量 Widget 压缩体积。需要查询真实额度时，单独执行 `bun run smoke:runtimes --with-quota`。`--skip-quota` 始终优先。Antigravity 仅在 `agy login --status` 确认已登录后才执行 `agy usage --json`。
 
 ### 4. 启动机器人
 
@@ -171,9 +172,15 @@ bun run dev
 6. **`notifications`**：`notifyOnDisconnect`、`notifyOnError`、`notifyOnQuotaWarning`，以及可选独立 `webhook`（`enabled`、`host`、`port`、`secret`）。
 7. **`webapp`**：`enabled`（默认 `true`，同进程托管 Hono REST/WS 与 Mini App 静态页）、`host`（默认 `127.0.0.1`，请保持只绑回环）、`port`（默认 `8788`）、`publicUrl`（HTTPS 公网访问地址）、`setMenuButton`（自动在聊天左下角挂出 `🖥️ 工作台` 入口）、`enableTerminal`（默认 `true`，允许在工作区页签内启动绑定工作区的 POSIX PTY 终端；通过 Telegram `initData` 自动鉴权无需密码，会剥离 `TELEGRAM_BOT_TOKEN`、`TUNNEL_TOKEN` 与全部 `TELE_BOT_*` 等网关密钥，保留 `OPENAI_API_KEY` 等运行时密钥，并用 `SHELL -il` 保留本机 `PATH`）。
 
----
 工作台登录默认有效 7 天，可在 `config.yaml` 中将 `webapp.initDataMaxAgeSec` 设为 60 至 604800 秒。前台使用时会自动续期，切回工作台时也会检查。同一次打开最多维持 30 天。续期凭证仅保存在页面内存中，原始登录信息到期后刷新页面可能需要重新登录。看到“登录已过期”时，先保存未发送的内容，再关闭工作台，从 Telegram 机器人菜单重新打开。后台 Agent 任务会继续运行。
 
+---
+
+### Linux 上的 Agent 内存管理
+
+在支持 cgroup v2 的 systemd 用户服务中，可在 `config.yaml` 的 `session` 下设置 `agentMemoryHighMiB: 3072`。每个新启动的外部 ACP 进程及其子进程共用独立的 3 GiB 内存软阈值，超过后可能变慢。自带进程启动器的运行时沿用自身管理方式。
+
+设置 `pressureIdleTimeoutMs: 300000` 后，当 Linux 可用内存不足或持续出现内存停顿时，每次健康检查最多提前断开一个闲置满 5 分钟且支持恢复的连接。会话 ID 和历史保留。两项默认均为 0，表示关闭。详细条件见[运维说明](docs/OPERATIONS.md)。
 
 ## 💬 Telegram 指令速查
 
@@ -328,8 +335,10 @@ bun run test:stability  # 离线压测 1,000 轮对话。追加 --long webapp/di
 bun run web:typecheck   # Mini App 前端 TypeScript 检查
 bun run web:build       # Mini App 前端生产构建（输出到 webapp/dist/）
 bun run web:publish /path/to/fresh-build # 复用已有文件，增量发布一份现成的 Mini App 构建产物
-bun run smoke:runtimes  # 本地运行时可用性、配额探针与 Widget 压缩体积检查
+bun run smoke:runtimes  # 本地运行时可用性与 Widget 压缩体积检查
 ```
+
+默认测试、移动端回归和发布检查均隔离宿主机的 Antigravity CLI。只有在需要验证真实 CLI 的凭据存储和授权失败流程时，才单独运行 `bun run test:live:agy`。该命令使用临时用户目录，启动真实 CLI 并向 OAuth 服务提交模拟授权码。无需在浏览器中授权。
 
 ---
 

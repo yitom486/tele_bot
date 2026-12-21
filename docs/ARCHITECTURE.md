@@ -196,6 +196,10 @@ sequenceDiagram
 
 ### 关键可靠性设计
 
+- `src/acp/session-memory.ts` 仅包装受管会话的外部启动命令。Linux 上按连接创建独立的 systemd 用户 scope 并设置 `MemoryHigh`，保持原有参数、标准流和 ACP 会话归属。健康检查读取可用内存和 PSI 指标，优先释放可恢复的闲置连接，保留数据库绑定并通知网关更新快照。发现、登录和临时探测不共享这些 scope。
+- 已绑定的 Codex 原生线程用 `restore-only` 和 `excludeTurns: true` 恢复，历史消息从 SQLite 分页读取。恢复失败或返回不同的线程时保留原绑定，避免长历史响应超过传输层单行上限后误建新会话。
+- 手动压缩期间，同一连接拒绝重复压缩和新提示。Worker 等待该线程的压缩结果，收到启动回执时不记成功。完成后先推送用量快照，再返回请求结果。断开或超时会提示用户检查状态。
+
 `DurablePromptQueue` 负责持久化队列的读写、去重查询、恢复和交接。启动、提升优先级和正常完成都由 `TurnService` 检查会话是否空闲及服务是否正在停止，再决定是否取出下一条。先发送下一轮的首个 `turn.delta`，再发送 `queue.updated`。原生插队失败时，只有原回合仍在执行才会触发中断。若已换轮，指令按普通追加处理，空闲时直接启动。
 
 Mini App 用 TanStack Query 的提交参数显示待确认的排队、插队和提权操作。临时预览只在当前界面显示，持久化队列以服务端确认为准。HTTP 回执写入时检查提交前记录的会话队列版本和连接快照版本，避免覆盖更新的推送。请求失败时保留后续输入并恢复原草稿和已上传附件。
@@ -258,7 +262,9 @@ flowchart TD
 - **回复完整性**。合并同一回合的 HTTP 历史和实时消息时，已结束的记录优先于生成中的草稿。当前阅读器在 WebSocket 握手后发现最新历史仍在生成、却没有匹配的实时流时，会重新读取一次历史，补回首次连接前错过的完成通知。
 - **历史缓存**。最近三个会话的阅读器保持挂载，保留已加载的分页。每个阅读器按回合对象复用消息转换结果，切换会话或附件来源后重新生成。`webapp/src/lib/history-cache.ts` 将无人订阅的 TanStack Query 历史缓存限制为最近八个会话，每个最多保留最新 30 轮。迟到的分页响应不能重建已淘汰的缓存或跳过缺失页。此策略不修改 SQLite 记录。
 - **工作区文件预览与多级导航**：使用 `@tanstack/markdown` 渲染工作区 Markdown（支持源码切换、相对路径链接跳转、语法高亮、以及关闭按钮 / `Esc` / Telegram `BackButton` 多级退回）；
-- **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()` / 回落直发当前对话。
+- **回复附件**。`src/shared/file-citations.ts` 在显示时解析代码示例以外的 Codex 文件引用。Telegram 在截短草稿和拆分长文前替换为文件名。Mini App 保留原始会话记录，复制和纯文本占位显示文件名。流式输出结束后，`prepareReaderCitations` 把工作区内的文件映射为当前消息专用的锚点，`ReaderFiles` 用映射中的文件名和操作替换锚点。卡片与普通链接共用每段 12 个文件的上限。
+- `ReaderWorkspaceContext` 从所属的阅读页获取会话 ID 和工作区。用户点击后，`useReaderFileActions` 调用现有文件导出接口，服务端校验会话归属和真实路径。切换会话时终止客户端尚未完成的请求和等待，已交给系统或 Telegram 的操作无法撤回。仅在服务端确认 `sentToChat` 后显示投递成功。
+- **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()`。不支持系统下载时，用户可以另行选择「发到对话」。
 - **阅读页的工作区图片**。回复结束后，`StreamdownRenderer` 将 Markdown 图片与文件链接一起去重。只有当前工作区内、在引用列表中的位图才由 `ReaderImage` 通过带认证的 `/api/sessions/:id/file/raw` 加载。服务端继续校验会话归属、真实路径与 10 MB 上限，客户端检查 MIME，除最后一路外，每条可重试线路上限 12 秒，最后一路最长 30 秒，WebRTC 自身的超时仍生效。缩略图使用 Bun.Image，按会话和路径短时缓存。原图由 Yet Another React Lightbox 按当前页和相邻页加载。浏览器无法显示对象 URL 时，仅在本机将同一份位图转成 data URL。用户也可主动使用下载通道预览，经过会话鉴权后以 `deliverToChat: false` 获取短时下载地址，再用同一用户的凭据分块读取，校验路径、分块类型和长度。拒绝访问时不提供备用入口。组件卸载时取消读取并释放图片资源。外部本机路径只显示说明。预览不触发 Telegram 投递，用户点发送后按 `sentToChat` 回执反馈。
 - **媒体选路**。`ConnectionManager.readMedia` 只读取同实例探针确认的入口和已建立的 WebRTC 通道，`MediaTransport` 在收到完整响应体后才记录成功，按实例保留最近的性能样本。导出文件采用不可变缓存快照，`GET /api/downloads/:token?part=N` 再次检查导出者。Telegram 原生下载只接受 HTTPS 地址，单独使用短时令牌和 HEAD 校验。预览和下载不重放发送操作。
 - **临时文件生命周期**。HTTP 文件和图表导出共用进程内的 `DownloadArtifactCache`。缓存上限为 64 个条目和 64 MiB 文件内容，超限按写入顺序淘汰。单个定时器在空闲时也会清理到期条目，读取不会延长 5 分钟有效期。容器关闭时清空缓存并拒绝迟到的写入。MCP 的 `tele_send_file` 复用文件读取、归属校验和投递逻辑，直接发往对话，不生成下载链接。
@@ -394,13 +400,13 @@ erDiagram
 
 ## 8. 多种公网接入拓扑与纵深安全边界
 
-### 可选的直连选路
-
 ### Mini App 登录与续期
 
 `TelegramWebAuthProvider` 和兼容入口共用 `authorizeTelegramRequest`。每次请求都验证原始 Telegram 签名与白名单。`WebAuthResult` 可携带连接到期时间，只有通过请求头提交凭证的 `POST /api/auth/renew` 会附带续期结果。网关使用带用途标识的 HMAC 将访问证明和续期证明分别绑定到原始启动数据、签发时间和截止时间。证明无状态，网关重启后仍可校验。原始数据过期后，只有有效的续期证明能继续续期，绝对上限从 Telegram 签发时算起为 30 天。
 
 `telegram-session.ts` 在页面内存维护证明，合并并发续期，页面隐藏时暂停。只有同源续期请求携带续期证明，访问证明用于 HTTP、WebSocket 与 WebRTC 重连。凭证不写入引导缓存。聊天和终端连接到期后以新凭证握手，登录到期不取消后台任务。
+
+### 可选的直连选路
 
 浏览器始终从公网入口获取页面和带鉴权的 `/api/bootstrap`。启用 `webapp.directOrigins` 或 `webapp.webrtc` 后，HTTP 层在响应中加入 `routing`（含进程实例标识 `instanceId`、运维配置的 HTTPS 源以及可选的 `webrtc` ICE 配置）。前端只信任新鲜的同源响应，启动缓存不参与选路。每个端点必须反代同一进程。实例标识只用来发现错误回源，身份验证依赖 HTTPS / DTLS、Telegram 签名和既有的会话归属检查。
 
@@ -433,6 +439,10 @@ flowchart LR
 ## 9. 黑盒集成测试体系与二次开发指南
 
 ### 9.1 自动化测试
+
+`bun test` 启动时通过 `bunfig.toml` 覆盖继承的 `AGY_PATH`，并在 PATH 前放置拒绝调用的替身。网关和 Worker 可为 `SessionManager` 注入额度查询函数，集成测试只从测试客户端读取额度。移动端及稳定性测试直接运行脚本，使用同一套隔离配置。真实 OAuth 验收位于 `tests/live/agy-auth.ts`，由独立命令启动。
+
+登录面板和额度探针共用 `src/shared/cli-auth-status.ts`。Antigravity 仅在状态命令明确确认已登录后查询额度。临时网络错误或无法识别的结果保留已有额度。未登录或凭证过期时提示用户手动登录。两条 SDK 额度查询路径均可能发起交互式授权，Antigravity 不使用它们。
 
 1. **架构边界测试（[`tests/architecture-boundaries.test.ts`](../tests/architecture-boundaries.test.ts)）**：静态解析 `src/` 下所有 `.ts`/`.tsx` 的导入语句，从工程机制上防止反向依赖和跨层耦合。
 2. **全链路 Mock 黑盒集成测试（[`tests/integration/harness.ts`](../tests/integration/harness.ts) + [`tests/integration/hexagonal-blackbox.test.ts`](../tests/integration/hexagonal-blackbox.test.ts)）**：

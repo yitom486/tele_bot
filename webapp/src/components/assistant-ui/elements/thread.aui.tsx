@@ -36,6 +36,7 @@ import {
   formatChainOfThoughtSummary,
   summarizeChainOfThoughtGroup,
 } from "@/lib/assistant-parts";
+import { formatFileCitations } from "@shared/file-citations";
 import { normalizeStreamdownMarkdown } from "@/lib/markdown-preprocess";
 import { copyTextToClipboard, markdownToPlainText } from "@/lib/markdown-to-plain";
 import { haptic } from "@/lib/platform";
@@ -772,7 +773,7 @@ function useHistoricalReplyVisibility(running: boolean) {
       if (event.target !== node) return;
       const hidden = (event as ContentVisibilityAutoStateChangeEvent).skipped;
       // Keep diagram controls and in-progress file exports alive across scrolling.
-      if (hidden && node.querySelector('[data-streamdown="mermaid-block"], [data-slot="tele-referenced-files"]')) {
+      if (hidden && node.querySelector('[data-streamdown="mermaid-block"], [data-slot="tele-referenced-files"], [data-slot="tele-file-citation"][aria-busy="true"]')) {
         return;
       }
       setSkipped(hidden);
@@ -874,7 +875,7 @@ const AssistantMessage: FC = () => {
                 );
               }
               case "text":
-                return visibility.skipped ? part.text : <MarkdownText />;
+                return visibility.skipped ? formatFileCitations(part.text) : <MarkdownText />;
               case "reasoning":
                 return <Reasoning {...part} />;
               case "tool-call":

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fail closed when a test resolves the bare CLI through PATH.
+echo "Host agy is disabled in tests. Supply a fixture command instead." >&2
+exit 127

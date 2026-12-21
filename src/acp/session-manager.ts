@@ -34,6 +34,7 @@ import type {
   PromptAudioInput,
   SessionRecord,
 } from "../domain/models";
+import { agentRuntime, hostMemoryPressure } from "./session-memory";
 import { SessionResources } from "./session-resources";
 import type {
   ListLocalSessionsPortResult,
@@ -77,6 +78,7 @@ import {
   type NormalizedSessionMeta,
   type RuntimeCapabilities,
 } from "./compatibility";
+import { CodexCompaction } from "./codex-compaction";
 import {
   normalizeAcpSessionEvent,
   normalizeSessionUpdate,
@@ -106,6 +108,7 @@ export interface AcpClientLike {
     mcpHealth?: AcpMcpHealthMonitor;
     codeMode?: "on" | "off";
     suppressReplayUpdates?: boolean;
+    nativeOptions?: Record<string, unknown>;
   }): Promise<Result<AcpSessionHandle, AppError>>;
   closeSession?(sessionId: string): Promise<Result<void, AppError>>;
   listSessions?(options?: AcpListSessionsOptions): Promise<Result<AcpSessionPage, AppError>>;
@@ -120,6 +123,7 @@ export interface AcpClientLike {
   disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void>;
 }
 
+export type QuotaProbe = typeof probeQuotaCompat;
 export type AcpClientFactory = (options: AcpClientOptions) => AcpClientLike;
 
 export type { PermissionPromptRequest } from "./session-permissions";
@@ -185,11 +189,13 @@ interface ManagedSession extends SessionPermissionState {
   lastActivityAt: number;
   lastError?: string;
   activeTurnSink: TurnEventSink | null;
+  compaction?: CodexCompaction;
   handledUpdateRaws: WeakSet<object>;
   resources: SessionResources | null;
   connectLock: Promise<Result<SessionRuntimeView, AppError>> | null;
   intentionalDisconnect: boolean;
   awaitingAuth: boolean;
+  authRequests: number;
 }
 
 const INTENTIONAL_DISCONNECT_REASONS =
@@ -214,6 +220,7 @@ const DEFAULT_ACP_CLIENT_FACTORY: AcpClientFactory = (opts) => new AcpClient(opt
 export class SessionManager {
   private readonly managed = new Map<string, ManagedSession>();
   private readonly runtimeCommandsCache = new Map<string, AcpAvailableCommand[]>();
+  private checkingHealth = false;
   private healthTimer: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
 
@@ -223,12 +230,15 @@ export class SessionManager {
     private readonly listener: SessionLifecycleListener = {},
     private readonly clientFactory: AcpClientFactory = DEFAULT_ACP_CLIENT_FACTORY,
     private readonly mcpProviders: readonly McpProviderPort[] = [],
+    private readonly quotaProbe: QuotaProbe = probeQuotaCompat,
   ) {}
 
   startHealthLoop(): void {
     if (this.healthTimer || this.disposed) return;
     this.healthTimer = setInterval(() => {
-      void this.runHealthCheckTick();
+      void this.runHealthCheckTick().catch((err: unknown) => {
+        console.warn("[acp] Health check failed", err instanceof Error ? err.name : "unknown");
+      });
     }, this.config.session.healthCheckIntervalMs);
   }
 
@@ -306,6 +316,7 @@ export class SessionManager {
         connectLock: null,
         intentionalDisconnect: false,
         awaitingAuth: false,
+        authRequests: 0,
       };
       this.managed.set(record.id, entry);
     } else {
@@ -482,8 +493,11 @@ export class SessionManager {
       : override?.env;
     const runtimeExtraEnv = withUnifiedRuntimeAuthEnv(record.runtimeId, mergedExtraEnv);
 
+    const requestedAcpSessionId = record.acpSessionId;
+    const restoreCodex = Boolean(requestedAcpSessionId) && isCodexNativeRuntime(record.runtimeId);
+    let resumedUsage: ContextUsageInfo | null = null;
     const client = this.clientFactory({
-      runtime: runtimeInfo,
+      runtime: agentRuntime(runtimeInfo, this.config.session.agentMemoryHighMiB),
       workspaceRoot: record.workspaceRoot,
       processScopeKey: `tele_bot:${record.id}`,
       ...(this.config.session.reuseWarmProcess ? { reuseWarmProcess: true } : {}),
@@ -509,7 +523,25 @@ export class SessionManager {
       resources: override?.resources,
       ...(effectiveHostCapabilities ? { hostCapabilities: effectiveHostCapabilities } : {}),
       callbacks: {
+        onNativeNotification: (notification) => {
+          if (resources.closed) return;
+          entry.compaction?.notify(notification);
+          // suppressReplayUpdates also filters the initial usage snapshot. Publish it only after verifying the ID.
+          if (restoreCodex && !entry.handle && notification.sessionId === requestedAcpSessionId &&
+              notification.method === "thread/tokenUsage/updated") {
+            const usage = notification.params.tokenUsage as {
+              last?: { totalTokens?: unknown };
+              modelContextWindow?: unknown;
+            } | undefined;
+            const used = usage?.last?.totalTokens;
+            const size = usage?.modelContextWindow;
+            if (typeof used === "number" && used >= 0 && typeof size === "number" && size > 0) {
+              resumedUsage = { used, size };
+            }
+          }
+        },
         onStatusChange: (status, detail) => {
+          if (!resources.closed && status === "disconnected") entry.compaction?.close();
           if (resources.closed && (status !== "disconnected" || entry.resources)) return;
           if (status === "error" && detail) {
             entry.lastError = detail;
@@ -594,9 +626,10 @@ export class SessionManager {
     const desiredCodeMode: CodeModeSetting | undefined =
       record.codeMode === "on" && supportsCodeMode(capsRecord) ? "on" : undefined;
 
-    const requestedAcpSessionId = record.acpSessionId;
     const sessionRes = await client.createSession({
       resumeSessionId: requestedAcpSessionId,
+      // History is served from SQLite. A full thread/resume reply can exceed the transport line limit.
+      ...(restoreCodex ? { restorePolicy: "restore-only", nativeOptions: { excludeTurns: true } } : {}),
       mcpServers: sessionMcp.mcpServers,
       ...(sessionMcp.mcpHealth ? { mcpHealth: sessionMcp.mcpHealth } : {}),
       codeMode: desiredCodeMode,
@@ -637,6 +670,16 @@ export class SessionManager {
     const handle = sessionRes.value;
     entry.awaitingAuth = false;
     const openReport = handle.openReport;
+    if (
+      restoreCodex &&
+      (handle.sessionId !== requestedAcpSessionId || handle.restoreMethod === "new" || openReport?.sessionRestored === false)
+    ) {
+      const message = "Codex 未能恢复原会话，已保留原会话绑定。请稍后重试。";
+      entry.lastError = message;
+      await this.releaseConnection(entry, "connect failed");
+      return { ok: false, error: { code: "INVALID_STATE", message } };
+    }
+    if (resumedUsage) entry.contextUsage = resumedUsage;
     entry.handle = handle;
     entry.lastRestoreMethod = handle.restoreMethod;
     entry.lastOpenReport = openReport;
@@ -681,15 +724,11 @@ export class SessionManager {
     // Best-effort non-blocking quota check with short grace window (never slow down session open)
     const INITIAL_QUOTA_WAIT_MS = 350;
     let initialQuotaTimer: ReturnType<typeof setTimeout> | null = null;
-    const initialQuotaEnv: NodeJS.ProcessEnv = {
-      ...omitGatewaySecretEnv(process.env),
-      ...runtimeExtraEnv,
-    };
-    const initialQuotaPromise = probeQuotaCompat(
-      client as AcpClient,
+    const initialQuotaPromise = this.quotaProbe(
+      client,
       record.runtimeId,
       handle.sessionId,
-      { env: initialQuotaEnv },
+      { env: this.quotaEnvironment(record.runtimeId, runtimeExtraEnv) },
     ).catch(() => null);
 
     const quota = await Promise.race([
@@ -942,6 +981,10 @@ export class SessionManager {
             : {}),
           ...(typeof u.costUsd === "number" ? { costUsd: u.costUsd } : {}),
         };
+        // Native token usage can arrive after the resume RPC and its snapshot.
+        if (entry.handle && !entry.activeTurnSink && !entry.compaction && isCodexNativeRuntime(entry.record.runtimeId)) {
+          void this.listener.onConfigOrMetaChanged?.(entry.record.id);
+        }
       }
     } else if (event.type === "thread_goal_updated") {
       entry.threadGoal = event.state === "cleared" ? null : event.goal;
@@ -979,6 +1022,9 @@ export class SessionManager {
     const entry = this.managed.get(sessionId);
     if (!entry?.handle) {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
+    }
+    if (entry.compaction) {
+      return { ok: false, error: { code: "INVALID_STATE", message: "正在压缩上下文，请稍后再发送。" } };
     }
     if (entry.activeTurnSink) {
       return { ok: false, error: { code: "INVALID_STATE", message: "当前会话正在生成中，请先停止或等待完成" } };
@@ -1099,6 +1145,9 @@ export class SessionManager {
     if (!entry?.handle) {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
     }
+    if (entry.activeTurnSink || entry.compaction) {
+      return { ok: false, error: { code: "INVALID_STATE", message: "会话正在生成或压缩中，请稍后再试。" } };
+    }
     if (!entry.capabilities?.supportsCompact) {
       return {
         ok: false,
@@ -1119,22 +1168,36 @@ export class SessionManager {
       options?.instructions && entry.capabilities.supportsCompactionInstructions
         ? { instructions: options.instructions }
         : undefined;
-    const res = await maybeCompact.call(entry.handle, compactOpts);
-    if (!res.ok) {
-      entry.lastError = formatAcpErrorWithGuidance(res.error);
-      return {
-        ok: false,
-        error: { ...res.error, message: formatAcpErrorWithGuidance(res.error) },
-      };
+    // Leave time for connecting and relaying a response within the gateway's 120s deadline.
+    const pending = isCodexNativeRuntime(entry.record.runtimeId)
+      ? new CodexCompaction(entry.handle.sessionId, Math.min(105_000, this.config.session.requestTimeoutMs))
+      : undefined;
+    const priorUsage = entry.contextUsage;
+    entry.compaction = pending;
+    try {
+      const res = await maybeCompact.call(entry.handle, compactOpts);
+      if (pending && entry.compaction !== pending) {
+        return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "原会话连接已关闭。" } };
+      }
+      if (!res.ok) {
+        entry.lastError = formatAcpErrorWithGuidance(res.error);
+        return { ok: false, error: { ...res.error, message: entry.lastError } };
+      }
+      if (pending) {
+        const error = await pending.result;
+        if (error) {
+          if (entry.compaction === pending) entry.lastError = error.message;
+          return { ok: false, error };
+        }
+        if (entry.contextUsage === priorUsage) entry.contextUsage = null;
+      }
+      entry.lastError = undefined;
+      this.repo.appendEventLog({ sessionId, kind: "session_compacted", summary: "Compacted context" });
+      return res;
+    } finally {
+      pending?.close();
+      if (entry.compaction === pending) entry.compaction = undefined;
     }
-    this.repo.appendEventLog({
-      sessionId,
-      kind: "session_compacted",
-      summary: compactOpts?.instructions
-        ? `Compacted context with instructions (${compactOpts.instructions.slice(0, 120)})`
-        : "Compacted context",
-    });
-    return res;
   }
 
   async rewindSession(
@@ -1534,6 +1597,22 @@ export class SessionManager {
     }
   }
 
+  private quotaEnvironment(
+    runtimeId: string,
+    extraEnv: NodeJS.ProcessEnv | undefined = this.config.runtimes.overrides[runtimeId]?.env,
+  ): NodeJS.ProcessEnv {
+    const env = omitGatewaySecretEnv({
+      ...process.env,
+      ...withUnifiedRuntimeAuthEnv(runtimeId, extraEnv),
+    });
+    // Honor per-runtime isolation before falling back to the host CLI.
+    const command = this.config.runtimes.overrides[runtimeId]?.command;
+    if (isAntigravityRuntimeId(runtimeId) && command) {
+      env.AGY_PATH = extraEnv?.AGY_PATH?.trim() || command;
+    }
+    return env;
+  }
+
   async refreshQuota(sessionId: string): Promise<AcpAgentQuota | null> {
     const dbRecord = this.repo.getSessionById(sessionId);
     if (!dbRecord) return null;
@@ -1543,17 +1622,12 @@ export class SessionManager {
       return entry.quotaRefreshInFlight;
     }
 
-    const override = this.config.runtimes.overrides[dbRecord.runtimeId];
-    const quotaEnv: NodeJS.ProcessEnv = {
-      ...omitGatewaySecretEnv(process.env),
-      ...withUnifiedRuntimeAuthEnv(dbRecord.runtimeId, override?.env),
-    };
     const task = (async () => {
-      const q = await probeQuotaCompat(
-        entry.client as AcpClient | null,
+      const q = await this.quotaProbe(
+        entry.client,
         dbRecord.runtimeId,
         entry.handle?.sessionId,
-        { force: true, env: quotaEnv },
+        { force: true, env: this.quotaEnvironment(dbRecord.runtimeId) },
       );
       if (!q) {
         console.warn(
@@ -1597,7 +1671,13 @@ export class SessionManager {
     if (!entry?.client || !entry.client.isConnected) {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "请先连接会话后再执行认证" } };
     }
-    return authenticateCompat(entry.client as AcpClient, methodId);
+    entry.authRequests++;
+    try {
+      return await authenticateCompat(entry.client as AcpClient, methodId);
+    } finally {
+      entry.authRequests--;
+      entry.lastActivityAt = Date.now();
+    }
   }
 
   async logout(sessionId: string): Promise<Result<void, AppError>> {
@@ -1605,7 +1685,11 @@ export class SessionManager {
     if (!entry?.client || !entry.client.isConnected) {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "请先连接会话后再退出登录" } };
     }
-    const res = await logoutCompat(entry.client as AcpClient);
+    entry.authRequests++;
+    const res = await logoutCompat(entry.client as AcpClient).finally(() => {
+      entry.authRequests--;
+      entry.lastActivityAt = Date.now();
+    });
     if (res.ok) {
       entry.quota = null;
       this.repo.appendEventLog({
@@ -1666,6 +1750,8 @@ export class SessionManager {
     entry.client = null;
     entry.handle = null;
     entry.resources = null;
+    entry.compaction?.close();
+    entry.compaction = undefined;
     entry.activeTurnSink = null;
     this.abortPendingPermissions(entry);
     await resources?.close(client, reason, options);
@@ -1706,30 +1792,52 @@ export class SessionManager {
     entry.pendingElicitations.clear();
   }
 
-  async runHealthCheckTick(): Promise<void> {
-    const now = Date.now();
-    const idleTimeout = this.config.session.idleTimeoutMs;
-
-    for (const [sessionId, entry] of this.managed) {
-      if (entry.connectLock) continue;
-      if (!entry.client) continue;
-
-      if (!entry.client.isConnected && entry.client.currentStatus !== "connecting") {
-        await this.releaseConnection(entry, "closed");
-        if (this.config.notifications.notifyOnDisconnect) {
-          void this.listener.onAsyncAlert?.({
-            sessionId,
-            kind: "disconnected",
-            message: "ACP 后台连接已断开，发送下一条消息或点击重连即可自动恢复上下文。",
-          });
+  async runHealthCheckTick(sample?: { now: number; pressure: boolean }): Promise<void> {
+    if (this.disposed || this.checkingHealth) return;
+    this.checkingHealth = true;
+    try {
+      const now = sample?.now ?? Date.now();
+      const { idleTimeoutMs, pressureIdleTimeoutMs } = this.config.session;
+      const pressure = pressureIdleTimeoutMs > 0 && pressureIdleTimeoutMs < idleTimeoutMs &&
+        (sample?.pressure ?? hostMemoryPressure());
+      const entries = [...this.managed.values()];
+      if (pressure) entries.sort((a, b) => a.lastActivityAt - b.lastActivityAt);
+      let reclaimed = false;
+      for (const entry of entries) {
+        if (this.disposed) return;
+        const sessionId = entry.record.id;
+        if (this.managed.get(sessionId) !== entry || entry.connectLock || !entry.client) continue;
+        if (entry.activeTurnSink || entry.compaction || entry.pendingPermissions.size ||
+            entry.pendingElicitations.size || entry.quotaRefreshInFlight || entry.authRequests) continue;
+        if (!entry.client.isConnected) {
+          if (entry.client.currentStatus === "connecting") continue;
+          await this.releaseConnection(entry, "closed");
+          if (this.config.notifications.notifyOnDisconnect) {
+            void this.listener.onAsyncAlert?.({
+              sessionId,
+              kind: "disconnected",
+              message: "ACP 后台连接已断开，发送下一条消息或点击重连即可自动恢复上下文。",
+            });
+          }
+          continue;
         }
-        continue;
-      }
 
-      if (!entry.activeTurnSink && now - entry.lastActivityAt > idleTimeout) {
-        await this.disconnectSession(sessionId, "idle timeout");
+        const idleMs = now - entry.lastActivityAt;
+        const expired = idleMs >= idleTimeoutMs;
+        const eligible = pressure && !reclaimed && idleMs >= pressureIdleTimeoutMs &&
+          entry.record.acpSessionId && (entry.capabilities?.supportsResume || entry.capabilities?.supportsLoad);
+        if (!expired && !eligible) continue;
+        if (this.repo.listPendingPrompts(sessionId).length) continue;
+        // No await between the last busy check and detaching this connection.
+        await this.releaseConnection(entry, "idle timeout", { keepProcessWarm: false });
+        reclaimed = true;
+        if (!expired) {
+          this.repo.appendEventLog({ sessionId, kind: "memory_pressure_idle", summary: "Released idle ACP connection under memory pressure" });
+        }
         void this.listener.onConfigOrMetaChanged?.(sessionId);
       }
+    } finally {
+      this.checkingHealth = false;
     }
   }
 

@@ -46,7 +46,7 @@ export async function saveExport(file: WorkspaceFileExportResponseDto, signal: A
     // Telegram's native download prompt accepts an HTTPS URL, not a blob or a data channel.
     const { url, route } = await connection.nativeDownload(file.downloadUrl, file.size, signal);
     if (signal.aborted) throw signal.reason;
-    const dl = await triggerPlatformDownload(url, file.fileName);
+    const dl = await triggerPlatformDownload(url, file.fileName, signal);
     if (dl.method === "unconfirmed") throw new Error("未收到 Telegram 下载确认");
     if (dl.method === "unsupported") throw new Error("当前客户端不支持系统下载，可选择发送到对话");
     return dl.ok ? `Telegram 已接受下载（${route}）` : "已取消下载";

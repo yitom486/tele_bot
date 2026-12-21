@@ -291,6 +291,13 @@ test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, a
   await managerNoLan.fetchApi("/api/bootstrap");
   expect(httpFetchCalls).toEqual(["/api/bootstrap"]);
 
+  // Compaction may outlive the relay's 30-second request limit. Dispatch it exactly once.
+  const compact = "/api/sessions/1/compact";
+  await managerNoLan.fetchApi(compact, { method: "POST" });
+  expect(httpFetchCalls.pop()).toBe(compact);
+  expect(rtcFetchCalls).not.toContain("POST " + compact);
+  expect(managerNoLan.snapshot().active).toBe("webrtc");
+
   const partPath = "/api/downloads/token?part=0";
   const signal = new AbortController().signal;
   const first = await managerNoLan.readMedia(partPath, signal);

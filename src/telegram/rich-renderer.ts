@@ -9,6 +9,7 @@ import type {
 } from "@grammyjs/types";
 import type { SessionRuntimeSnapshot } from "../domain/models";
 import type { ContextUsageDto as ContextUsageInfo, QuotaInfoDto } from "../shared/contracts";
+import { formatFileCitations } from "../shared/file-citations";
 import { formatLocalFileLink, isWebOrAllowedLinkUrl } from "../shared/markdown-links";
 import {
   formatQuotaResetTime,
@@ -90,7 +91,7 @@ export function sanitizeRichMarkdown(
   workspaceRoot?: string,
 ): string {
   if (!raw) return "";
-  const lines = raw.split(/\r?\n/);
+  const lines = formatFileCitations(raw).split(/\r?\n/);
   const out: string[] = [];
   let inFence = false;
   let fenceChar = "`";
@@ -276,13 +277,14 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
     );
   }
 
-  const hasAnswer = Boolean(snapshot.answerMarkdown.trim());
+  const answer = formatFileCitations(snapshot.answerMarkdown, undefined, true);
+  const hasAnswer = Boolean(answer.trim());
   if (hasAnswer) {
     const maxBody = 22_000;
     const rawBody =
-      snapshot.answerMarkdown.length > maxBody
-        ? `…(前文已省略，完成后完整发送)\n\n${snapshot.answerMarkdown.slice(-maxBody)}`
-        : snapshot.answerMarkdown;
+      answer.length > maxBody
+        ? `…(前文已省略，完成后完整发送)\n\n${answer.slice(-maxBody)}`
+        : answer;
     sections.push(sanitizeRichMarkdown(rawBody, true, snapshot.workspaceRoot));
   } else {
     sections.push(`<footer>${escapeBasicHtml(formatFooterLine(snapshot))}</footer>`);
@@ -299,7 +301,7 @@ export function buildDraftRichMessage(snapshot: RichTurnSnapshot): {
     plainParts.push(`⏳ ${snapshot.phase === "tooling" ? "工具执行中" : "思考中"}${plainElapsed}...`);
   }
   if (hasAnswer) {
-    plainParts.push(snapshot.answerMarkdown.slice(-3800));
+    plainParts.push(answer.slice(-3800));
   } else {
     plainParts.push(`\n[${formatFooterLine(snapshot)}]`);
   }
@@ -487,7 +489,7 @@ export function buildFinalRichMessages(
     );
   }
 
-  let body = snapshot.answerMarkdown.trim();
+  let body = formatFileCitations(snapshot.answerMarkdown.trim());
   if (!body) {
     body =
       snapshot.phase === "stopped"

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   detectDarkFromBgHex,
+  triggerPlatformDownload,
   isInsideTelegramWebApp,
 } from "../webapp/src/lib/telegram";
 
@@ -60,4 +61,30 @@ describe("Mini App non-blocking boot & Telegram theme detection", () => {
     expect(html).toContain("tgWebAppThemeParams");
     expect(html).toContain("正在加载工作台…");
   });
+});
+
+test("cancelling a reader download drops the native prompt timer and ignores a late confirmation", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const prompts: Array<(value: boolean) => void> = [];
+  const pending = new Set<number>();
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    location: { origin: "https://example.org", hash: "" },
+    Telegram: { WebApp: { platform: "android", downloadFile: (_file: unknown, done: (ok: boolean) => void) => prompts.push(done) } },
+    setTimeout: () => { pending.add(1); return 1; },
+    clearTimeout: (id: number) => pending.delete(id),
+  } });
+  try {
+    const controller = new AbortController();
+    const result = triggerPlatformDownload("/dl/test", "report.pdf", controller.signal);
+    expect(prompts).toHaveLength(1);
+    controller.abort(new Error("session changed"));
+    expect(pending.size).toBe(0);
+    prompts[0](true);
+    await expect(result).rejects.toThrow("session changed");
+    await expect(triggerPlatformDownload("/dl/test", "report.pdf", controller.signal)).rejects.toThrow("session changed");
+    expect(prompts).toHaveLength(1);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
 });

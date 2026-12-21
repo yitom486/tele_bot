@@ -114,8 +114,9 @@ export function haptic(kind: "light" | "medium" | "success" | "error" = "light")
 export function triggerPlatformDownload(
   downloadUrl: string,
   fileName: string,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; method: "telegram" | "browser" | "unsupported" | "unconfirmed" }> {
-  return triggerTelegramOrBrowserDownload(downloadUrl, fileName);
+  return triggerTelegramOrBrowserDownload(downloadUrl, fileName, signal);
 }
 
 export function openExternalUrl(url: string): void {

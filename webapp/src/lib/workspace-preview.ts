@@ -1,3 +1,12 @@
+/** Preview offers are based on the formats supported by the workspace viewer. */
+export function workspacePreviewFormat(path: string) {
+  if (/\.html?$/i.test(path)) return "html";
+  if (/\.(?:png|jpe?g|webp|gif|svg)$/i.test(path)) return "image";
+  if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) return "markdown";
+  if (/\.(?:txt|csv|json|ya?ml|log|xml)$/i.test(path)) return "text";
+  return null;
+}
+
 type WorkspaceMarkdownLink =
   | { kind: "external"; href: string }
   | { kind: "anchor"; fragment: string }
