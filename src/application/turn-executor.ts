@@ -1,3 +1,5 @@
+import type { EndStage } from "../ports/telemetry";
+import type { SpanResult } from "../shared/telemetry";
 import { type PromptFailure, type PromptAudioInput, type PromptImageInput } from "../domain/models";
 import { sessionToChannelTarget, toLegacyNumericId } from "../domain/rules";
 import type { ExecuteTurnParams, SubmitPromptResult } from "../ports/inbound";
@@ -105,6 +107,9 @@ export class TurnExecutor {
     let emittedFinished = false;
     let handedOffToWorker = false;
     const startedAt = Date.now();
+    const trace = this.deps.telemetry?.begin(params.sessionId, startedAt, claim?.queuedAt);
+    let result: SpanResult = "error";
+    let pendingStage: EndStage | undefined;
 
     // Emit an immediate synchronous bootstrap delta before awaiting openOrRestoreSession /
     // Telegram panel refresh so dequeued prompts hand off into the live thread with zero gap.
@@ -121,6 +126,7 @@ export class TurnExecutor {
             : "");
     eventBus.emit({
       type: "turn.delta",
+      initial: true,
       payload: {
         sessionId: params.sessionId,
         userPrompt: bootstrapDisplayPrompt,
@@ -139,7 +145,10 @@ export class TurnExecutor {
     });
 
     try {
+      pendingStage = trace?.stage("session.open");
       const openRes = await runtime.openOrRestoreSession(params.sessionId);
+      pendingStage?.(openRes.ok ? "ok" : "error");
+      pendingStage = undefined;
       if (!openRes.ok) {
         if (
           ["UNAUTHORIZED", "AUTH_REQUIRED"].includes(openRes.error.code) ||
@@ -160,6 +169,7 @@ export class TurnExecutor {
       }
 
       failure = "prepare";
+      pendingStage = trace?.stage("turn.prepare");
       const view = runtime.getRuntimeView(params.sessionId) ?? openRes.value;
       const target = sessionToChannelTarget(view.record);
       const channel = channels?.get(view.record.channel);
@@ -249,6 +259,7 @@ export class TurnExecutor {
       });
 
       const coordinator = new TurnStreamCoordinator({
+        trace,
         turnId: claim?.turnId,
         startedAt,
         view,
@@ -260,6 +271,7 @@ export class TurnExecutor {
         saveOutputImage,
         onLiveDelta: (payload) => eventBus.emit({ type: "turn.delta", payload }),
         onTurnFinished: (turn) => {
+          result = turn?.phase === "done" ? "ok" : turn?.phase === "stopped" ? "stopped" : "error";
           emittedFinished = true;
           eventBus.emit({
             type: "turn.finished",
@@ -277,6 +289,8 @@ export class TurnExecutor {
           return;
         claim = undefined; // From here on, recover by turnId only. Never replay a possibly submitted prompt.
       }
+      pendingStage?.("ok");
+      pendingStage = undefined;
       this.registry.attach(params.sessionId, coordinator);
       coordinator.start();
       void channel?.refreshControlPanel?.(params.sessionId).catch(() => undefined);
@@ -288,6 +302,7 @@ export class TurnExecutor {
             {
               sessionId: params.sessionId,
               turnId: coordinator.turnId,
+              traceparent: trace?.traceparent,
               prompt: finalAcpPrompt,
               userPrompt: cleanDisplayPrompt,
               attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
@@ -319,11 +334,16 @@ export class TurnExecutor {
                   ...(combinedAudioFallbackText ? { audioFallbackText: combinedAudioFallbackText } : {}),
                 }
               : undefined;
+          trace?.startAgent();
           const promptRes = await runtime.sendPrompt(params.sessionId, finalAcpPrompt, promptOpts, {
-            onEvent: (ev) => coordinator.onEvent(ev),
+            onEvent: (ev) => {
+              trace?.observe(ev);
+              coordinator.onEvent(ev);
+            },
             onAutoApproved: (info) => coordinator.onAutoApproved(info),
           });
 
+          trace?.endAgent(promptRes.ok ? "ok" : promptRes.error.code === "CANCELLED" ? "stopped" : "error");
           if (promptRes.ok) {
             await coordinator.finish({ ok: true });
           } else {
@@ -335,6 +355,8 @@ export class TurnExecutor {
           }
         }
       } catch (error) {
+        result = "error";
+        trace?.endAgent("error");
         if (emittedFinished) throw error;
         this.registry.pause(params.sessionId);
         await coordinator.finish({
@@ -353,6 +375,8 @@ export class TurnExecutor {
         emittedFinished = true;
       }
     } finally {
+      pendingStage?.("error");
+      trace?.finish(handedOffToWorker ? "incomplete" : slot.cancelled ? "stopped" : result);
       if (claim && this.registry.slot(params.sessionId) === slot) {
         this.queue.fail(claim, slot.cancelled ? "prepare" : failure);
       }

@@ -1,3 +1,5 @@
+import type { OperationsReport } from "@shared/operations";
+import type { SessionMetricsDto } from "@shared/session-metrics";
 import type { ProjectConfigDto, ProjectConfigChange } from "@shared/project-config";
 import type {
   AcpConfigOptionDto,
@@ -113,6 +115,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  operations: () => apiFetch<OperationsReport>("/api/operations", { cache: "no-store" }),
   bootstrap: async (sessionId?: string): Promise<BootstrapResponse> => {
     const path = sessionId
       ? `/api/bootstrap?sessionId=${encodeURIComponent(sessionId)}`
@@ -194,6 +197,8 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  sessionMetrics: (id: string) =>
+    apiFetch<SessionMetricsDto>(`/api/sessions/${encodeURIComponent(id)}/metrics`, { cache: "no-store" }),
   projectConfig: (id: string, change?: ProjectConfigChange) =>
     apiFetch<ProjectConfigDto>(
       `/api/sessions/${encodeURIComponent(id)}/project-config`,

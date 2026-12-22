@@ -109,7 +109,8 @@ export class SessionPrompts {
       }
       // Runtime slash commands must stay at the start of the prompt.
       const documents = !invocation && /^\s*\/[^\s/]+(?:\s|$)/.test(firstText) ? undefined : resources?.documents;
-      const preamble = documents?.preamble ?? "";
+      const hint = resources?.promptHint(firstText);
+      const preamble = (hint ? hint + "\n\n" : "") + (documents?.preamble ?? "");
       if (preamble && resolvedBlocks) resolvedBlocks = [{ type: "text", text: preamble }, ...resolvedBlocks];
       const promptOptions = {
         idleTimeoutMs: options?.idleTimeoutMs ?? this.config.session.promptIdleTimeoutMs,
@@ -192,6 +193,12 @@ export class SessionPrompts {
         blocks,
         ...(options.audioFallbackText ? { audioFallbackText: options.audioFallbackText } : {}),
       };
+    }
+    const blocks = steerOptions?.blocks;
+    const hint = entry.resources?.promptHint(blocks ? blocks.find(b => b.type === "text")?.text ?? "" : steerText);
+    if (hint) {
+      if (blocks) steerOptions = { ...steerOptions, blocks: [{ type: "text", text: hint + "\n\n" }, ...blocks] };
+      else steerText = hint + "\n\n" + steerText;
     }
     const res = await maybeSteer.call(entry.handle, steerText, steerOptions);
     if (!res.ok) {

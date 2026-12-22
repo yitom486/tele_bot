@@ -208,6 +208,28 @@ ACP 连接锁与资源释放由 `SessionConnection` 统一处理，回调交给 
 
 `DurablePromptQueue` 负责持久化队列的读写、去重查询、恢复和交接。启动、提升优先级和正常完成都由 `TurnService` 检查会话是否空闲及服务是否正在停止，再决定是否取出下一条。先发送下一轮的首个 `turn.delta`，再发送 `queue.updated`。原生插队失败时，只有原回合仍在执行才会触发中断。若已换轮，指令按普通追加处理，空闲时直接启动。
 
+`SessionMetrics` 订阅网关 `AppEventBus`。只有 `TurnExecutor` 发出带内部 `initial` 标志的初始 delta 才建立计时，Worker 补发的快照不会重复开启计时。会话指标通过 `SessionMetricsUseCases` 读取，排队数只查询未被领取的记录数。请求结束后，`SessionRepositoryPort` 在同一 SQLite 事务内记录数值和结果并裁剪历史，按写入顺序为最近 128 个会话各保留 30 条。归档触发器会清除样本，晚到的写入会检查会话状态。指标采集与读取均留在当前部署内。该标志不会出现在 WebSocket 消息中。
+
+`TurnExecutor` 通过 `TelemetryPort` 为每次实际执行分配链路。网关和独立 Worker 各自持有 OpenTelemetry SDK 实例，显式传递父级上下文。`startTurn` 可以带 W3C `traceparent`，旧 Worker 可忽略该字段。只在执行 Agent 的进程采集首字及工具事件，重连时回放旧事件不会创建新链路。每个会话的 MCP 代理通过 Pi 官方 `createTypedSpanStarter` 记录沙箱执行和代理调用。桥接层只转发固定名称与状态，丢弃属性、异常消息、事件和链接。
+
+本地 `SpanExporter` 按会话和 Trace ID 分别合并网关、Worker 结束时的阶段记录。独立 Worker 与网关使用同一 SQLite 文件。两侧可以按任意顺序写入，缺失部分不会由回放补造。`turn_traces` 对 `(session_id, trace_id)` 设置唯一约束，归档时清除并阻止迟到写入。每会话最近 5 条，最多 128 个会话。管理员读取本机运维面板时，使用 OpenTelemetry `MetricReader` 汇总网关进程的计数器和耗时直方图。
+
+网关启动时按配置创建 `OperationsMonitor`，通过 `OperationsProbePort` 采集本机数据，并行读取静态配置中的远端汇总。采样互斥，退出时中止未完成的请求。只有配置了运维人员的网关会通过 `OperationsStorePort` 将同一轮样本写入 SQLite，按节点保留一小时内最新 120 条，并在写入时清除已移除节点。告警由窗口内的样本计算。仅提供采样的节点在内存中保留最新本机读数。
+
+运维名单非空时，执行端在 `acp.run` 结束并提交链路时，将本轮最后一份有效的 `turn_cumulative` 单独写入 `agent_usage`。未收到累计报告也记录执行次数，缺失的数值保持空值。缓存读写分开统计，输出已包含推理时不重复相加。按会话和链路去重，写入时清理一小时以前的记录并限制为最近 10,000 个写入序号，归档时清除。不从上下文占用、单步快照或回放计算费用。
+
+`OperationsStorePort.diagnosticStats` 在 SQLite 聚合当前队列和本机执行数据。`OperationsUseCases.diagnose` 与只读命令 `ops:doctor` 共用 `diagnoseOperations`，复用本地缓存的跨机样本和现有告警规则。诊断不抓取日志，不向模型发送数据。接口沿用面板权限。
+
+会话内的 `OperationsMcpProvider` 由网关或独立 Worker 绑定到受信任的私聊。它复用文件投递的回环 HTTP 传输，每个连接有独立的随机令牌、端口和生命周期。操作员本地 stdio 进程通过 `readLocalDiagnosis` 只读打开数据库。两种传输共享 `createOperationsServer` 和 `tele_ops_check`，只返回诊断 JSON，不加载远端工具或调用模型。
+
+`SessionResources` 在会话打开后核对合并后的 MCP 描述符和运行时回执。只有保留的附件能在发送消息或原生插队前提供指引。`OperationsMcpProvider` 在提示、列出工具和读取缓存时分别复核权限。挂载、列举、首次成功读取由运行时宿主独立记录，网关重放不计入。详见[巡检记录](./OPERATIONS.md#通过-mcp-巡检)。
+
+`OperationsProbePort.services` 并行处理静态配置的 HTTP、systemd、Docker、TLS、磁盘、SQLite 和 Redis 目标。`operations-local-services.ts` 按用户级、系统级和 Docker 分组，固定参数调用本机命令，每组只执行一次，超时或权限失败时仍保留其他组的有效读数。采样器在同一事务中更新节点历史并替换 `operations_services` 最新快照。仅保存显示名、类型、采样时间、耗时、归一化状态以及状态码、重启计数、到期时间和空间用量等数值。不保存命令输出、容器名、单元名、证书内容、数据库行、地址和路径。旧版 HTTP 行迁移时默认标记为 `http`。诊断层按当前名称与类型过滤，CLI、MCP 和 HTTP 查询不会触发探测。只配置采样密钥的节点无法读取服务快照。
+
+基础设施采集器 `operations-infrastructure.ts` 在网关内复用通过校验的 TLS 结果，快照保留实际握手时间。应用层 `diagnoseServices` 按当前时间计算剩余有效期，区分证书校验失败和网络不可达。`operations-summary.ts` 对排序后的异常类别、严重度、计数、诊断窗口和分档指标生成短指纹。CLI 与 MCP 只根据调用方显式传回的指纹省略相同信息，不跨会话保存确认状态。
+
+`OperationsUseCases` 将读取本机汇总和读取完整面板分开。前者使用独立的只读密钥，后者检查 WebApp 身份、运维名单和免登录标记。页面只接收节点显示名、汇总值、阈值和告警，禁止将运维权限写入启动缓存。
+
 排队指令由单个网关调度。SQLite 的 `pending_prompts` 以 `state` 区分 pending、claimed、retry_wait 和 failed。同一会话最多领取一条。领取时生成 `turn_id`，队列列表隐藏领取中的记录。打开会话和处理附件后，`commitPendingClaim` 在同一事务内按会话及领取 ID 删除任务并写入初始 thinking 回合，然后才能向 Agent 提交。运行及中断状态沿用 `turns.phase`。进程内启动或外部 Worker 首次有效握手时释放遗留领取，后续重连不能重置当前领取。停止时取消重试定时器并将待重试任务持久化为手动恢复状态。已交接的回合只按 ID 接管或标记中断，避免重放可能已生效的操作。
 
 WebRTC 中继保持单个 Go 包。`main.go` 组装配置、注册表与信令服务，`peer.go` 和 `registry.go` 维护连接生命周期，`ice.go` 与 `signaling.go` 处理网络策略和协商。`datachannel.go` 根据协议交给 HTTP、WebSocket 或上传帧处理器，上传分片复用现有 HTTP 请求缓存与大小限制。
@@ -368,6 +390,62 @@ erDiagram
         INTEGER created_at "落库时间戳"
     }
 
+    turn_traces {
+        INTEGER id PK
+        TEXT session_id FK
+        TEXT trace_id "随机链路 ID"
+        TEXT gateway "网关阶段的计时和状态"
+        TEXT worker "独立 Worker 阶段的计时和状态"
+    }
+
+    agent_usage {
+        INTEGER id PK
+        TEXT session_id FK
+        TEXT trace_id
+        INTEGER finished_at
+        INTEGER failed
+        INTEGER uncached_input
+        INTEGER cached_read
+        INTEGER cached_write
+        INTEGER generated
+        REAL cost_usd
+    }
+
+    operations_services {
+        TEXT name PK
+        TEXT kind
+        TEXT state
+        INTEGER restarts
+        INTEGER expires_at
+        REAL used_percent
+        INTEGER free_mib
+        REAL size_mib
+        INTEGER sampled_at
+        INTEGER http_status
+        INTEGER duration_ms
+    }
+
+    operations_samples {
+        INTEGER id PK
+        TEXT node "配置的节点显示名"
+        INTEGER sampled_at "监控端时间戳"
+        TEXT payload "汇总数值和状态或失败类别"
+    }
+
+    session_metrics {
+        INTEGER id PK
+        TEXT session_id FK
+        INTEGER finished_at
+        TEXT outcome
+        INTEGER duration_ms
+        INTEGER first_text_ms
+        INTEGER tools
+        INTEGER peak
+        INTEGER failed_tools
+        INTEGER timed_tools
+        INTEGER tool_ms
+    }
+
     pending_prompts {
         TEXT state
         TEXT turn_id
@@ -417,6 +495,9 @@ erDiagram
     }
 
     sessions ||--o{ turns : "拥有历史回合 (保留最近 maxSavedTurnsPerSession 条)"
+    sessions ||--o{ agent_usage : "本机执行用量"
+    sessions ||--o{ turn_traces : "会话链路"
+    sessions ||--o{ session_metrics : "本地运行指标"
     sessions ||--o{ pending_prompts : "持久化排队/插队指令队列"
     sessions ||--o{ event_log : "审计与异步告警日志"
     user_prefs }o--o| sessions : "指向用户当前活跃会话"

@@ -368,6 +368,7 @@ export class SessionConnection {
       return { ok: false, error: { code: "INVALID_STATE", message } };
     }
     if (resumedUsage) entry.contextUsage = resumedUsage;
+    resources.sessionOpened(sessionMcp.mcpServers, openReport?.mcpStatus);
     entry.handle = handle;
     entry.lastRestoreMethod = handle.restoreMethod;
     entry.lastOpenReport = openReport;

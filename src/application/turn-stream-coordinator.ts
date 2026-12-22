@@ -18,6 +18,7 @@ import type {
 } from "../shared/contracts";
 
 export interface TurnStreamCoordinatorDeps {
+  trace?: import("../ports/telemetry").TurnTracePort;
   turnId?: string;
   startedAt?: number;
   view: SessionRuntimeSnapshot;
@@ -47,6 +48,10 @@ export interface TurnStreamCoordinatorDeps {
  * - Persists completed/stopped/errored TurnRecord rows to SQLite
  */
 export class TurnStreamCoordinator {
+  startDispatch() {
+    return this.deps.trace?.stage("worker.dispatch");
+  }
+
   readonly turnId: string;
   private readonly startedAt: number;
   private thoughtText = "";
@@ -666,11 +671,16 @@ export class TurnStreamCoordinator {
       );
       this.deps.onTurnFinished?.(savedTurn);
 
-      await this.deps.delivery?.onFinish?.({
-        snapshot,
-        savedTurn,
-        outcome,
-      });
+      if (this.deps.delivery?.onFinish) {
+        const delivered = this.deps.trace?.stage("channel.deliver");
+        try {
+          await this.deps.delivery.onFinish({ snapshot, savedTurn, outcome });
+          delivered?.("ok");
+        } catch (error) {
+          delivered?.("error");
+          throw error;
+        }
+      }
 
       return savedTurn;
     } finally {

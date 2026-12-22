@@ -1,4 +1,8 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { SAMPLE_MS } from "@shared/operations";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { api } from "@/lib/api";
 import {
   FileSearch,
   GitFork,
@@ -15,6 +19,7 @@ import {
   Target,
   Zap,
 } from "lucide-react";
+import { SessionMetricsCard } from "@/components/SessionMetricsCard";
 import { ProjectConfigCard } from "@/components/ProjectConfigCard";
 import { isAuthErrorMessage, RemoteAuthCard } from "@/components/RemoteAuthCard";
 import { Badge } from "@/components/ui/badge";
@@ -47,7 +52,49 @@ function formatTokens(n: number): string {
   return String(n);
 }
 
-export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
+const OperationsPanel = lazy(() => import("./OperationsPanel"));
+
+type PanelProps = { sessionId: string | null };
+
+export function ControlsPanel({ sessionId, canViewOperations }: PanelProps & { canViewOperations?: boolean }) {
+  return canViewOperations
+    ? <OperatorControls sessionId={sessionId} />
+    : <SessionControls key={sessionId} sessionId={sessionId} />;
+}
+
+function OperatorControls({ sessionId }: PanelProps) {
+  const query = useQuery({
+    queryKey: ["operations"],
+    queryFn: api.operations,
+    refetchInterval: SAMPLE_MS,
+    retry: false,
+    gcTime: 0,
+  });
+  const report = query.isError ? undefined : query.data;
+  const count = report?.nodes.reduce((n, node) => n + node.alerts.filter(a => !a.recoveredAt).length, 0);
+  return (
+    <Tabs defaultValue={sessionId ? "session" : "operations"} className="h-full min-h-0">
+      <TabsList className="w-full shrink-0">
+        <TabsTrigger value="session">会话设置</TabsTrigger>
+        <TabsTrigger value="operations">
+          运维
+          {count ? <span className="text-destructive">{count} 项告警</span> : null}
+        </TabsTrigger>
+      </TabsList>
+      <TabsContent value="session" className="min-h-0 flex-1">
+        <SessionControls key={sessionId} sessionId={sessionId} />
+      </TabsContent>
+      <TabsContent value="operations" className="min-h-0 flex-1">
+        <Suspense fallback={<p className="text-sm text-muted-foreground">正在加载运维面板…</p>}>
+          <OperationsPanel report={report} failed={query.isError} refreshing={query.isFetching}
+            onRefresh={() => void query.refetch()} />
+        </Suspense>
+      </TabsContent>
+    </Tabs>
+  );
+}
+
+function SessionControls({ sessionId }: PanelProps) {
   const stateQuery = useSessionState(sessionId, false);
   const view = stateQuery.data;
   const theme = useTheme();
@@ -72,6 +119,15 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
       <Card className="p-8 text-center text-sm text-muted-foreground">
         请先选择一个会话以调节模型、思考等级、审批策略与配额。
       </Card>
+    );
+  }
+
+  if (stateQuery.isError && !view) {
+    return (
+      <ScrollArea className="h-full pr-1">
+        <p className="mb-3 text-sm text-muted-foreground">暂时无法加载会话设置。</p>
+        <SessionMetricsCard sessionId={sessionId} />
+      </ScrollArea>
     );
   }
 
@@ -170,6 +226,7 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
           </CardContent>
         </Card>
 
+        <SessionMetricsCard key={`metrics-${sessionId}`} sessionId={sessionId} />
         <ProjectConfigCard key={sessionId} sessionId={sessionId} running={view.isTurnRunning} />
 
         {/* Model / Thinking / Mode */}

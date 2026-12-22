@@ -28,6 +28,9 @@ export async function exerciseProjectConfig(page: Page, distDir: string) {
     await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
     await page.getByText("控制", { exact: true }).tap();
     const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("展开指标").tap();
+    await page.getByText(/暂无样本/).waitFor();
+    await button("收起指标").tap();
     await button("查看配置").tap();
     await page.getByText(".agents/skills/check/SKILL.md").waitFor();
     await page.getByText("原生配置", { exact: true }).waitFor();
@@ -70,6 +73,20 @@ export async function exerciseProjectConfig(page: Page, distDir: string) {
     assert.match(h.acp.spawned.at(-1)?.prompts.at(-1) ?? "", /private workflow[\s\S]*mobile/);
     assert.doesNotMatch(await page.locator("body").innerText(), /private workflow/);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await h.waitForSessionIdle(session.id);
+    await page.getByText("控制", { exact: true }).tap();
+    await button("展开指标").tap();
+    await page.getByText(/最近 1 次请求/).waitFor();
+    const metrics = page.getByRole("table", { name: /最近五次请求/ });
+    await metrics.getByText("完成", { exact: true }).waitFor();
+    assert.equal(await metrics.locator("time[datetime]").count(), 1);
+    assert(await metrics.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth));
+    assert.doesNotMatch(await metrics.innerText(), /private|mock|mobile/);
+    const trace = page.getByRole("region", { name: "请求链路" });
+    await trace.getByText("Agent 执行", { exact: true }).waitFor();
+    assert.doesNotMatch(await trace.innerText(), /private|mock|mobile/);
+    assert(await trace.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth));
+    console.log("PASS mobile metrics: empty state, session request, expanded breakdown");
     console.log("PASS mobile project config: consent, revocation, scoped suggestions, explicit workflow execution");
   } finally {
     await h.dispose();

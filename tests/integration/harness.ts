@@ -7,7 +7,8 @@ import { Bot } from "grammy";
 import type { Update } from "@grammyjs/types";
 import type { AcpClientLike, QuotaProbe } from "../../src/acp/session-manager";
 import { createAppContainer, type AppContainer } from "../../src/bootstrap/container";
-import { AppConfigSchema, type AppConfig } from "../../src/config/schema";
+import type { z } from "zod";
+import { AppConfigSchema, type AppConfig, type OperationsSchema } from "../../src/config/schema";
 import type { WebRtcRelayPort } from "../../src/ports/outbound";
 import type { WebAppRealtimeEvent } from "../../src/shared/contracts";
 
@@ -31,7 +32,7 @@ export interface FakeAcpPromptScript {
   };
   answerChunks?: string[];
   outputImage?: { mimeType: string; data: string };
-  usage?: { used: number; size: number };
+  usage?: { used: number; size: number; turnSpend?: import("../../src/shared/contracts").TurnSpendDto };
   sessionTitle?: string;
   waitForGate?: boolean;
 }
@@ -53,6 +54,8 @@ export interface SpawnedFakeClientRecord {
 
 export class FakeAcpController {
   readonly spawned: SpawnedFakeClientRecord[] = [];
+  rejectMcp = false;
+  onSteer?: (text: string, blocks?: AcpPromptContentBlock[]) => void;
   supportsImages = true;
   failNextConnect: string | null = null;
   nextScript: FakeAcpPromptScript = { answerChunks: ["Default mock answer."] };
@@ -142,6 +145,17 @@ export class FakeAcpController {
       const handle = {
         sessionId: acpSessionId,
         restoreMethod: "new",
+        ...(controller.rejectMcp && { openReport: {
+          sessionId: acpSessionId, requestedSessionId: null, restoreMethod: "new",
+          sessionRestored: false, restoreAttempts: [], mcpStatus: "not_accepted",
+        } }),
+        ...(controller.onSteer && {
+          controls: { steering: "inject" },
+          async steer(text: string, options?: { blocks?: AcpPromptContentBlock[] }) {
+            controller.onSteer?.(text, options?.blocks);
+            return { ok: true, value: {} };
+          },
+        }),
         get configOptions() {
           return configOptions.map((o) => ({ ...o }));
         },
@@ -237,8 +251,7 @@ export class FakeAcpController {
           if (script.usage) {
             emitUpdate({
               sessionUpdate: "usage_update",
-              used: script.usage.used,
-              size: script.usage.size,
+              ...script.usage,
             });
           }
 
@@ -360,6 +373,7 @@ export interface IntegrationHarness {
 }
 
 export async function createIntegrationHarness(opts?: {
+  operations?: z.input<typeof OperationsSchema>;
   distDir?: string;
   directOrigins?: AppConfig["webapp"]["directOrigins"];
   webrtc?: boolean;
@@ -383,6 +397,7 @@ export async function createIntegrationHarness(opts?: {
   writeFileSync(join(distDir, "index.html"), "<!doctype html><html><body>MiniApp</body></html>");
 
   const config: AppConfig = AppConfigSchema.parse({
+    operations: opts?.operations,
     // The fake ACP controller owns quota data. Keep usage probes off the host account.
     runtimes: {
       overrides: { "antigravity-cli": { command: join(rootDir, "no-host-agy") } },

@@ -195,6 +195,37 @@ notifications:
     # Unconfigured secrets are rejected (401); required at startup when webhook.enabled is true.
     secret: "${TELE_BOT_WEBHOOK_SECRET}"
 
+# Optional operator dashboard. Only signed, allowlisted WebApp principals can access it.
+# Setting principals also enables local Agent usage summaries and ops:doctor.
+# Use bun run --silent ops:doctor --issues-only on the monitoring host.
+# For local monitoring only, omit peers and readKey.
+# operations:
+#   name: Main
+#   principals: ["telegram:123456789"]
+#   mcp: true    # opt in to tele_ops_check for operator-owned Telegram private chats
+#   Health queries in those chats receive a reminder to check monitoring data first.
+#   services:    # up to 8 targets in total. List only workloads expected to be running.
+#     - { name: Gateway, kind: systemd, scope: user, unit: tele-bot.service }
+#     - { name: Worker, kind: systemd, scope: user, unit: tele-bot-worker.service }
+#     - { name: Cache, kind: docker, container: cache }
+#     - { name: Edge, kind: tls, origin: https://agent.example.com, managedBy: cloudflare }
+#     - { name: Storage, kind: disk, path: /var/lib, warnPercent: 90 }
+#     - { name: GatewayDB, kind: sqlite, path: /var/lib/tele_bot/tele_bot.sqlite }
+#     - { name: Redis, kind: redis, port: 6379 }  # loopback PING only
+#     - name: Billing
+#       url: https://billing.example.com/health
+#   thresholds: { cpu: 90, memory: 90 }
+#   peers:
+#     - name: R1
+#       origin: https://r1.example.com
+#       key: "${TELE_BOT_OPS_R1_KEY}"
+#
+# On R1 itself, the following top-level config alone enables read-only samples.
+# operations:
+#   readKey: "${TELE_BOT_OPS_READ_KEY}"
+
+# Session metrics stay in the local SQLite database. Archiving a session removes its samples.
+# Local OpenTelemetry stores up to five traces per session, with no prompt or tool content.
 webapp:
   # Built-in Hono + Bun WS workbench (React 19 + Base UI shadcn + assistant-ui + Streamdown + xterm + Zustand + TanStack Query)
   # Chat scroll animations follow the device's reduced motion setting.

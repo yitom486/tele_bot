@@ -254,7 +254,71 @@ export const RuntimeHostConfigSchema = z.object({
 });
 export type RuntimeHostConfig = z.infer<typeof RuntimeHostConfigSchema>;
 
+const NodeName = z.string().trim().min(1).max(32);
+const OperationsKey = z.string().regex(/^[A-Za-z0-9_-]{32,128}$/, "Expected a 32–128 character operations key");
+const PeerOrigin = z.union([HttpsOrigin, z.string().regex(/^http:\/\/(?:127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/)
+  .refine(value => URL.canParse(value), "Invalid loopback origin")]);
+
+const ServiceUrl = z.string().trim().max(2048).refine(value => {
+  if (!URL.canParse(value) || /[?#]/.test(value)) return false;
+  const url = new URL(value);
+  return !url.username && !url.password && PeerOrigin.safeParse(url.origin).success
+    && (url.protocol === "https:" || url.protocol === "http:");
+}, "Expected an HTTPS or loopback HTTP health URL without credentials, query or fragment");
+
+const ProbePath = z.string().min(1).max(4096).regex(/^\/[^\0]*$/, "Expected an absolute local path");
+const ServiceTarget = z.union([
+  z.object({
+    name: NodeName, kind: z.literal("tls"),
+    origin: HttpsOrigin.refine(value => {
+      const host = new URL(value).hostname;
+      return host.includes(".") && /^[a-z0-9.-]+[a-z]$/i.test(host);
+    }, "Expected an HTTPS origin with a DNS hostname"),
+    managedBy: z.enum(["cloudflare", "self"]).default("self"),
+    warnDays: z.number().int().min(1).max(90).optional(),
+  }).strict(),
+  z.object({
+    name: NodeName, kind: z.literal("disk"), path: ProbePath.default("/"),
+    warnPercent: z.number().min(1).max(100).default(90),
+  }).strict(),
+  z.object({name: NodeName,kind:z.literal("sqlite"),path:ProbePath}).strict(),
+  z.object({name: NodeName,kind:z.literal("redis"),port:z.number().int().min(1).max(65535).default(6379)}).strict(),
+  z.object({ name: NodeName, kind: z.literal("http").default("http"), url: ServiceUrl }).strict(),
+  z.object({
+    name: NodeName,
+    kind: z.literal("systemd"),
+    unit: z.string().max(255).regex(/^[a-zA-Z0-9_][a-zA-Z0-9_.:@-]*\.service$/),
+    scope: z.enum(["user", "system"]).default("user"),
+  }).strict(),
+  z.object({
+    name: NodeName,
+    kind: z.literal("docker"),
+    container: z.string().max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/),
+  }).strict(),
+]);
+export type ServiceTarget = z.infer<typeof ServiceTarget>;
+
+export const OperationsSchema = z.object({
+  services: z.array(ServiceTarget).max(8).default([]),
+  mcp: z.boolean().default(false),
+  name: NodeName.default("本机"),
+  principals: z.array(z.string().trim().min(1)).default([]),
+  readKey: OperationsKey.optional(),
+  peers: z.array(z.object({ name: NodeName, origin: PeerOrigin, key: OperationsKey }).strict()).max(8).default([]),
+  thresholds: z.object({
+    cpu: z.number().min(1).max(100).default(90),
+    memory: z.number().min(1).max(100).default(90),
+  }).strict().default({}),
+}).strict().refine(v => {
+  const names = [v.name, ...v.peers.map(p => p.name), ...v.services.map(s => s.name)];
+  return new Set(names).size === names.length;
+}, "Operations node and service names must be unique").refine(
+  v => v.principals.length > 0 || (!v.peers.length && !v.services.length && !v.mcp),
+  "Monitoring peers, services or enabling MCP requires operations principals");
+export type OperationsConfig = z.infer<typeof OperationsSchema>;
+
 export const AppConfigSchema = z.object({
+  operations: OperationsSchema.optional(),
   telegram: TelegramConfigSchema.default({ enabled: false }),
   media: MediaConfigSchema.default({}),
   workspaces: WorkspacesConfigSchema.default({}),

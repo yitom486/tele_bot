@@ -26,6 +26,7 @@ import { PromptSubmission } from "./prompt-submission";
 export type { ExecuteTurnParams, SubmitPromptResult };
 
 export interface TurnServiceDeps {
+  telemetry?: import("../ports/telemetry").TelemetryPort;
   repo: SessionRepositoryPort;
   runtime: AgentRuntimePort;
   channels?: ChannelRegistryPort;

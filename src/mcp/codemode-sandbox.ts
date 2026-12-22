@@ -1,3 +1,4 @@
+import { piSpanStarter } from "./pi-telemetry";
 import { ToolLimiter, type ToolPressure } from "./tool-limiter";
 import { fileURLToPath } from "node:url";
 import {
@@ -332,6 +333,7 @@ export function createCodemodeExecutor(options: {
   mode: McpOrchestrationMode;
   allTools: readonly UpstreamToolDefinition[];
   upstreamPool: UpstreamMcpPool;
+  traceCall?: import("../ports/telemetry").StartMcpSpan;
   codemodeConfig: McpCodemodeConfig;
   pressure?: () => ToolPressure;
 }): CodemodeExecutionExecutor {
@@ -345,6 +347,16 @@ export function createCodemodeExecutor(options: {
   );
 
   const toolLimiter = new ToolLimiter(options.codemodeConfig.maxConcurrentTools, options.pressure);
+  const startSpan = piSpanStarter(options.traceCall);
+  // Capture the submitting turn before the limiter can defer a call into a later turn.
+  const callUpstream = (tool: UpstreamToolDefinition, args: Record<string, unknown>, signal: AbortSignal) =>
+    startSpan("mcp.call", {}, async span => {
+      const result = await toolLimiter.run(signal, () => options.upstreamPool.callTool(
+        tool.descriptor, tool.tool.name, args, {signal, timeoutMs: options.codemodeConfig.timeoutMs},
+      ));
+      if (result.isError) span.setStatus({ status: "error" });
+      return result;
+    });
   let sessionStore: Record<string, unknown> = {};
   let storeWriteTail: Promise<void> = Promise.resolve();
 
@@ -360,18 +372,7 @@ export function createCodemodeExecutor(options: {
         );
       }
       const normalizedArgs = isRecord(args) ? args : {};
-      return toolLimiter.run(ctx.signal, async () => {
-        const result = await options.upstreamPool.callTool(
-          entry.upstream.descriptor,
-          entry.upstream.tool.name,
-          normalizedArgs,
-          {
-            signal: ctx.signal,
-            timeoutMs: options.codemodeConfig.timeoutMs,
-          },
-        );
-        return extractUpstreamValue(result);
-      });
+      return extractUpstreamValue(await callUpstream(entry.upstream, normalizedArgs, ctx.signal));
     },
   }));
 
@@ -500,10 +501,14 @@ export function createCodemodeExecutor(options: {
 
       // Ensure any prior store write is visible before snapshotting.
       await storeWriteTail.catch(() => undefined);
-      const result = await sandbox.execute(parsed.code, {
-        signal,
-        timeoutMs: effectiveTimeoutMs,
-        store: { ...sessionStore },
+      const result = await startSpan("pi.codemode", {}, async span => {
+        const output = await sandbox.execute(parsed.code, {
+          signal,
+          timeoutMs: effectiveTimeoutMs,
+          store: { ...sessionStore },
+        });
+        if (!output.ok) span.setStatus({ status: "error" });
+        return output;
       });
 
       if (!result.ok) {
@@ -529,12 +534,7 @@ export function createCodemodeExecutor(options: {
       }
       const timeout = AbortSignal.timeout(options.codemodeConfig.timeoutMs);
       const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      return toolLimiter.run(deadline, () => options.upstreamPool.callTool(
-        entry.upstream.descriptor,
-        entry.upstream.tool.name,
-        args,
-        { signal: deadline, timeoutMs: options.codemodeConfig.timeoutMs },
-      ));
+      return callUpstream(entry.upstream, args, deadline);
     },
 
     async close() {

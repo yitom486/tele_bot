@@ -99,6 +99,76 @@ export function migrateDatabase(db: Database): void {
       ON turns(session_id, created_at);
     DROP INDEX IF EXISTS idx_turns_session_created;
 
+    CREATE TABLE IF NOT EXISTS operations_services (
+      name TEXT PRIMARY KEY,
+      sampled_at INTEGER NOT NULL,
+      http_status INTEGER,
+      duration_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS operations_samples (
+      id INTEGER PRIMARY KEY,
+      node TEXT NOT NULL,
+      sampled_at INTEGER NOT NULL,
+      payload TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_operations_node ON operations_samples(node, sampled_at);
+
+    CREATE TABLE IF NOT EXISTS turn_traces (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      trace_id TEXT NOT NULL,
+      gateway TEXT,
+      worker TEXT,
+      UNIQUE(session_id, trace_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_trace_session ON turn_traces(session_id, id);
+    CREATE TRIGGER IF NOT EXISTS clear_archived_traces
+      AFTER UPDATE OF archived ON sessions WHEN NEW.archived = 1
+      BEGIN
+        DELETE FROM turn_traces WHERE session_id = NEW.id;
+      END;
+
+    CREATE TABLE IF NOT EXISTS session_metrics (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      finished_at INTEGER NOT NULL,
+      outcome TEXT NOT NULL CHECK(outcome IN ('done','error','stopped','interrupted','unconfirmed')),
+      duration_ms INTEGER NOT NULL,
+      first_text_ms INTEGER,
+      tools INTEGER NOT NULL,
+      peak INTEGER NOT NULL,
+      failed_tools INTEGER NOT NULL,
+      timed_tools INTEGER NOT NULL,
+      tool_ms INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_metrics ON session_metrics(session_id);
+    CREATE TRIGGER IF NOT EXISTS clear_archived_metrics
+      AFTER UPDATE OF archived ON sessions WHEN NEW.archived = 1
+      BEGIN
+        DELETE FROM session_metrics WHERE session_id = NEW.id;
+      END;
+
+    CREATE TABLE IF NOT EXISTS agent_usage (
+      id INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      trace_id TEXT NOT NULL,
+      finished_at INTEGER NOT NULL,
+      failed INTEGER NOT NULL,
+      uncached_input INTEGER,
+      cached_read INTEGER,
+      cached_write INTEGER,
+      generated INTEGER,
+      cost_usd REAL,
+      UNIQUE(session_id, trace_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_usage_time ON agent_usage(finished_at);
+    CREATE TRIGGER IF NOT EXISTS clear_archived_usage
+      AFTER UPDATE OF archived ON sessions WHEN NEW.archived = 1
+      BEGIN
+        DELETE FROM agent_usage WHERE session_id = NEW.id;
+      END;
+
     CREATE TABLE IF NOT EXISTS pending_prompts (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -127,6 +197,13 @@ export function migrateDatabase(db: Database): void {
       WHERE request_id IS NOT NULL AND request_id != '';
   `);
 
+  ensureColumn(db, "operations_services", "kind", "TEXT NOT NULL DEFAULT 'http'");
+  ensureColumn(db, "operations_services", "state", "TEXT");
+  ensureColumn(db, "operations_services", "restarts", "INTEGER");
+  ensureColumn(db, "operations_services", "expires_at", "INTEGER");
+  ensureColumn(db, "operations_services", "used_percent", "REAL");
+  ensureColumn(db, "operations_services", "free_mib", "INTEGER");
+  ensureColumn(db, "operations_services", "size_mib", "REAL");
   ensureColumn(db, "pending_prompts", "state", "TEXT NOT NULL DEFAULT 'pending'");
   ensureColumn(db, "pending_prompts", "turn_id", "TEXT");
   ensureColumn(db, "pending_prompts", "attempt_count", "INTEGER NOT NULL DEFAULT 0");

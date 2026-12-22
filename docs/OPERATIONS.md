@@ -39,6 +39,10 @@
 | `POST` | `/api/sessions` | Telegram `initData` | 新建隔离会话（可选 `{ runtimeId, workspacePath, chatId }`） |
 | `PATCH` | `/api/sessions/:id` | Telegram `initData` | 更新自定义标题（`customTitle`）或切换默认会话（`setActive`），同步刷新 Topic 标题 |
 | `DELETE` | `/api/sessions/:id` | Telegram `initData` | 断开后台 ACP 进程、关闭 Telegram Topic 并归档会话 |
+| `GET` | `/api/sessions/:id/metrics` | 会话所有者 | 只读、禁止缓存。返回 Worker 连接状态、网关排空状态、当前会话的运行状态、排队数、执行中的工具数和最近 30 次请求的计量数据，以及最近 5 条请求链路。 |
+| `GET` | `/api/operations` | 登录且在运维名单内 | 本机和已配置节点的最近一小时汇总、告警、阈值及本机网关进程统计。禁用缓存，免登录访问返回 403。 |
+| `GET` | `/api/operations/diagnosis?minutes=15` | 登录且在运维名单内 | 多机当前状态、问题和排查建议、本机队列与 Agent 用量。不接受免登录或采样密钥授权，不缓存。 |
+| `GET` | `/api/operations/sample` | 独立 Bearer 密钥 | 仅本机最新汇总。未配置返回 404，密钥不匹配返回 401，暂无有效读数或样本超过 60 秒返回 503。 |
 | `GET` | `/api/sessions/:id/state` | Telegram `initData` | 获取会话状态、能力、配置与配额。上下文占用取 `view.contextUsage.used/size`。可选的 `turnSpend.accounting` 区分整轮累计 `turn_cumulative` 和单步 `snapshot`。传 `?connect=1` 时触发重连或恢复 |
 | `GET` | `/api/sessions/:id/project-config` | 会话所有者 | 只读扫描，返回 `resources`、`servers`、`warnings`、`busy`。不返回规则与技能正文、原始命令参数、环境或请求头 |
 | `POST` | `/api/sessions/:id/project-config` | 会话所有者 | 使用扫描返回的服务、规则、技能、子智能体或工作流 `id` 与布尔值 `enabled` 授权或撤销，返回更新的报告。资源的 `command` 字段提供命令，按普通消息提交。忙碌、冲突或过期时返回 409。网关和 Worker 需同步升级，详见[项目配置](./PROJECT-CONFIG.md) |
@@ -123,6 +127,149 @@
 4. **路径归一化**：`workspaces.defaultWorkspace`、`workspaces.presets.*`、`workspaces.allowedRoots`、`session.dataDir` 与 `runtimes.overrides.*.resources.directory` 会自动展开 `~` 并解析为绝对路径。
 5. **`allowedRoots` 与自定义路径**：`allowCustomPaths: false` 时只能使用预设工作区。`allowedRoots` 非空时，自定义路径必须落在至少一个真实存在且经 `realpath` 解析的根之内（阻止白名单根下的外逃 symlink）；已配置但根全部无效时绑定失败。未配置 `allowedRoots` 时不施加根目录限制。预设路径仍可作为显式配置例外，但会保存为 `realpath` 后的绝对路径。
 6. **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话可通过 `/approval` 或 Mini App 改为 `auto_readonly` / `ask`。遇到提问、交互确认、安全警告或 `nonAutoApprovable` 标记时，所有策略都要求人工处理。若审批处理器缺失或报错，系统取消或拒绝该请求。
+
+---
+
+### 2.1 控制台运行概览
+
+会话所有者可以在「控制 → 运行概览」查看当前会话的统计，展开后可看最近 5 次请求的结果和结束时间。面板打开时自动刷新，执行中每 5 秒一次，其他时间每 15 秒一次。
+
+网关使用现有 SQLite 数据库的 `session_metrics` 表。本机保留最近有请求结束的 128 个会话，每个会话最多 30 次执行。重启后记录仍可用。归档会话会清除对应指标，迟到的结束事件不会重新写入。表中只保存会话关联、结束时间、结果和数值，不记录用户输入、生成正文、路径、工具名称或命令。无需新增环境变量或运维服务，网关不向外部平台发送指标。
+
+- 每次从网关开始执行的请求单独计数，包含打开会话和准备附件的耗时，排队等待不计入。重试会产生新样本。没有最终记录时标为未确认，不推断是否执行成功。跨网关恢复的回合不补记。Worker 连接状态只表示套接字握手状态。
+- 首字时间截至网关首次观察到回复正文，不含前端渲染时间。只有提供正文的样本参与首字统计。P95 取排序后的第 `ceil(0.95 × 样本数)` 个值，样本少时接近最大值。工具耗时只统计有开始和结束时间的实际调用，并发执行的耗时可能重叠。
+
+### 2.2 多机运维与告警
+
+默认关闭。在监控端的 `config.yaml` 顶层加入以下配置，将示例 ID 替换为已获 WebApp 访问权限的运维人员。重新加载网关并重新打开 Mini App 后，在「控制 → 运维」查看。没有选中会话时也能打开。普通用户仍可查看自己会话的运行概览。
+
+```yaml
+operations:
+  name: Main
+  principals: ["telegram:123456789"]
+  thresholds: { cpu: 90, memory: 90 }
+```
+
+**接入远端。** 每台被监控的网关用 `openssl rand -hex 32` 单独生成密钥，通过受保护的环境变量分别提供给两端。在被监控端配置以下内容即可提供只读采样。
+
+```yaml
+operations:
+  readKey: "${TELE_BOT_OPS_READ_KEY}"
+```
+
+在监控端现有的 `operations` 下加入 `peers`，让 `TELE_BOT_OPS_R1_KEY` 与远端密钥一致。两端分别重新加载。密钥不放入 URL、浏览器或版本库。仅填写受信任的 HTTPS 源，允许本机回环 HTTP 用于本地测试或本机隧道。每个节点使用唯一显示名，最多添加 8 个远端。远端请求不跟随跳转，超时为 3.5 秒。
+
+```yaml
+  peers:
+    - name: R1
+      origin: https://r1.example.com
+      key: "${TELE_BOT_OPS_R1_KEY}"
+```
+
+- 网关每 30 秒采样一次，监控端用自己的时间记录读取结果。CPU 为各核累计时间差换算的占用率，首次采样显示空值。内存优先使用 Linux 的 `MemAvailable`，缺失时按空闲内存估算。RSS 只统计当前网关进程。执行和排队数为网关总数，排队数排除已领取项。
+- 数据保存在监控端本地 SQLite。每个节点最多保留最近一小时的 120 条记录。图表遇到采样失败时留空。读取被拒绝时检查两端密钥，采样格式异常时检查代理和网关版本。
+- 默认 CPU 或内存连续 3 次达到 90% 触发告警，采样失败或 Worker 未连接连续 2 次触发。有效正常读数标记恢复，缺测不会标记恢复。触发和恢复时间根据当前一小时窗口和当前阈值计算。只在控制台显示，不发送聊天通知。
+
+#### 只读巡检
+
+在配置了 `operations.principals` 的监控机上，使用能读取该实例配置和 SQLite 的系统账号运行。多实例时通过原有 `TELE_BOT_CONFIG` 选择配置。命令只读本地数据，不发起网络请求、调用模型、重启服务或重试任务。
+
+```bash
+bun run --silent ops:doctor --issues-only
+bun run --silent ops:doctor --minutes 15
+```
+
+- 两种调用都输出单行 JSON。第一种健康时仅返回 `{"status":"ok"}`，有异常时附带窗口和 `issues`。退出码 0 表示正常，1 表示发现异常或状态未知，2 表示参数、配置或数据库不可用。错误写到标准错误。
+- 第二种与管理员接口共用结果。`nodes` 是各节点最新快照，`local.queue` 是本机当前队列。缺少样本、时间倒退或采样超过 60 秒时标记 `stale`，不沿用过期数值。全部问题均为采样过期时状态为 `unknown`。持续采样失败、Worker 持续未连接，或受监控的本机服务失败、停止、暂停、健康检查未通过、证书无效或过期、磁盘空间严重不足时为 `critical`，其余异常为 `warning`。问题的 `since` 是首次观测时间戳，单位为毫秒。队列按认证、附件、打开会话及其他失败分类，排除主动停止，重试到期超过 60 秒才提示。
+- `minutes` 取整数 1 到 60，默认 15，仅限定本机已结束的 Agent 执行统计。节点告警沿用一小时采样窗口。先看 `local.usage.runs`、`tokenReports` 和 `costReports` 判断上报覆盖范围。`reportedUsd` 和 `failedUsd` 分别是已上报的总费用及其中执行失败的部分。缺失金额为 `null`。没有推算单价，也不含远端节点、未上报或升级前的历史费用。归档会清除对应记录。
+- 网关和独立 Worker 都需升级后才能完整记录新执行。旧库没有用量表时 CLI 返回 `local.usage: null`，不会自动迁移。只配置采样密钥的远端不会开启用量记录。
+
+#### 通过 MCP 巡检
+
+在监控端配置文件的现有 `operations` 下按需加入 `mcp` 和 `services`。保留原有管理员名单、节点与阈值。二者相互独立，默认都不启用。
+
+```yaml
+operations:
+  principals: ["telegram:123456789"]
+  mcp: true
+  services:
+    - name: Billing
+      url: https://billing.example.com/health
+    - { name: Gateway, kind: systemd, unit: tele-bot.service, scope: user }
+    - { name: Worker, kind: systemd, unit: tele-bot-worker.service, scope: user }
+    - { name: Cache, kind: docker, container: cache }
+```
+
+**聊天内使用**。启用 `operations.mcp` 后，重新加载网关。如果使用独立 Worker，等任务结束后同步更新并重启 Worker。重新建立 Agent 连接时会挂载 `tele_bot_ops`，无需在项目 MCP 列表中手动配置。更改管理员名单或关闭工具时也要同步两端。仅运维名单中本人拥有的 Telegram 私聊可用。群聊、已归档会话和对应开发免登录身份不可用。每次读取会重新检查当前进程的运维配置与数据库中的会话归属。运行时需要支持 HTTP MCP。
+
+**跨项目巡检**。在任意工作区的管理员私聊里，可以问“检查一下设备状态”或“看看 R1 的内存占用”。运行时从普通消息和原生插队的首个文本块中识别中英文巡检关键词及节点、服务的显示名，提示 Agent 优先读取监控缓存。只匹配前 1024 个字符，可能漏掉或误判。提示不写入 tele_bot 的用户消息历史，不修改项目文件或斜杠命令。实际工具选择由 Agent 决定。缓存过期或覆盖不足时，按授权补充只读检查，不能绕过访问拒绝。
+
+**排查调用情况**。每次连接在本机 `event_log` 按会话记录以下阶段，每种至多一次。只记录固定状态，不记录提示词、参数、凭据和诊断结果。
+
+| 事件 | 含义 |
+| --- | --- |
+| `ops_mcp:attached` | 已传入描述符。摘要为 `accepted` 时运行时确认接收，`unconfirmed` 时未提供回执 |
+| `ops_mcp:rejected` | 描述符未保留或运行时明确未接收，停用该连接的巡检提示 |
+| `ops_mcp:listed` | 客户端请求了工具列表，无法据此确认模型实际使用 |
+| `ops_mcp:called` | 首次成功读取监控缓存，重复调用不累计 |
+
+**本机其他客户端**。以下为支持 `mcpServers` 和 `cwd` 的客户端示例。将工作目录换成监控端仓库绝对路径，必要时指定 Bun 绝对路径。多实例可传入 `TELE_BOT_CONFIG` 选择配置。
+
+```json
+{
+  "mcpServers": {
+    "tele_bot_ops": {
+      "command": "bun",
+      "args": ["run", "--silent", "ops:mcp"],
+      "cwd": "/absolute/path/to/tele_bot"
+    }
+  }
+}
+```
+
+本机 stdio 和 `ops:doctor` 使用本地系统账号的文件权限，要求实例已配置运维名单，独立于聊天开关。只给受信任的本机运维客户端配置，勿放进多人共享的项目或通用 Agent MCP 列表。标准输出仅传输 MCP 消息。无需新增公网端口。
+
+两个入口都提供只读工具 `tele_ops_check`。使用 `{}` 只看异常，健康时正文为 `{"status":"ok"}`。传 `{"detail":true,"minutes":15}` 查看详细快照，字段与诊断接口一致。时间窗口仅用于本机 Agent 用量。工具不接受 URL、凭据、命令或会话 ID。
+
+重复巡检时从异常简报中取出 `fingerprint`，下次传 `{"previous":"上次返回的16位指纹"}` 或运行 `bun run --silent ops:doctor --previous "$fingerprint"`。相同异常只返回状态、指纹和 `unchanged: true`，CLI 仍以 1 退出。它比较两次查询的异常集合，不记录期间发生过的短暂变化。调用者自行保存指纹，恢复正常后清空。省略指纹或使用详细模式可以随时重新查看。
+
+#### 服务采集
+
+`operations.services` 合计最多配置 8 项。显示名需与节点和其他服务区分，建议使用不含敏感信息的别名。只配置实际存在且预期持续运行的服务。未使用独立 Worker 时省略示例中的 Worker。网关每 30 秒采集一次，MCP、CLI 和诊断接口共用缓存。变更目标后等待下一次成功采样。
+
+以下条目可按需放进已有的 `operations.services`，路径和域名请按实际部署填写。
+
+```yaml
+- name: Edge
+  kind: tls
+  origin: https://agent.example.com
+  managedBy: cloudflare
+  warnDays: 2
+- { name: Storage, kind: disk, path: /var/lib, warnPercent: 90 }
+- { name: GatewayDB, kind: sqlite, path: /var/lib/tele_bot/tele_bot.sqlite }
+- { name: Redis, kind: redis, port: 6379 }
+```
+
+- **Cloudflare 证书**。使用用户实际访问的 HTTPS 域名，不能包含路径、查询参数或凭据。探针在监控机发起带 SNI 的 TLS 握手，验证域名、有效期与信任链，记录到期时间 `expiresAt`（毫秒）。成功后复用 15 分钟，失败在下一轮重试。过期或无效触发严重告警，网络不可达单独提示。无需 API 令牌，也不会更换证书或检查后台续期任务。这里只能观察该监控机连接到的入口。
+- **提醒阈值**。参考 [Cloudflare 自动续期说明](https://developers.cloudflare.com/ssl/reference/certificate-validity-periods/)，本项目对 `managedBy: cloudflare` 默认提前 2 天提醒，自管证书默认提前 14 天。`warnDays` 可设 1 到 90 的整数。该选项由运维人员声明，不识别证书颁发机构。建议同时配置 HTTP 健康检查。Cloudflare 返回 [525](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-525/) 时检查回源握手，返回 [526](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-526/) 时核对源站证书。
+- **磁盘**。使用本机绝对路径。按文件系统已用块和普通用户可用块计算占用率，默认达到 90% 提醒。达到告警阈值且占用率达 98%，或可用空间不足 1 MiB 时标记严重。
+- **SQLite**。以只读方式打开配置的本机普通文件，读取页数和页大小估算主库逻辑大小，不读取业务行。结果不含 WAL，也不能证明数据完整性或写入可用性。
+- **Redis**。只向本机 `127.0.0.1` 的配置端口发送匿名 `PING`，默认端口为 6379。要求认证时返回 `redis_auth`，不读取任何键或发送密码。
+- **systemd** 使用 `kind: systemd` 和规范的 `.service` 单元名。`scope` 默认为 `user`，系统服务显式填写 `system`。网关用 `/usr/bin/systemctl show` 批量读取状态及 `NRestarts`，每个作用域最多一次。用户级查询使用网关账号的用户总线。运行状态反映 systemd 的激活状态。
+- **Docker** 使用 `kind: docker` 和容器全名。网关通过 `/usr/bin/docker container inspect` 一次查询本机 `/var/run/docker.sock`，只取容器名用于匹配、运行状态、健康状态和重启计数。没有配置容器健康检查时，`running` 只说明容器正在运行。采集器使用现有账号权限，不调整套接字授权。
+- **判读结果**。本机状态异常在 `service_state` 中返回。目标不存在或名称不匹配时先核对配置。遇到 `service_probe` 时，`denied` 表示权限不足，`timeout` 表示超时，`unavailable` 表示命令或管理器不可用，`invalid` 表示无法识别结果。采集失败时业务状态未知。重启次数是底层返回的计数，可能随服务管理器重置或容器重建而变化。每批命令限时 3.5 秒。不会自动重启服务，也不会通过远端节点采样接口执行命令。
+- **HTTP** 省略 `kind` 或填写 `http`。仅使用可信、无副作用的健康接口，支持 HTTPS 或回环 HTTP，禁止凭据、查询串和片段。监控端每 30 秒并发 GET，超时 3.5 秒，不带采样密钥，不跟随重定向。仅 2xx 判定正常，不解析正文。HTTP 异常显示状态码，网络失败、缺测或超过 60 秒未更新分别提示。最新结果供 CLI、诊断 API 和 MCP 复用。没有配置的系统不会被访问。返回 200 但正文报告故障的系统需先提供能反映状态的接口。
+
+### 2.3 请求链路和网关统计
+
+在「控制 → 运行概览 → 展开指标」查看请求链路，用「较早」和「较新」切换。会话所有者通过原有 `GET /api/sessions/:id/metrics` 的 `traces` 字段读取。每个阶段包含随机标识、父阶段标识、固定名称、开始时间、耗时和结果。单条链路中的 Agent 工具、Pi 沙箱和 MCP 代理合计最多记录 32 次，超限标记为 `truncated`。
+
+- 网关总耗时从入队或直接执行开始，覆盖会话打开、准备、运行和投递。重试按执行尝试分开记录，队列等待从原始入队时刻计算。上方会话统计仍从开始执行计时。
+- Worker 接收确认记录发出请求到收到启动结果的时间，可能与 Worker 执行重叠。Agent 首字阶段从实际调用 Agent 开始，未观察到正文时显示空值。调用的并发时间不可相加。
+- `@earendil-works/pi-telemetry` 用于 Pi Code Mode 沙箱和经项目代理或 Code Mode 代理执行的 MCP 调用，代理耗时包含并发限制器的等待。Agent 自行直连的工具只显示其通过 ACP 上报的活动。没有安装全局 Pi 扩展。
+- 由网关和 Worker 通过 OpenTelemetry 跟踪，保存在本机 SQLite 的 `turn_traces` 表中。最多保留最近 128 个会话，每个会话 5 条。归档会清除该会话记录。升级需要两端安装锁定依赖，空闲时更新 Worker。单侧升级或进程中断可能只显示部分阶段。网关恢复时不重算历史执行。
+- 「控制 → 运维」本机节点的 `telemetry` 显示网关启动以来已结束的执行次数、失败次数、平均总耗时。停止计入执行次数，未确认的交接不计入统计。进程重启后重新累计。远端采样接口不提供会话链路或此进程统计。
+- 没有配置远程 OTLP 发送器，无需额外监控服务。链路不保存提示词、答复、工具名称、参数、代码、路径或错误原文。写入链路失败时仍正常处理会话。
 
 ---
 

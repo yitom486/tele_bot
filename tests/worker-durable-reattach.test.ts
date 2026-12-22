@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AcpClientLike } from "../src/acp/session-manager";
 import { createAppContainer } from "../src/bootstrap/container";
-import { AppConfigSchema, type AppConfig } from "../src/config/schema";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { z } from "zod";
+import { AppConfigSchema, OperationsSchema, type AppConfig } from "../src/config/schema";
 import { FakeAcpController } from "./integration/harness";
 import { AcpWorkerServer } from "../src/worker/acp-worker-server";
 
@@ -79,6 +81,51 @@ function createTestConfig(rootDir: string, socketPath: string): AppConfig {
 }
 
 describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => {
+  test("Worker exposes cached diagnoses only to non-bypass operators and rechecks grants", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tele-ops-worker-"));
+    const socketPath = join(tmp, "acp-worker.sock");
+    const dbPath = join(tmp, "data", "tele_bot.sqlite");
+    const config = createTestConfig(tmp, socketPath);
+    config.webapp.allowedPrincipals.push("telegram:1002");
+    config.operations = OperationsSchema.parse({ principals: ["telegram:1001", "telegram:1002"], mcp: true });
+    const acp = new FakeAcpController();
+    const gateway = createAppContainer({ config, dbPath });
+    const worker = new AcpWorkerServer({ config, socketPath, dbPath, acpClientFactory: acp.createFactory() });
+    const client = new Client({ name: "test-ops", version: "1" });
+    try {
+      await worker.start();
+      await gateway.start();
+      const open = async (chatId: number) => {
+        const { id } = gateway.repo.createSessionRecord({
+          chatId, ownerUserId: chatId, threadId: 0, runtimeId: "antigravity-cli",
+          workspaceRoot: config.workspaces.defaultWorkspace, title: "Operator",
+        });
+        const promptText = "检查服务器状态";
+        await gateway.turnService.submitPrompt({ sessionId: id, promptText });
+        await waitUntil(() => gateway.turnService.listTurns(id).some(t => t.phase === "done"));
+        expect(gateway.turnService.listTurns(id)[0]?.userPrompt).toBe(promptText);
+        expect(acp.spawned.at(-1)?.prompts[0]?.includes("tele_ops_check")).toBe(chatId === 1002);
+        return acp.spawned.at(-1)?.mcpServers?.find(s => z.object({ name: z.literal("tele_bot_ops") }).safeParse(s).success);
+      };
+      expect(await open(1001)).toBeUndefined();
+      const { url, headers } = z.object({
+        url: z.string(), headers: z.array(z.object({ value: z.string() })),
+      }).parse(await open(1002));
+      await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+        requestInit: { headers: { Authorization: headers[0].value } },
+      }));
+      const check = () => client.callTool({ name: "tele_ops_check", arguments: { detail: true } });
+      expect(JSON.stringify((await check()).content)).toContain("windowMinutes");
+      config.operations.principals = [];
+      expect((await check()).isError).toBe(true);
+    } finally {
+      await client.close();
+      await gateway.stop();
+      await worker.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("only the Worker reads project MCP definitions and injects approved rules outside saved prompts", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "tele-project-worker-"));
     const socketPath = join(tmp, "acp-worker.sock");
@@ -180,6 +227,7 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
         displayPrompt: "run once",
       });
       await gateway.start();
+      expect(gateway.sessionMetrics.read(id)).toMatchObject({ worker: "disconnected", queued: 1, recent: [] });
       expect(gateway.repo.listPendingPrompts(id)).toHaveLength(1);
       expect(gateway.repo.getTurnById(partial.id)?.phase).toBe("answering");
 
@@ -189,6 +237,18 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
       expect(gateway.repo.getTurnById(partial.id)?.phase).toBe("interrupted");
       expect(gateway.repo.listPendingPrompts(id)).toHaveLength(0);
       expect(acp.spawned.flatMap((client) => client.prompts)).toEqual(["run once"]);
+      await waitUntil(() => !gateway.turnService.isSessionTurnRunning(id));
+      const traces = gateway.sessionMetrics.read(id).traces;
+      expect(traces).toHaveLength(1);
+      const span = (name: string) => traces?.[0]?.spans.find(s => s.name === name);
+      expect(span("queue.wait")).toBeDefined();
+      expect(span("worker.run")).toBeDefined();
+      expect(span("worker.run")?.parentSpanId).toBe(span("gateway.turn")?.spanId);
+      expect(span("acp.run")?.parentSpanId).toBe(span("worker.run")?.spanId);
+      expect(span("worker.dispatch")?.status).toBe("ok");
+      expect(gateway.sessionMetrics.read(id)).toMatchObject({
+        worker: "connected", queued: 0, recent: [{ outcome: "done" }],
+      });
     } finally {
       await gateway.stop();
       await worker?.stop();
@@ -386,6 +446,12 @@ describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => 
       expect(savedTurns[0].answerMarkdown).toContain("Part 2 during downtime.");
       expect(savedTurns[0].answerMarkdown).toContain("Part 3 live after restart!");
       expect(savedTurns[0].thoughtText).toContain("Thinking step 1.");
+      const recorded = gw2.sessionMetrics.read(sessionId).traces;
+      expect(recorded).toHaveLength(1);
+      const stages = recorded?.[0].spans ?? [];
+      expect(stages.filter(s => s.name === "acp.tool")).toHaveLength(1);
+      expect(stages.find(s => s.name === "gateway.turn")?.status).toBe("incomplete");
+      expect(stages.find(s => s.name === "worker.run")?.status).toBe("ok");
 
       // Worker has been ACKed and cleaned up the finished turn
       await waitUntil(async () => (await gw2!.runtime.listRecoverableTurns!()).length === 0);

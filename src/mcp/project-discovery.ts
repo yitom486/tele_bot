@@ -158,7 +158,7 @@ export async function scanProject(session: SessionRecord, config: AppConfig, sco
   const servers: ProjectServerDto[] = [];
   const warnings = new Set<string>();
   const candidates = new Map<string, McpServerDescriptor>();
-  const names = new Set(["tele_bot_files", "tele_bot_mcp", PROJECT_PROXY, SKILL_PROXY, "app-skills"]);
+  const names = new Set(["tele_bot_files", "tele_bot_ops", "tele_bot_mcp", PROJECT_PROXY, SKILL_PROXY, "app-skills"]);
   const conflicts = new Set<string>();
   let unsafe = false;
   let skillProxyBlocked = false;

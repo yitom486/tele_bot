@@ -489,6 +489,7 @@ export interface WebRoutingDto {
 }
 
 export interface BootstrapResponseDto {
+  canViewOperations?: boolean;
   routing?: WebRoutingDto;
   user: {
     id: number;

@@ -61,6 +61,7 @@ export interface WorkerHelloResponse {
 }
 
 export interface WorkerStartTurnParams {
+  traceparent?: string;
   sessionId: string;
   turnId: string;
   prompt: string;

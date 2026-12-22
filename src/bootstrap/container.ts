@@ -9,6 +9,12 @@ import { CodemodeMcpProvider } from "../adapters/codemode-mcp.adapter";
 import { DevBypassWebAuthProvider } from "../adapters/dev-bypass-web-auth.adapter";
 import { FileDeliveryMcpProvider } from "../adapters/file-delivery-mcp.adapter";
 import { LocalWorkspaceFsAdapter } from "../adapters/local-workspace.adapter";
+import { LocalTelemetry } from "../adapters/otel-telemetry.adapter";
+import { GatewayMeter } from "../adapters/otel-metrics";
+import { OperationsProbe } from "../adapters/operations-probe.adapter";
+import { OperationsMcpProvider } from "../adapters/operations-mcp.adapter";
+import { OperationsMonitor } from "../application/operations";
+import { OperationsStore } from "../storage/operations";
 import { NoopChannelAdapter } from "../adapters/noop-channel.adapter";
 import { PeleMermaidAdapter } from "../adapters/pele-mermaid.adapter";
 import { RemoteAcpRuntimeAdapter } from "../adapters/remote-acp-runtime.adapter";
@@ -21,6 +27,7 @@ import { MediaExportService } from "../application/media-export-service";
 import { NotificationService } from "../application/notification-service";
 import { PermissionCoordinator } from "../application/permission-coordinator";
 import { PermissionService } from "../application/permission-service";
+import { SessionMetrics } from "../application/session-metrics";
 import { SessionService } from "../application/session-service";
 import { TerminalService } from "../application/terminal-service";
 import { TurnService } from "../application/turn-service";
@@ -34,6 +41,7 @@ import { NotificationBus } from "../notifications/event-bus";
 import type {
   NotificationUseCases,
   PermissionUseCases,
+  SessionMetricsUseCases,
   SessionUseCases,
   TurnUseCases,
   WorkspaceUseCases,
@@ -86,6 +94,7 @@ export interface AppContainer {
   panelManager?: PanelManager;
   permissionUi?: PermissionUiManager;
   turnRegistry?: ActiveTurnRegistry;
+  sessionMetrics: SessionMetricsUseCases;
   sessionService: SessionUseCases;
   turnService: TurnUseCases;
   workspaceService: WorkspaceUseCases;
@@ -111,6 +120,8 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   const { config } = options;
   const dbPath = options.dbPath ?? join(config.session.dataDir, "tele_bot.sqlite");
   const { db, repo, repository } = createSqliteRepository(dbPath);
+  const meter = new GatewayMeter();
+  const telemetry = new LocalTelemetry(db, meter, Boolean(config.operations?.principals.length));
 
   const eventBus = new AppEventBus();
   const channelRegistry = new ChannelRegistry([new NoopChannelAdapter()]);
@@ -155,7 +166,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   const mcpProviders: McpProviderPort[] = useExternalWorker
     ? []
     : [
-        new CodemodeMcpProvider(config),
+        new CodemodeMcpProvider(config, { traceMcp: telemetry.traceMcp }),
         new FileDeliveryMcpProvider({
           supportsSession: (session) => {
             const channel = channelRegistry.get(session.channel);
@@ -164,6 +175,10 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
           deliverFile: (req) => deliverWorkspaceFileToChat(req),
         }),
         ...(options.mcpProviders ?? []),
+        new OperationsMcpProvider(config, repository, (minutes) => {
+          if (!operations) throw new Error("Operations disabled");
+          return operations.diagnose(minutes);
+        }),
       ];
 
   let sessionManager: SessionManager | undefined;
@@ -201,6 +216,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
       options.acpClientFactory,
       mcpProviders,
       options.quotaProbe,
+      telemetry.traceMcp,
     );
     runtimeAdapter = new AcpRuntimeAdapter(config, sessionManager);
   }
@@ -217,6 +233,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
   notificationServiceRef = notificationService;
 
   const turnService = new TurnService({
+    telemetry,
     repo,
     runtime: runtimeAdapter,
     channels: channelRegistry,
@@ -225,6 +242,32 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     speechToText: speechToTextAdapter,
     maxSavedTurnsPerSession: config.session.maxSavedTurnsPerSession,
   });
+
+  const workerState = () =>
+    runtimeAdapter instanceof RemoteAcpRuntimeAdapter ? runtimeAdapter.connectionState() : "embedded" as const;
+  const opsStore = new OperationsStore(db);
+  const operations = config.operations && (config.operations.principals.length || config.operations.readKey)
+    ? new OperationsMonitor(
+        config.operations,
+        new OperationsProbe(() => ({
+          worker: workerState(),
+          draining: turnService.isDraining(),
+          active: turnService.getActiveTurnCount(),
+          queued: opsStore.queued(),
+        })),
+        opsStore,
+        () => meter.reader.snapshot(),
+      )
+    : undefined;
+
+  const sessionMetrics = new SessionMetrics(
+    turnService,
+    repo,
+    workerState,
+    Date.now,
+    telemetry,
+  );
+  eventBus.on(event => sessionMetrics.observe(event));
 
   const sessionService = new SessionService({
     config,
@@ -332,6 +375,8 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     options.webrtcRelay ?? (config.webapp.webrtc.enabled ? new WebRtcRelayAdapter(config) : undefined);
 
   const httpServer = new AppHttpServer({
+    operations,
+    sessionMetrics,
     config,
     sessionUseCases: sessionService,
     turnUseCases: turnService,
@@ -350,12 +395,14 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
 
   const startHttpOnly = (): number | undefined => {
     httpServer.start();
+    operations?.start();
     return httpServer.port;
   };
 
   const dispose = async (): Promise<void> => {
     turnService.flushActiveTurns();
     notificationBus.stopWebhook();
+    operations?.stop();
     httpServer.stop();
     mediaExportService.dispose();
     await webrtcRelay?.dispose?.().catch(() => undefined);
@@ -365,6 +412,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     await mermaidRenderer?.dispose().catch(() => undefined);
     await runtimeAdapter.disposeAll();
     await Promise.allSettled(mcpProviders.map((provider) => provider.disposeAll?.()));
+    await telemetry.shutdown();
     db.close();
   };
 
@@ -417,6 +465,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     runtimeAdapter.startHealthLoop();
     notificationBus.startWebhook();
     httpServer.start();
+    operations?.start();
     await webrtcRelay?.start?.(httpServer.port ?? config.webapp.port, httpServer.getInstanceId());
 
     // External recovery is driven by hello, including when the worker starts after us.
@@ -469,6 +518,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     panelManager: telegramPlugin?.panelManager,
     permissionUi: telegramPlugin?.permissionUi,
     turnRegistry: telegramPlugin?.turnRegistry,
+    sessionMetrics,
     sessionService,
     turnService,
     workspaceService,

@@ -19,7 +19,11 @@ export class ProjectMcp implements McpProviderPort {
   private readonly grants = new Map<string, Map<string, Summary>>();
   private readonly live = new Map<string, Map<string, LiveStatus>>();
 
-  constructor(private readonly config: AppConfig, private readonly pressure: () => ToolPressure) {}
+  constructor(
+    private readonly config: AppConfig,
+    private readonly pressure: () => ToolPressure,
+    private readonly traceMcp?: import("../ports/telemetry").TraceMcp,
+  ) {}
 
   forget(sessionId: string) {
     this.grants.delete(sessionId);
@@ -134,6 +138,7 @@ export class ProjectMcp implements McpProviderPort {
       // Even with orchestration off, use an authenticated, session-local proxy so an
       // Agent never inherits a project command or executes it a second time.
       const executor = createCodemodeExecutor({
+        traceCall: name => this.traceMcp?.(session.id, name),
         pressure: this.pressure, mode: orchestrationMode, allTools: tools, upstreamPool: pool, codemodeConfig: this.config.mcp.codemode,
       });
       const proxy = await startCodemodeMcpProxy({ executor, health });

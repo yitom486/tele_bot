@@ -475,6 +475,9 @@ export interface SessionMcpContext {
 
 export interface SessionMcpAttachment {
   mcpServers: McpServerDescriptor[];
+  /** Descriptor delivery and tool discovery are separate events. */
+  onSessionOpen?: (status: "accepted" | "unconfirmed" | "rejected") => void;
+  promptHint?: (text: string) => string | undefined;
   mcpHealth?: McpHealthMonitorLike;
   onColdRestart?: (input: unknown) => Promise<void>;
   dispose?: () => Promise<void> | void;

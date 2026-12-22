@@ -11,6 +11,7 @@ import { exerciseLoginRenewal } from "./mobile-login-renewal";
 import { exerciseSteering } from "./mobile-steering";
 import { exerciseStreamScroll } from "./mobile-stream-scroll";
 import { exerciseSessionScroll } from "./mobile-session-scroll";
+import { exerciseOperations } from "./mobile-operations";
 import { exerciseProjectConfig } from "./mobile-project-config";
 import { exerciseThemeToggle } from "./mobile-theme";
 import { exerciseWorkspaceScroll } from "./mobile-workspace-scroll";
@@ -475,6 +476,9 @@ try {
     const projectPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseProjectConfig(projectPage, distDir);
     await projectPage.close();
+    const opsPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseOperations(opsPage, distDir);
+    await opsPage.close();
     const usagePage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseTokenUsage(usagePage, distDir);
     await usagePage.close();

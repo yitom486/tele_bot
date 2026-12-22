@@ -24,6 +24,7 @@ import {
   parsePrincipalId,
   toLegacyNumericId,
 } from "../domain/rules";
+import type { TurnMeasurement } from "../shared/session-metrics";
 import type { SessionRepositoryPort } from "../ports/outbound";
 
 export type {
@@ -853,6 +854,45 @@ export class BotRepository implements SessionRepositoryPort {
       .query<any, [string]>("SELECT * FROM pending_prompts WHERE id = ?")
       .get(id);
     return { record: this.mapPendingPromptRow(inserted), deduplicated: false };
+  }
+
+  saveMeasurement(sessionId: string, sample: TurnMeasurement): void {
+    this.db.transaction(() => {
+      // Archiving can race a late finish. Do not recreate history for a closed session.
+      const written = this.db.query(
+        `INSERT INTO session_metrics
+          (session_id, finished_at, outcome, duration_ms, first_text_ms, tools, peak, failed_tools, timed_tools, tool_ms)
+         SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM sessions WHERE id = ? AND archived = 0`,
+      ).run(
+        sample.finishedAt, sample.outcome, sample.durationMs, sample.firstTextMs, sample.tools,
+        sample.peak, sample.failedTools, sample.timedTools, sample.toolMs, sessionId,
+      );
+      if (!written.changes) return;
+      this.db.query(
+        `DELETE FROM session_metrics WHERE session_id = ? AND id <= (
+           SELECT id FROM session_metrics WHERE session_id = ? ORDER BY id DESC LIMIT 1 OFFSET 30
+         )`,
+      ).run(sessionId, sessionId);
+      this.db.query(
+        `DELETE FROM session_metrics WHERE session_id IN (
+           SELECT session_id FROM session_metrics GROUP BY session_id ORDER BY MAX(id) DESC LIMIT -1 OFFSET 128
+         )`,
+      ).run();
+    })();
+  }
+
+  listMeasurements(sessionId: string): TurnMeasurement[] {
+    return this.db.query<TurnMeasurement, [string]>(
+      `SELECT finished_at AS finishedAt, outcome, duration_ms AS durationMs, first_text_ms AS firstTextMs,
+              tools, peak, failed_tools AS failedTools, timed_tools AS timedTools, tool_ms AS toolMs
+       FROM session_metrics WHERE session_id = ? ORDER BY id DESC LIMIT 30`,
+    ).all(sessionId);
+  }
+
+  countQueuedPrompts(sessionId: string): number {
+    return this.db.query<{ total: number }, [string]>(
+      "SELECT count(*) AS total FROM pending_prompts WHERE session_id = ? AND state != 'claimed'",
+    ).get(sessionId)?.total ?? 0;
   }
 
   listPendingPrompts(sessionId: string): PendingPromptRecord[] {

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler, fromJsonSchema, McpServer } from "@modelcontextprotocol/server";
+import { LocalTelemetry } from "../src/adapters/otel-telemetry.adapter";
+import { createSqliteRepository } from "../src/adapters/sqlite-repository.adapter";
 import { CodemodeMcpProvider } from "../src/adapters/codemode-mcp.adapter";
 import { AppConfigSchema } from "../src/config/schema";
 import type { SessionMcpContext, SessionRecord } from "../src/domain/models";
@@ -255,7 +257,13 @@ describe("CodemodeMcpProvider + pi-codemode end-to-end orchestration", () => {
     });
 
     let pressure: "normal" | "memory" = "normal";
-    const provider = new CodemodeMcpProvider(config, { pressure: () => pressure });
+    const {db,repo} = createSqliteRepository(":memory:");
+    const telemetry = new LocalTelemetry(db);
+    cleanups.push(async () => { await telemetry.shutdown(); db.close(); });
+    repo.createSessionRecord({id:"ro-1",chatId:10,threadId:0,runtimeId:"antigravity-cli",workspaceRoot:process.cwd(),title:"test"});
+    const run = telemetry.begin("ro-1", Date.now());
+    run?.startAgent();
+    const provider = new CodemodeMcpProvider(config, { pressure: () => pressure, traceMcp: telemetry.traceMcp });
     cleanups.push(() => provider.disposeAll());
 
     const attachment1 = await provider.resolveForSession(makeMcpContext("ro-1", "read-only"));
@@ -379,6 +387,16 @@ describe("CodemodeMcpProvider + pi-codemode end-to-end orchestration", () => {
     });
     expect(directWriteRes.isError).toBeUndefined();
     expect(createdItems).toEqual(["ticket-42"]);
+    run?.finish("ok");
+    const spans = telemetry.read("ro-1")[0].spans;
+    const mcp = spans.filter(s => s.name === "mcp.call");
+    const scripts = spans.filter(s => s.name === "pi.codemode");
+    expect(scripts.some(s => s.status === "error")).toBe(true);
+    expect(scripts.some(s => s.status === "ok")).toBe(true);
+    expect(mcp).toHaveLength(8); // Four reads, three pressure-limited reads and one passthrough write.
+    const agent = spans.find(s => s.name === "acp.run");
+    expect(mcp.every(s => s.parentSpanId === agent?.spanId && s.status === "ok")).toBe(true);
+    expect(JSON.stringify(mcp)).not.toMatch(/ticket|acme|get_item/);
 
     // Second session has isolated store() namespace
     const attachment2 = await provider.resolveForSession(makeMcpContext("ro-2", "read-only"));

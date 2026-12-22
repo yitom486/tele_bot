@@ -67,6 +67,7 @@ export interface PromptClaim {
   turnId: string;
   sessionId: string;
   attempt: number;
+  queuedAt: number;
 }
 
 export class DurablePromptQueue {
@@ -206,7 +207,7 @@ export class DurablePromptQueue {
     if (!this.repo.claimPendingPrompt(sessionId, next.id, turnId)) return;
     // execute emits the first delta synchronously before the item disappears.
     void execute(pendingRecordToExecuteParams(next), {
-      sessionId, turnId, attempt: next.attemptCount + 1,
+      sessionId, turnId, attempt: next.attemptCount + 1, queuedAt: next.createdAt,
     }).catch((err) => console.error("[tele_bot] Queued turn error:", err));
     this.emitQueueUpdated(sessionId);
   }

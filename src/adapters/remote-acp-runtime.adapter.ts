@@ -111,6 +111,12 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
       join(config.session.dataDir, "acp-worker.sock");
   }
 
+  connectionState(): "connected" | "connecting" | "disconnected" {
+    if (this.disposed) return "disconnected";
+    if (this.connectPromise) return "connecting";
+    return this.socket ? "connected" : "disconnected";
+  }
+
   async connect(): Promise<void> {
     if (this.disposed) return;
     if (this.connectPromise) return this.connectPromise;

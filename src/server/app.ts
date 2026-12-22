@@ -5,6 +5,8 @@ import type { ServerWebSocket } from "bun";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { z } from "zod";
+import { diagnosisMinutes } from "../shared/operations";
+import { timingSafeEqualText } from "../config/secret-compare";
 import type { AppConfig } from "../config/schema";
 import {
   InvalidAllowedRootsError,
@@ -15,8 +17,10 @@ import {
 import type {
   MediaExportUseCases,
   NotificationUseCases,
+  OperationsUseCases,
   PermissionUseCases,
   SessionUseCases,
+  SessionMetricsUseCases,
   TerminalUseCases,
   TurnUseCases,
   WorkspaceUseCases,
@@ -66,6 +70,8 @@ type WsClientData = (
 export interface AppHttpServerDeps {
   config: AppConfig;
   sessionUseCases: SessionUseCases;
+  sessionMetrics?: SessionMetricsUseCases;
+  operations?: OperationsUseCases;
   turnUseCases: TurnUseCases;
   workspaceUseCases: WorkspaceUseCases;
   permissionUseCases?: PermissionUseCases;
@@ -313,8 +319,37 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
       return c.json({ instance: instanceId });
     });
   }
+  // A peer key can only read one aggregate snapshot. It never authenticates a WebApp user.
+  app.get("/api/operations/sample", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const key = deps.config.operations?.readKey;
+    if (!key || !deps.operations) return c.json({ error: "Disabled" }, 404);
+    if (!timingSafeEqualText(c.req.header("Authorization") ?? "", "Bearer " + key)) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    const sample = deps.operations.local();
+    return sample ? c.json(sample) : c.json({ error: "Not ready" }, 503);
+  });
+  const canViewOperations = (principal: string, bypass: boolean) =>
+    Boolean(!bypass && deps.operations && deps.config.operations?.principals.includes(principal));
   app.use("/api/*", createWebAuthMiddleware(webAuth));
-  app.route("/api", createBootstrapRoutes(deps.sessionUseCases, deps.permissionUseCases, resolveRouting));
+  app.get("/api/operations/diagnosis", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    if (!deps.operations || !canViewOperations(c.get("user").principalId, c.get("isDevBypass"))) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+    const minutes = diagnosisMinutes(c.req.query("minutes"));
+    if (minutes === null) return c.json({ error: "Expected minutes from 1 to 60" }, 400);
+    return c.json(deps.operations.diagnose(minutes));
+  });
+  app.get("/api/operations", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    if (!deps.operations || !canViewOperations(c.get("user").principalId, c.get("isDevBypass"))) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+    return c.json(await deps.operations.report());
+  });
+  app.route("/api", createBootstrapRoutes(deps.sessionUseCases, deps.permissionUseCases, resolveRouting, canViewOperations));
   app.post("/api/auth/renew", (c) => {
     c.header("Cache-Control", "private, no-store");
     const renewal = c.get("renewal");
@@ -354,6 +389,7 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
   app.route(
     "/api",
     createSessionRoutes({
+      sessionMetrics: deps.sessionMetrics,
       config: deps.config,
       sessionUseCases: deps.sessionUseCases,
       turnUseCases: deps.turnUseCases,

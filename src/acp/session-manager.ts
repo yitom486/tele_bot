@@ -94,8 +94,9 @@ export class SessionManager {
     clientFactory: AcpClientFactory = DEFAULT_ACP_CLIENT_FACTORY,
     mcpProviders: readonly McpProviderPort[] = [],
     quotaProbe: QuotaProbe = probeQuotaCompat,
+    traceMcp?: import("../ports/telemetry").TraceMcp,
   ) {
-    this.projects = new ProjectMcp(config, hostToolPressure);
+    this.projects = new ProjectMcp(config, hostToolPressure, traceMcp);
     this.discovery = new SessionDiscovery(
       config,
       clientFactory,

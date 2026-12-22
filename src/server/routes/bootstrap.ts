@@ -7,6 +7,7 @@ export function createBootstrapRoutes(
   sessionUseCases: SessionUseCases,
   permissionUseCases?: PermissionUseCases,
   routing?: WebRoutingDto | (() => WebRoutingDto | undefined),
+  canViewOperations?: (principal: string, bypass: boolean) => boolean,
 ): Hono<AppHonoEnv> {
   const route = new Hono<AppHonoEnv>();
 
@@ -18,6 +19,7 @@ export function createBootstrapRoutes(
     c.header("Cache-Control", "private, no-store");
     return c.json({
       ...data,
+      ...(canViewOperations?.(user.principalId, c.get("isDevBypass")) ? { canViewOperations: true } : {}),
       ...(currentRouting ? { routing: currentRouting } : {}),
       ...(data.initialSessionId
         ? {

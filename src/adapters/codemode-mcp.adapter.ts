@@ -25,7 +25,11 @@ export class CodemodeMcpProvider implements McpProviderPort {
 
   constructor(
     private readonly config: AppConfig,
-    private readonly options?: { upstreamPool?: UpstreamMcpPool; pressure?: typeof hostToolPressure },
+    private readonly options?: {
+      upstreamPool?: UpstreamMcpPool;
+      pressure?: typeof hostToolPressure;
+      traceMcp?: import("../ports/telemetry").TraceMcp;
+    },
   ) {
     this.upstreamPool = options?.upstreamPool ?? new UpstreamMcpPool();
   }
@@ -64,6 +68,7 @@ export class CodemodeMcpProvider implements McpProviderPort {
       mode,
       allTools: discovery.tools,
       upstreamPool: this.upstreamPool,
+      traceCall: name => this.options?.traceMcp?.(context.session.id, name),
       codemodeConfig: this.config.mcp.codemode,
       pressure: this.options?.pressure ?? hostToolPressure,
     });

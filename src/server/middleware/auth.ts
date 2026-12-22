@@ -8,6 +8,7 @@ import { authorizeWebAppRequest } from "../../webapp/auth";
 export type AppHonoEnv = {
   Variables: {
     user: AuthenticatedUser;
+    isDevBypass: boolean;
     renewal?: WebAuthRenewal;
   };
 };
@@ -20,6 +21,7 @@ export function createWebAuthMiddleware(webAuth: WebAuthServicePort): Middleware
       return c.json({ ok: false, error: auth.error }, auth.status);
     }
     c.set("user", auth.user);
+    c.set("isDevBypass", auth.isDevBypass === true);
     if (auth.renewal) c.set("renewal", auth.renewal);
     await next();
   };

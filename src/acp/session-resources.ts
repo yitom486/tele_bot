@@ -2,9 +2,10 @@ import type {
   AcpDisconnectOptions,
   AcpMcpHealthMonitor,
   AcpMcpProcessRestartInput,
+  AcpSessionOpenReport,
 } from "@yitom/acp-client";
 import type { AppConfig } from "../config/schema";
-import type { SessionMcpAttachment, SessionRecord } from "../domain/models";
+import type { McpServerDescriptor, SessionMcpAttachment, SessionRecord } from "../domain/models";
 import type { ProjectDocuments } from "../mcp/project-documents";
 import type { ProjectMcp } from "../mcp/project-mcp";
 import { SKILL_PROXY } from "../mcp/project-discovery";
@@ -19,11 +20,32 @@ async function disposeAttachment(attachment: SessionMcpAttachment): Promise<void
 export class SessionResources {
   documents?: ProjectDocuments;
   private readonly attachments: SessionMcpAttachment[] = [];
+  private readonly hints: NonNullable<SessionMcpAttachment["promptHint"]>[] = [];
   private readonly lifetime = new AbortController();
   private disposed = false;
 
   get closed(): boolean {
     return this.disposed;
+  }
+
+  sessionOpened(servers: readonly McpServerDescriptor[], status?: AcpSessionOpenReport["mcpStatus"]): void {
+    if (this.closed) return;
+    for (const attachment of this.attachments) {
+      if (!attachment.onSessionOpen && !attachment.promptHint) continue;
+      // Only the winning descriptors survive a same-name override.
+      const included = attachment.mcpServers.length > 0 && attachment.mcpServers.every(s => servers.includes(s));
+      if (!included || status === "not_accepted" || status === "none") {
+        attachment.onSessionOpen?.("rejected");
+        continue;
+      }
+      attachment.onSessionOpen?.(status ?? "unconfirmed");
+      if (attachment.promptHint) this.hints.push(attachment.promptHint);
+    }
+  }
+
+  promptHint(text: string): string {
+    if (this.closed || !text || /^\s*\//.test(text)) return "";
+    return this.hints.map(hint => hint(text)).filter(Boolean).join("\n");
   }
 
   async close(
@@ -33,6 +55,7 @@ export class SessionResources {
   ): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.hints.length = 0;
     this.lifetime.abort();
     try {
       await client?.disconnect(reason, options);

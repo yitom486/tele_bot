@@ -1,3 +1,6 @@
+import type { OperationsConfig } from "../config/schema";
+import type { HostReading, HostSample, ServiceReading } from "../shared/operations";
+import type { TurnMeasurement } from "../shared/session-metrics";
 import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import type { UploadAction, UploadReceipt } from "../shared/large-upload";
 import type { WebAuthRenewal } from "../shared/web-auth";
@@ -57,10 +60,23 @@ import type {
   WorkspaceGitDiffDto,
 } from "../shared/contracts";
 
+export interface OperationsProbePort {
+  local(): HostReading;
+  services(targets: OperationsConfig["services"], signal: AbortSignal): Promise<ServiceReading[]>;
+  remote(peer: OperationsConfig["peers"][number], signal: AbortSignal): Promise<HostSample>;
+}
+
+export interface OperationsStorePort {
+  diagnosticStats(since: number, now: number): import("../shared/operations").LocalDiagnostics;
+  saveOperations(batch: { name: string; sample: HostSample }[], services?: ServiceReading[]): void;
+  readServices(): ServiceReading[];
+  readOperations(name: string, since: number): HostSample[];
+}
+
 export type AppEvent =
   | { type: "session.updated"; sessionId?: string }
   | { type: "session.quota_updated"; sessionId: string }
-  | { type: "turn.delta"; payload: LiveStreamDeltaDto }
+  | { type: "turn.delta"; initial?: true; payload: LiveStreamDeltaDto }
   | { type: "turn.finished"; turnId: string; sessionId: string; turn?: TurnRecord | null }
   | { type: "queue.updated"; sessionId: string; items: QueuedPromptDto[] }
   | { type: "permission.requested"; payload: PendingPermissionDto }
@@ -126,6 +142,9 @@ export interface SessionRepositoryPort {
     deduplicated: boolean;
   };
   getPendingPromptByRequestId(sessionId: string, requestId: string): PendingPromptRecord | null;
+  saveMeasurement(sessionId: string, sample: TurnMeasurement): void;
+  listMeasurements(sessionId: string): TurnMeasurement[];
+  countQueuedPrompts(sessionId: string): number;
   listPendingPrompts(sessionId: string): PendingPromptRecord[];
   listAllPendingPrompts(): PendingPromptRecord[];
   peekPendingPrompt(sessionId: string): PendingPromptRecord | null;
@@ -162,6 +181,7 @@ export interface RecoverableWorkerTurn {
 }
 
 export interface StartDetachedTurnParams {
+  traceparent?: string;
   sessionId: string;
   turnId: string;
   prompt: string;

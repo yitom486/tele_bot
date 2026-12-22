@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { type AppConfig, ApprovalModeSchema, CodeModeSchema } from "../../config/schema";
-import type { PermissionUseCases, SessionUseCases, TurnUseCases } from "../../ports/inbound";
+import type { PermissionUseCases, SessionMetricsUseCases, SessionUseCases, TurnUseCases } from "../../ports/inbound";
 import type { AppHonoEnv } from "../middleware/auth";
 import { parseJsonBody, parseOptionalJsonBody, requireActiveSession } from "../validation";
 
@@ -133,6 +133,7 @@ const RespondPermissionBodySchema = z
 export interface SessionRoutesDeps {
   config: AppConfig;
   sessionUseCases: SessionUseCases;
+  sessionMetrics?: SessionMetricsUseCases;
   turnUseCases?: TurnUseCases;
   permissionUseCases?: PermissionUseCases;
 }
@@ -273,6 +274,13 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
       return c.json({ ok: false, error: res.error }, 400);
     }
     return c.json({ ok: true, view: res.view });
+  });
+
+  route.get("/sessions/:id/metrics", (c) => {
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), c.get("user").principalId);
+    c.header("Cache-Control", "no-store");
+    if (!deps.sessionMetrics) return c.json({ error: "Metrics unavailable" }, 503);
+    return c.json(deps.sessionMetrics.read(session.id));
   });
 
   route.get("/sessions/:id/project-config", async (c) => {

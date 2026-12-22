@@ -484,7 +484,10 @@ export function App() {
             {activeTab === "controls" && (
               <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
                 <Suspense fallback={<TabLoadingFallback />}>
-                  <ControlsPanel key={selectedSessionId} sessionId={selectedSessionId} />
+                  <ControlsPanel
+                    sessionId={selectedSessionId}
+                    canViewOperations={bootstrap.isFetchedAfterMount && bootstrap.data?.canViewOperations === true}
+                  />
                 </Suspense>
               </div>
             )}

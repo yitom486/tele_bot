@@ -51,6 +51,7 @@ function writeBootCache(data: BootstrapResponse): void {
     const compact: BootstrapResponse = {
       ...data,
       routing: undefined,
+      canViewOperations: undefined,
       initialTurns: data.initialTurns?.slice(0, 8),
     };
     window.localStorage.setItem(getBootCacheKey(), JSON.stringify(compact));

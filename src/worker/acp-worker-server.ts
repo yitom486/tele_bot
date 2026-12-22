@@ -1,9 +1,13 @@
+import { LocalTelemetry } from "../adapters/otel-telemetry.adapter";
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Socket, SocketListener } from "bun";
 import type { Database } from "bun:sqlite";
 import { SessionManager, type AcpClientFactory, type QuotaProbe, type PermissionPromptRequest } from "../acp/session-manager";
 import { CodemodeMcpProvider } from "../adapters/codemode-mcp.adapter";
+import { OperationsMcpProvider } from "../adapters/operations-mcp.adapter";
+import { diagnoseOperations } from "../application/operations";
+import { OperationsStore } from "../storage/operations";
 import { FileDeliveryMcpProvider } from "../adapters/file-delivery-mcp.adapter";
 import { createSqliteRepository } from "../adapters/sqlite-repository.adapter";
 import type { AppConfig, ApprovalMode, CodeModeSetting } from "../config/schema";
@@ -93,6 +97,7 @@ export interface AcpWorkerServerOptions {
  *   and seamlessly resume live streaming without interrupting child ACP processes.
  */
 export class AcpWorkerServer {
+  private readonly telemetry: LocalTelemetry;
   readonly socketPath: string;
   readonly startedAt = Date.now();
   readonly db: Database;
@@ -118,14 +123,19 @@ export class AcpWorkerServer {
     const dbPath = options.dbPath ?? join(config.session.dataDir, "tele_bot.sqlite");
     const { db, repository } = createSqliteRepository(dbPath);
     this.db = db;
+    this.telemetry = new LocalTelemetry(db, undefined, Boolean(config.operations?.principals.length));
 
     this.mcpProviders = [
-      new CodemodeMcpProvider(config),
+      new CodemodeMcpProvider(config, { traceMcp: this.telemetry.traceMcp }),
       new FileDeliveryMcpProvider({
         supportsSession: (session) => session.channel === "telegram",
         deliverFile: (req) => this.handleFileDeliveryRequest(req),
       }),
       ...(options.mcpProviders ?? []),
+      new OperationsMcpProvider(config, repository, (minutes) => {
+        if (!config.operations) throw new Error("Operations disabled");
+        return diagnoseOperations(config.operations, new OperationsStore(db), minutes);
+      }),
     ];
 
     this.sessionManager = new SessionManager(
@@ -152,6 +162,7 @@ export class AcpWorkerServer {
       options.acpClientFactory,
       this.mcpProviders,
       options.quotaProbe,
+      this.telemetry.traceMcp,
     );
   }
 
@@ -254,6 +265,7 @@ export class AcpWorkerServer {
 
     await this.sessionManager.disposeAll();
     await Promise.allSettled(this.mcpProviders.map((p) => p.disposeAll?.()));
+    await this.telemetry.shutdown();
     this.db.close();
 
     if (existsSync(this.socketPath)) {
@@ -546,6 +558,8 @@ export class AcpWorkerServer {
             ...(params.audioFallbackText ? { audioFallbackText: params.audioFallbackText } : {}),
           }
         : undefined;
+    const trace = this.telemetry.worker(params.sessionId, params.traceparent);
+    trace?.startAgent();
     void this.sessionManager
       .sendPrompt(
         params.sessionId,
@@ -553,6 +567,7 @@ export class AcpWorkerServer {
         promptOpts,
         {
           onEvent: (event) => {
+            trace?.observe(event);
             this.appendTurnEvent(journal, { kind: "agent_event", data: event });
           },
           onAutoApproved: (info) => {
@@ -561,6 +576,7 @@ export class AcpWorkerServer {
         },
       )
       .then((result) => {
+        trace?.finish(result.ok ? "ok" : result.error.code === "CANCELLED" ? "stopped" : "error");
         journal.status = "finished";
         journal.finishedAt = Date.now();
         journal.seq += 1;
@@ -585,6 +601,7 @@ export class AcpWorkerServer {
         });
       })
       .catch((err) => {
+        trace?.finish("error");
         const result: DomainResult<unknown> = {
           ok: false,
           error: {

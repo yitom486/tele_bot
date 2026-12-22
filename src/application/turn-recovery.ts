@@ -236,7 +236,9 @@ export class TurnRecovery {
     if (!runtime.startDetachedTurn) throw new Error("Worker unavailable");
     this.attachedTurnIds.add(params.turnId);
     try {
+      const dispatched = coordinator.startDispatch();
       const started = await runtime.startDetachedTurn(params);
+      dispatched?.(started.ok ? "ok" : "error");
       if (!started.ok) {
         const interrupted = started.error.code === "WORKER_UNAVAILABLE";
         if (interrupted) this.registry.pause(params.sessionId);

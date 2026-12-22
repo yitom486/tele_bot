@@ -1,3 +1,4 @@
+import type { SessionMetricsDto } from "../shared/session-metrics";
 import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import type { UploadAction, UploadReceipt } from "../shared/large-upload";
 import type {
@@ -275,6 +276,16 @@ export interface SessionUseCases {
     sessionId: string,
   ): Promise<{ ok: true; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }>;
   archiveSession(sessionId: string): Promise<SessionRecord | null>;
+}
+
+export interface OperationsUseCases {
+  diagnose(minutes: number): import("../shared/operations").OperationsDiagnosis;
+  local(): import("../shared/operations").HostReading | null;
+  report(): Promise<import("../shared/operations").OperationsReport>;
+}
+
+export interface SessionMetricsUseCases {
+  read(sessionId: string): SessionMetricsDto;
 }
 
 export interface TurnUseCases {
