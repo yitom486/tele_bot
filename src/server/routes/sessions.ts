@@ -275,6 +275,22 @@ export function createSessionRoutes(deps: SessionRoutesDeps): Hono<AppHonoEnv> {
     return c.json({ ok: true, view: res.view });
   });
 
+  route.get("/sessions/:id/project-config", async (c) => {
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), c.get("user").principalId);
+    c.header("Cache-Control", "no-store");
+    const result = await sessionUseCases.projectConfig(session.id);
+    return result.ok ? c.json(result.report) : c.json({ error: result.error }, 400);
+  });
+
+  route.post("/sessions/:id/project-config", async (c) => {
+    const session = requireActiveSession(sessionUseCases, c.req.param("id"), c.get("user").principalId);
+    const change = await parseJsonBody(c, z.object({
+      id: z.string().regex(/^[0-9a-f]{64}$/), enabled: z.boolean(),
+    }).strict());
+    const result = await sessionUseCases.projectConfig(session.id, change);
+    return result.ok ? c.json(result.report) : c.json({ error: result.error }, 409);
+  });
+
   route.post("/sessions/:id/quota/refresh", async (c) => {
     const user = c.get("user");
     const session = requireActiveSession(sessionUseCases, c.req.param("id"), user.principalId);

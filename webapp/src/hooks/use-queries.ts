@@ -360,6 +360,7 @@ export function useSessionMutations(sessionId: string | null) {
   const reconnect = useMutation({
     mutationFn: () => api.reconnect(sessionId!),
     onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ["project-config", sessionId] });
       if (sessionId) qc.setQueryData(["session-state", sessionId], res.view);
       invalidateSession();
     },

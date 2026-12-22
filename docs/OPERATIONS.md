@@ -39,12 +39,14 @@
 | `POST` | `/api/sessions` | Telegram `initData` | 新建隔离会话（可选 `{ runtimeId, workspacePath, chatId }`） |
 | `PATCH` | `/api/sessions/:id` | Telegram `initData` | 更新自定义标题（`customTitle`）或切换默认会话（`setActive`），同步刷新 Topic 标题 |
 | `DELETE` | `/api/sessions/:id` | Telegram `initData` | 断开后台 ACP 进程、关闭 Telegram Topic 并归档会话 |
-| `GET` | `/api/sessions/:id/state` | Telegram `initData` | 获取会话实时状态、能力集、配置项与配额；传 `?connect=1` 时触发重连/恢复 |
+| `GET` | `/api/sessions/:id/state` | Telegram `initData` | 获取会话状态、能力、配置与配额。上下文占用取 `view.contextUsage.used/size`。可选的 `turnSpend.accounting` 区分整轮累计 `turn_cumulative` 和单步 `snapshot`。传 `?connect=1` 时触发重连或恢复 |
+| `GET` | `/api/sessions/:id/project-config` | 会话所有者 | 只读扫描，返回 `resources`、`servers`、`warnings`、`busy`。不返回规则与技能正文、原始命令参数、环境或请求头 |
+| `POST` | `/api/sessions/:id/project-config` | 会话所有者 | 使用扫描返回的服务、规则、技能、子智能体或工作流 `id` 与布尔值 `enabled` 授权或撤销，返回更新的报告。资源的 `command` 字段提供命令，按普通消息提交。忙碌、冲突或过期时返回 409。网关和 Worker 需同步升级，详见[项目配置](./PROJECT-CONFIG.md) |
 | `POST` | `/api/sessions/:id/config` | Telegram `initData` | 修改 `configId/value`、`approvalMode`、`showThinking`、`showTools`、`codeMode` |
 | `POST` | `/api/sessions/:id/quota/refresh` | Telegram `initData` | 刷新当前运行时配额并广播 `quota_updated` 事件 |
 | `POST` | `/api/sessions/:id/reconnect` | Telegram `initData` | 强制重连当前会话的 ACP 运行时 |
 | `POST` | `/api/sessions/:id/compact` | Telegram `initData` | 主动压缩当前会话上下文（可选 `{ instructions }`）。Codex 原生会话等待完成确认，最长等待 105 秒。WebRTC 连接下该请求走同源 HTTPS，超时不自动重发 |
-| `POST` | `/api/sessions/:id/rewind` | Telegram `initData` | 回退历史轮次/检查点（可选 `{ numTurns, dryRun }`；能力门控） |
+| `POST` | `/api/sessions/:id/rewind` | Telegram `initData` | 按对话轮次回退，可选 `{ numTurns, dryRun }`。仅支持文件检查点的会话无法使用此操作 |
 | `POST` | `/api/sessions/:id/fork` | Telegram `initData` | 从当前会话分叉出严格隔离的新会话/话题（可选 `{ title, upToMessageId, lastTurnId, beforeTurnId }`；能力门控） |
 | `GET` | `/api/sessions/:id/goal` | Telegram `initData` | 读取 Codex 原生会话的线程目标（`thread/goal/get`） |
 | `POST` | `/api/sessions/:id/goal` | Telegram `initData` | 设置或清除 Codex 原生会话的线程目标（`{ objective }` 或 `{ clear: true }`） |

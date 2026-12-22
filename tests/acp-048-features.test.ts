@@ -370,6 +370,41 @@ describe("@yitom/acp-client@0.4.8 integration", () => {
       cachedReadTokens: 24000,
     });
 
+    const turnSpend = {
+      accounting: "turn_cumulative",
+      uncachedInputTokens: 120000,
+      cachedReadTokens: 160000,
+      cachedWriteTokens: 0,
+      outputTokens: 8000,
+      reasoningTokens: 2000,
+      reasoningIncludedInOutput: true,
+      stepCount: 9,
+    } as const;
+    capturedOpts?.callbacks?.onSessionEvent?.({
+      sessionId: "acp-1",
+      raw: {},
+      type: "context_usage",
+      usedTokens: 34000,
+      maxTokens: 200000,
+      turnSpend,
+    });
+    expect(manager.getRuntimeView(record.id)?.contextUsage).toEqual({
+      used: 34000, size: 200000, turnSpend,
+    });
+    const finalSpend = { ...turnSpend, outputTokens: 9000 };
+    capturedOpts?.callbacks?.onSessionUpdate?.({
+      sessionId: "acp-1",
+      update: { sessionUpdate: "context_usage", turnSpend: finalSpend },
+    });
+    expect(manager.getRuntimeView(record.id)?.contextUsage).toEqual({
+      used: 34000, size: 200000, turnSpend: finalSpend,
+    });
+    capturedOpts?.callbacks?.onSessionUpdate?.({
+      sessionId: "acp-1",
+      update: { sessionUpdate: "context_usage", usedTokens: 1000, turnSpend: { accounting: "invalid" } },
+    });
+    expect(manager.getRuntimeView(record.id)?.contextUsage).toEqual({ used: 1000 });
+
     await manager.disposeAll();
   });
 });

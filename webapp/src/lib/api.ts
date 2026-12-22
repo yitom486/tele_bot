@@ -1,3 +1,4 @@
+import type { ProjectConfigDto, ProjectConfigChange } from "@shared/project-config";
 import type {
   AcpConfigOptionDto,
   BootstrapResponseDto,
@@ -192,6 +193,11 @@ export const api = {
         method: "POST",
         body: JSON.stringify(payload),
       },
+    ),
+  projectConfig: (id: string, change?: ProjectConfigChange) =>
+    apiFetch<ProjectConfigDto>(
+      `/api/sessions/${encodeURIComponent(id)}/project-config`,
+      change ? { method: "POST", body: JSON.stringify(change) } : { cache: "no-store" },
     ),
   refreshQuota: (id: string) =>
     apiFetch<{ ok: boolean; view: SessionRuntimeView }>(

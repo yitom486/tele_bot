@@ -19,6 +19,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/motion/tooltip";
 import { EASE_OUT } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
+import { clearReaderPosition, readerPosition, rememberReaderPosition } from "@/lib/session-lru";
 import {
   computeAnchorScrollDelta,
   firstPositionAfter,
@@ -110,6 +111,10 @@ function getMessagePreview(
 }
 
 export interface MessageScrollerProps extends ComponentPropsWithRef<"div"> {
+  /** Hidden keep-alive readers resume before their first visible paint. */
+  active?: boolean;
+  /** Stable session ID, also used as the React key for this scroller. */
+  positionKey?: string | null;
   /** Keep streamed output pinned while the reader remains near the end. */
   followOutput?: boolean;
   /** Distance from the end that still counts as following the output. */
@@ -161,6 +166,8 @@ export interface MessageScrollerProps extends ComponentPropsWithRef<"div"> {
 }
 
 export function MessageScroller({
+  active = true,
+  positionKey,
   followOutput = true,
   followThreshold = 56,
   smooth = true,
@@ -208,7 +215,6 @@ export function MessageScroller({
   const releaseRaf2Ref = useRef<number | undefined>(undefined);
   const followRafRef = useRef<number | undefined>(undefined);
   const followScrollTopRef = useRef<number | undefined>(undefined);
-  const frameRef = useRef<number | undefined>(undefined);
   const railFrameRef = useRef<number | undefined>(undefined);
   const railIdRef = useRef(new WeakMap<HTMLElement, string>());
   const railIdCounterRef = useRef(0);
@@ -430,11 +436,12 @@ export function MessageScroller({
   // away. A smooth scroll can outlast any fixed guess, so the flag clears on
   // `scrollend`; the timer is the fallback where that event doesn't exist.
   const releaseAfterScroll = useCallback(
-    (viewport: HTMLElement, behavior: ScrollBehavior) => {
+    (viewport: HTMLElement, behavior: ScrollBehavior, onSettled?: () => void) => {
       if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
       if (releaseRaf1Ref.current) cancelAnimationFrame(releaseRaf1Ref.current);
       if (releaseRaf2Ref.current) cancelAnimationFrame(releaseRaf2Ref.current);
       const release = () => {
+        if (programmaticScrollRef.current && !touchActiveRef.current) onSettled?.();
         programmaticScrollRef.current = false;
         viewport.removeEventListener("scrollend", release);
         if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
@@ -466,6 +473,48 @@ export function MessageScroller({
     }
     followScrollTopRef.current = undefined;
   }, []);
+
+  useLayoutEffect(() => {
+    if (!positionKey) return;
+    const content = contentRef.current;
+    return () => {
+      // Eviction happens while display:none. Only the last visible measurement is meaningful.
+      const anchor = anchorRef.current;
+      const messageId = anchor?.el.dataset.messageId;
+      if (followingRef.current || !anchor || !messageId || !content) return;
+      rememberReaderPosition(positionKey, {
+        messageId,
+        offsetTop: anchor.offsetTop,
+        loadedTurns: content.querySelectorAll('[data-slot="message"][data-from="assistant"]').length,
+      });
+    };
+  }, [positionKey]);
+
+  const restorePosition = useCallback(() => {
+    const saved = readerPosition(positionKey);
+    const viewport = viewportRef.current;
+    if (!saved || !viewport?.clientHeight || touchActiveRef.current) return false;
+    const target = contentRef.current?.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(saved.messageId)}"]`,
+    );
+    if (!target) return false;
+    clearReaderPosition(positionKey);
+    cancelFollowAnimation();
+    setFollowing(false);
+    programmaticScrollRef.current = true;
+    const align = () => {
+      if (!viewport.clientHeight || !target.isConnected) return;
+      viewport.scrollTop += target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - saved.offsetTop;
+      lastScrollTopRef.current = viewport.scrollTop;
+      lastScrollHeightRef.current = viewport.scrollHeight;
+    };
+    align();
+    captureScrollAnchor();
+    // The first jump reveals virtualized Markdown. Recheck its measured height
+    // before releasing the existing two-frame programmatic scroll guard.
+    releaseAfterScroll(viewport, "auto", align);
+    return true;
+  }, [positionKey, cancelFollowAnimation, setFollowing, captureScrollAnchor, releaseAfterScroll]);
 
   const scrollToEnd = useCallback(
     (behavior: ScrollBehavior) => {
@@ -640,18 +689,19 @@ export function MessageScroller({
   }, [captureScrollAnchor, releaseAfterScroll, scrollToEnd]);
 
   const handleContentLayoutChange = useCallback(() => {
-    if (touchActiveRef.current || compensatePrependOrShift()) return;
+    if (touchActiveRef.current || restorePosition() || compensatePrependOrShift()) return;
     if (followingRef.current) scheduleFollowBottom();
-  }, [compensatePrependOrShift, scheduleFollowBottom]);
+  }, [restorePosition, compensatePrependOrShift, scheduleFollowBottom]);
 
   const markUserScrollAway = useCallback((windowMs = 800) => {
+    clearReaderPosition(positionKey);
     const viewport = viewportRef.current;
     if (!viewport || viewport.scrollHeight <= viewport.clientHeight + 1) return;
     cancelFollowAnimation();
     programmaticScrollRef.current = false;
     userGestureUntilRef.current = performance.now() + windowMs;
     setFollowing(false);
-  }, [cancelFollowAnimation, setFollowing]);
+  }, [cancelFollowAnimation, positionKey, setFollowing]);
 
   const touch = useTranscriptTouch(contentRef, reduce, markUserScrollAway);
   const endTouch = () => {
@@ -675,21 +725,27 @@ export function MessageScroller({
 
   useLayoutEffect(() => {
     followingRef.current = followOutput;
-    if (!followOutput) {
-      captureScrollAnchor();
+  }, [followOutput]);
+
+  useLayoutEffect(() => {
+    if (!active) {
+      cancelFollowAnimation();
+      touchActiveRef.current = false;
       return;
     }
-
-    frameRef.current = requestAnimationFrame(() => {
-      if (followingRef.current && !touchActiveRef.current) scrollToEnd("auto");
-    });
-    return () => {
-      if (frameRef.current) cancelAnimationFrame(frameRef.current);
-    };
-  }, [captureScrollAnchor, followOutput, scrollToEnd]);
+    // A hidden transcript can grow by many screens. Don't animate through
+    // the backlog or let a delayed scroll event cancel follow on re-entry.
+    if (restorePosition()) return;
+    if (followingRef.current && contentRef.current?.querySelector('[data-slot="message"]')) {
+      scrollToEnd("auto");
+    } else {
+      compensatePrependOrShift();
+    }
+  }, [active, followOutput, cancelFollowAnimation, restorePosition, scrollToEnd, compensatePrependOrShift]);
 
   useEffect(() => {
     if (!followSignal || !followOutput) return;
+    clearReaderPosition(positionKey);
     userGestureUntilRef.current = 0;
     setFollowing(true);
     let raf2: number | undefined;
@@ -704,7 +760,7 @@ export function MessageScroller({
       cancelAnimationFrame(raf1);
       if (raf2 !== undefined) cancelAnimationFrame(raf2);
     };
-  }, [followSignal, followOutput, scrollToEnd, setFollowing]);
+  }, [followSignal, followOutput, positionKey, scrollToEnd, setFollowing]);
 
   useEffect(() => {
     const wasBusy = prevBusyRef.current;
@@ -803,7 +859,6 @@ export function MessageScroller({
       if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
       if (releaseRaf1Ref.current) cancelAnimationFrame(releaseRaf1Ref.current);
       if (releaseRaf2Ref.current) cancelAnimationFrame(releaseRaf2Ref.current);
-      if (frameRef.current) cancelAnimationFrame(frameRef.current);
       if (railFrameRef.current !== undefined) {
         cancelAnimationFrame(railFrameRef.current);
         railFrameRef.current = undefined;
@@ -818,6 +873,7 @@ export function MessageScroller({
       const target = railTargetsRef.current.find(([id]) => id === item.id)?.[1];
       if (!viewport || !target) return;
 
+      clearReaderPosition(positionKey);
       const lastItem = railItems.at(-1)?.id === item.id;
       setActiveRailId(item.id);
       if (lastItem && railFilter !== "user") {
@@ -850,7 +906,7 @@ export function MessageScroller({
       captureScrollAnchor();
       releaseAfterScroll(viewport, behavior);
     },
-    [cancelFollowAnimation, captureScrollAnchor, railFilter, railItems, reduce, releaseAfterScroll, scrollToEnd, setFollowing, smooth],
+    [cancelFollowAnimation, captureScrollAnchor, positionKey, railFilter, railItems, reduce, releaseAfterScroll, scrollToEnd, setFollowing, smooth],
   );
 
   const visibleRailItems = (() => {
@@ -933,6 +989,7 @@ export function MessageScroller({
   );
 
   const jumpToLatest = () => {
+    clearReaderPosition(positionKey);
     if (selectingRef.current) window.getSelection()?.removeAllRanges();
     selectingRef.current = false;
     userGestureUntilRef.current = 0;

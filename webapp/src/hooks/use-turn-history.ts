@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ThreadMessageLike } from "@assistant-ui/react";
 import { useSessionTurns } from "@/hooks/use-queries";
@@ -7,6 +7,7 @@ import { api, type BootstrapResponse } from "@/lib/api";
 import { appendHistoryPage, TURN_PAGE_SIZE as PAGE_SIZE } from "@/lib/history-cache";
 import { connection } from "@/lib/connection";
 import { isTurnInProgress } from "@/lib/realtime-sync";
+import { clearReaderPosition, readerPosition } from "@/lib/session-lru";
 import { buildAssistantContent, toCompleteAttachments, turnToMessages } from "@/lib/turn-messages";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type { TurnRecordDto } from "@shared/contracts";
@@ -115,6 +116,7 @@ export function useTurnHistory(
       id: `${liveBaseId}-assistant`,
       role: "assistant",
       status: { type: "running" },
+      metadata: { custom: { phase: liveStream.phase } },
       content: buildAssistantContent({
         sessionId,
         thoughtText: liveStream.thoughtText,
@@ -158,6 +160,21 @@ export function useTurnHistory(
       );
     }
   }, [sessionId, allTurns.length, qc]);
+
+  // Eviction trims the query to one page. Only refill missing pages for a
+  // bookmarked reader. Allow one extra page if new turns pushed it past the old window.
+  const hasMessage = useEffectEvent((id: string) => messages.some(message => message.id === id));
+  useEffect(() => {
+    const saved = readerPosition(sessionId);
+    if (!saved || !isActive || !expandedInitialWindow || turnsQuery.isFetching || hasMessage(saved.messageId)) return;
+    if (!hasEarlier || allTurns.length > saved.loadedTurns) {
+      clearReaderPosition(sessionId);
+      return;
+    }
+    void onLoadEarlier().catch(() => {
+      if (readerPosition(sessionId) === saved) clearReaderPosition(sessionId);
+    });
+  }, [sessionId, isActive, expandedInitialWindow, turnsQuery.isFetching, allTurns.length, hasEarlier, onLoadEarlier]);
 
   return { allTurns, messages, onLoadEarlier, hasEarlier };
 }

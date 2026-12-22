@@ -10,6 +10,45 @@ import { exerciseLargeUpload } from "./mobile-large-upload";
 import { exerciseLoginRenewal } from "./mobile-login-renewal";
 import { exerciseSteering } from "./mobile-steering";
 import { exerciseStreamScroll } from "./mobile-stream-scroll";
+import { exerciseSessionScroll } from "./mobile-session-scroll";
+import { exerciseProjectConfig } from "./mobile-project-config";
+import { exerciseThemeToggle } from "./mobile-theme";
+import { exerciseWorkspaceScroll } from "./mobile-workspace-scroll";
+import { exerciseWorkspaceMarkdown } from "./mobile-workspace-markdown";
+
+async function exerciseTokenUsage(page: Page, distDir: string) {
+  const h = await createIntegrationHarness({ distDir });
+  page.setDefaultTimeout(6000);
+  try {
+    await h.sendTelegramMessage(h.ownerId, `/new antigravity-cli ${h.wsA}`);
+    const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
+    await page.route("**/*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== h.baseUrl) return route.abort();
+      if (!url.pathname.endsWith("/state")) return route.continue();
+      const response = await route.fetch();
+      const { view } = await response.json();
+      view.contextUsage = {
+        used: 34000, size: 200000,
+        turnSpend: {
+          accounting: "turn_cumulative", uncachedInputTokens: 120000, cachedReadTokens: 160000,
+          cachedWriteTokens: 10000, outputTokens: 9000, reasoningTokens: 2000, reasoningIncludedInOutput: true,
+        },
+      };
+      return route.fulfill({ response, json: { view } });
+    });
+    await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
+    await page.getByText("控制", { exact: true }).tap();
+    await page.getByText("本轮累计").waitFor();
+    await page.getByText("34.0k / 200.0k (17%)").waitFor();
+    await page.getByText("输入 290.0k").waitFor();
+    await page.getByText("输出 9.0k").waitFor();
+    assert.equal(await page.getByText(/另计推理/).count(), 0);
+    console.log("PASS mobile usage: context occupancy independent of cumulative input, output and reasoning");
+  } finally {
+    await h.dispose();
+  }
+}
 
 async function exerciseWorkspaceImages(page: Page, distDir: string) {
   const h = await createIntegrationHarness({ distDir });
@@ -335,10 +374,15 @@ async function exerciseMissedFinish(page: Page, distDir: string) {
     await page.getByRole("textbox", { name: "Message input" }).fill("再检查一次");
     await page.getByRole("button", { name: "Send message" }).tap();
     await page.getByText(next, { exact: true }).waitFor({ timeout: 5000 });
+    assert.match(await reply.last().evaluate(el => getComputedStyle(el, "::after").content), /▋/);
     finish.resolve();
     await page.getByText(next + suffix, { exact: true }).waitFor({ timeout: 5000 });
     await page.getByRole("button", { name: "Stop generating" }).waitFor({ state: "hidden", timeout: 5000 });
     assert.equal(await reply.last().textContent(), next + suffix);
+    await page.waitForFunction(() => {
+      const p = Array.from(document.querySelectorAll('[data-from="assistant"] .tele-streamdown p')).at(-1);
+      return p && !getComputedStyle(p, "::after").content.includes("▋");
+    }, undefined, { timeout: 2000 });
     console.log("PASS mobile reply: visible streaming prefix replaced by final paragraph");
   } finally {
     connect.resolve();
@@ -419,6 +463,24 @@ try {
   const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
   const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
   try {
+    const themePage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseThemeToggle(themePage, distDir);
+    await themePage.close();
+    const workspacePage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseWorkspaceScroll(workspacePage, distDir);
+    await workspacePage.close();
+    const docPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseWorkspaceMarkdown(docPage, distDir);
+    await docPage.close();
+    const projectPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseProjectConfig(projectPage, distDir);
+    await projectPage.close();
+    const usagePage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseTokenUsage(usagePage, distDir);
+    await usagePage.close();
+    const switchPage = await browser.newPage({ viewport: { width: 1440, height: 880 } });
+    await exerciseSessionScroll(switchPage, distDir);
+    await switchPage.close();
     const scrollPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseStreamScroll(scrollPage, distDir);
     await scrollPage.close();

@@ -9,6 +9,7 @@ import {
 } from "@yitom/acp-client";
 import type { AppConfig, CodeModeSetting } from "../config/schema";
 import type { SessionRecord } from "../domain/models";
+import type { ProjectMcp } from "../mcp/project-mcp";
 import { agentRuntime } from "./session-memory";
 import { SessionResources } from "./session-resources";
 import type { McpProviderPort, SessionRepositoryPort } from "../ports/outbound";
@@ -25,6 +26,7 @@ import {
   formatAcpErrorWithGuidance,
   probeRuntimeCapabilities,
   setConfigOptionCompat,
+  withSessionControls,
 } from "./compatibility";
 import {
   isCodexFamilyRuntime,
@@ -54,6 +56,7 @@ interface ConnectionDeps {
   listener: SessionLifecycleListener;
   clientFactory: AcpClientFactory;
   mcpProviders: readonly McpProviderPort[];
+  projectProvider: ProjectMcp;
   quotaProbe: QuotaProbe;
   quota: SessionQuota;
   events: SessionEvents;
@@ -116,6 +119,7 @@ export class SessionConnection {
     const sessionMcp = await resources.resolveMcp({
       record,
       providers: this.deps.mcpProviders,
+      project: this.deps.projectProvider,
       config: this.deps.config,
       repo: this.deps.repo,
     });
@@ -450,15 +454,16 @@ export class SessionConnection {
       });
     }
 
-    const capabilities = probeRuntimeCapabilities({
+    const baseCapabilities = probeRuntimeCapabilities({
       runtimeId: record.runtimeId,
       initResponse: init,
       configOptions: entry.configOptions,
       availableCommands: entry.availableCommands,
       quotaSupportedHint: quota !== null || runtimeSupportsQuota(record.runtimeId),
-      agentCapabilities: client.capabilities,
+      agentCapabilities: handle.capabilities ?? client.capabilities,
       modes: handle.modes,
     });
+    const capabilities = withSessionControls(baseCapabilities, handle.controls);
     entry.capabilities = capabilities;
 
     const updated = this.deps.repo.updateSessionRecord(record.id, {

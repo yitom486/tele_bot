@@ -41,6 +41,9 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
     for (const dir of [h.wsA, h.wsB]) mkdirSync(join(dir, folder));
     writeFileSync(join(h.wsA, folder, pdf), "first");
     writeFileSync(join(h.wsA, folder, zip), bytes);
+    writeFileSync(join(h.wsA, "report.html"), "<!doctype html><html><body><h1>Live HTML Report</h1></body></html>");
+    writeFileSync(join(h.wsA, "spa-index.html"), '<!doctype html><html><body><div id="root">正在加载…</div><script type="module" src="/src/main.tsx"></script></body></html>');
+    writeFileSync(join(h.wsA, "snippet.ts"), "export const answer = 42;\n");
     writeFileSync(join(h.wsB, folder, pdf), "second");
     symlinkSync(join(h.wsB, folder, pdf), join(h.wsA, folder, "outside.pdf"));
     const cite = (path: string) => ':codex-file-citation{path="' + path + '" purpose="output"}';
@@ -48,7 +51,8 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
       "## 四、验收报告",
       cite(join(h.wsA, folder, pdf)), cite(join(h.wsA, folder, zip)),
       "补充 " + cite("./" + folder + "/" + pdf), "[同一份报告](./" + folder + "/" + pdf + ")",
-      cite("./README.md"), cite(join(h.wsB, "private.pdf")), cite("./missing.pdf"), cite("./" + folder + "/outside.pdf"),
+      cite("./README.md"), cite("./report.html"), cite(join(h.wsB, "private.pdf")), cite("./missing.pdf"), cite("./" + folder + "/outside.pdf"),
+      "参考源码 [snippet.ts](./snippet.ts) 与入口 [spa-index.html](./spa-index.html)",
       "[网页](https://example.org/docs)",
     ].join("\n\n");
     repo.saveTurnRecord({
@@ -60,7 +64,7 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
     const download = (name: string) => page.getByRole("button", { name: "下载 " + name, exact: true });
     const send = (name: string) => page.getByRole("button", { name: "将 " + name + " 发送到 Telegram 对话" });
     await download(pdf).waitFor();
-    assert.equal(await page.locator('[data-slot="tele-file-citation"]').count(), 5);
+    assert.equal(await page.locator('[data-slot="tele-file-citation"]').count(), 6);
     assert.equal(await download(pdf).count(), 1);
     assert.equal(await download("private.pdf").count(), 0);
     await page.getByText(/工作区外或路径无效/).waitFor();
@@ -89,23 +93,51 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
     }
     assert.equal(exports.length, 0);
     assert.equal(transfers.length, 0);
+    // Preview README.md in-place without leaving the Reader tab.
     await page.getByRole("button", { name: "预览 README.md" }).tap();
     const dialog = page.getByRole("dialog");
     await dialog.getByText("Workspace Alpha", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: "关闭预览" }).tap();
-    await page.getByRole("button", { name: "阅读", exact: true }).tap();
+    await dialog.waitFor({ state: "detached" });
+    await download(zip).waitFor({ state: "visible" });
+    // Preview standalone HTML in-place and confirm sandboxed iframe renders directly with no warning banner.
+    await page.getByRole("button", { name: "预览 report.html" }).tap();
+    await dialog.locator('iframe[title="report.html"]').waitFor({ state: "visible" });
+    const srcDoc = await dialog.locator('iframe[title="report.html"]').getAttribute("srcdoc");
+    assert(srcDoc?.includes("Live HTML Report"), "Expected HTML preview iframe to render report.html");
+    assert.equal(await dialog.getByText(/沙箱仅渲染单文件 HTML/).count(), 0);
+    await dialog.getByRole("button", { name: "关闭预览" }).tap();
+    await dialog.waitFor({ state: "detached" });
+    // Preview Vite/SPA entry HTML -> automatically opens in source view with explanation banner and optional iframe switch.
+    await page.getByRole("button", { name: "预览 spa-index.html" }).tap();
+    await dialog.getByText(/检测到源码入口（\/src\/main\.tsx）/).waitFor();
+    await dialog.getByText('src="/src/main.tsx"', { exact: false }).waitFor();
+    assert.equal(await dialog.locator('iframe[title="spa-index.html"]').count(), 0);
+    await dialog.getByRole("button", { name: "页面预览" }).first().tap();
+    await dialog.locator('iframe[title="spa-index.html"]').waitFor({ state: "visible" });
+    await dialog.getByText(/沙箱仅渲染单文件 HTML/).waitFor();
+    await dialog.getByRole("button", { name: "关闭预览" }).tap();
+    await dialog.waitFor({ state: "detached" });
+    // Preview source code from the compact footer bar in-place without switching tabs.
+    await page.getByRole("button", { name: "预览 snippet.ts" }).tap();
+    await dialog.getByText("export const answer = 42;", { exact: false }).waitFor();
+    await dialog.getByRole("button", { name: "关闭预览" }).tap();
+    await dialog.waitFor({ state: "detached" });
+    await download(zip).waitFor({ state: "visible" });
+    // Previewing HTML used 1 raw file fetch; subsequent export/download assertions track incremental transfers.
+    const transfersBeforeZip = transfers.length;
     const got = page.waitForEvent("download");
     await download(zip).tap();
     const saved = await got;
     assert.equal(saved.suggestedFilename(), zip);
     assert(readFileSync(await saved.path()).equals(bytes));
     assert.deepEqual(exports, [{ sessionId: first, path: folder + "/" + zip, deliverToChat: false }]);
-    assert.equal(transfers.length, 2);
+    assert.equal(transfers.length, transfersBeforeZip + 2);
     await download("missing.pdf").tap();
     await page.getByText(/文件或会话已不存在/).waitFor();
     await download("outside.pdf").tap();
     await page.getByText(/无法导出/).waitFor();
-    assert.equal(transfers.length, 2);
+    assert.equal(transfers.length, transfersBeforeZip + 2);
     const sent = () => h.apiCalls.filter((c) => c.method === "sendDocument");
     assert.equal(sent().length, 0);
     await send(pdf).tap();
@@ -131,7 +163,7 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
     await page.getByRole("textbox", { name: "Message input" }).waitFor();
     blocked.resolve();
     await cancelled;
-    assert.equal(transfers.length, 2);
+    assert.equal(transfers.length, transfersBeforeZip + 2);
     const composer = page.getByRole("textbox", { name: "Message input" });
     await composer.fill("生成同名附件");
     const directive = cite(join(h.wsB, folder, pdf));
@@ -150,7 +182,7 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
     await download(pdf).tap();
     await page.getByText("没有权限读取此附件").waitFor();
     assert.equal(exports.length, callsBeforeDeny);
-    assert.equal(transfers.length, 3);
+    assert.equal(transfers.length, transfersBeforeZip + 3);
 
     // Emulate only the Telegram client boundary. The gateway still signs the real file.
     await page.evaluate(() => {
@@ -169,7 +201,7 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
     await page.getByText("已取消下载").waitFor();
     assert.equal(await page.locator("body").getAttribute("data-native-file"), pdf);
     assert.equal(await page.locator("body").getAttribute("data-native-safe"), "true");
-    assert.equal(transfers.length, 3);
+    assert.equal(transfers.length, transfersBeforeZip + 3);
     assert.equal(exports.at(-1)?.deliverToChat, false);
     assert.equal(sent().length, 1);
     assert.deepEqual(errors, []);

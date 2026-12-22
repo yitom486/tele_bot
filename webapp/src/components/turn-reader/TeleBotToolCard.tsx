@@ -29,6 +29,7 @@ import { QuickComposerContext } from "@/components/turn-reader/QuickComposerCont
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { haptic } from "@/lib/platform";
+import { setPreviewReturnFocus } from "@/lib/workspace-preview";
 import {
   getDisplayBasename,
   resolveToolUiMeta,
@@ -155,7 +156,6 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
   isError,
 }) => {
   const { view } = useContext(QuickComposerContext);
-  const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
   const setCurrentDir = useWorkbenchStore((s) => s.setCurrentDir);
   const setOpenFilePath = useWorkbenchStore((s) => s.setOpenFilePath);
 
@@ -207,14 +207,17 @@ const TeleBotToolCardImpl: ToolCallMessagePartComponent = ({
     [lockScroll],
   );
 
-  const handleOpenInWorkspace = useCallback(() => {
-    if (!workspaceRelPath) return;
-    haptic("light");
-    const lastSlash = workspaceRelPath.lastIndexOf("/");
-    setCurrentDir(lastSlash > 0 ? workspaceRelPath.slice(0, lastSlash) : "");
-    setOpenFilePath(workspaceRelPath);
-    setActiveTab("files");
-  }, [workspaceRelPath, setActiveTab, setCurrentDir, setOpenFilePath]);
+  const handleOpenInWorkspace = useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      if (!workspaceRelPath) return;
+      haptic("light");
+      const lastSlash = workspaceRelPath.lastIndexOf("/");
+      setCurrentDir(lastSlash > 0 ? workspaceRelPath.slice(0, lastSlash) : "");
+      setPreviewReturnFocus(event.currentTarget);
+      setOpenFilePath(workspaceRelPath);
+    },
+    [workspaceRelPath, setCurrentDir, setOpenFilePath],
+  );
 
   const reportedType = status?.type ?? "complete";
   const statusType =

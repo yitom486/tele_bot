@@ -6,7 +6,7 @@
 
 ## 1. 系统定位：将 Telegram 打造为多层 AI Agent 交互平台
 
-`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.4.8` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
+`tele_bot` 不只是一个文本聊天转发脚本，而是基于 **Bun + TypeScript + `@yitom/acp-client@^0.4.11` + grammY (Bot API 10.1–10.5) + Hono** 构建的多运行时 AI Agent 工作台，按交互场景分层利用 Telegram 的全栈 UI 能力：
 
 | 优先级 | Telegram / Web 能力 | 典型应用场景 | 对应模块 |
 | :---: | :--- | :--- | :--- |
@@ -222,7 +222,7 @@ Mini App 用 TanStack Query 的提交参数显示待确认的排队、插队和�
 2. **未绑定话题原地直接绑定**：当用户在已存在但未绑定/已归档的 Telegram Topic（`threadId > 0`）发送消息并选择运行时/工作区后，`SessionService.createIsolatedSession()` 会自动识别为当前话题未绑定状态，直接绑定当前 `threadId`（必要时调用 `reopenTopic`），避免额外新建幽灵 Topic。
 3. **双通道解耦推流与 429 优雅退避**：Telegram HTTP `sendRichMessageDraft` 采用首帧直推 + 节流合并（默认 `streamThrottleMs: 250`），触发 HTTP `429 Retry-After` 时自动退避而不误判不支持；Mini App WebSocket 通道完全绕开 HTTP 节流，ACP 每产出一个增量事件即刻以紧凑增量帧（`incremental: true`、`thoughtDelta` / `answerDelta`）0ms 直推至前端 Zustand 拼接。阅读器只对最新正文片段的显示进度做平滑处理，`Streamdown` 关闭额外逐词动画（`animated={false}`）。
 4. **静默闲置休眠与真断连告警分离**：仅非预期崩溃或异常断连触发 `🔌 连接已断开` Telegram 告警；`idle timeout` 休眠、手动重连与归档均静默记录 `session_idle` 日志并更新面板状态。
-5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.4.8` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `1_800_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流；会话初始化时的配额探针采用短宽限窗口非阻塞后台回填，并经由 `src/shared/quota-format.ts` 统一格式化多池窗口与重置倒计时。
+5. **心跳保活与按事件重置静默超时**：Telegram Draft 预览约 30 秒过期，因此 `draftHeartbeatMs` 默认 `15000ms` 周期刷新；底层 `@yitom/acp-client@^0.4.11` 支持按任意 ACP 事件/FS/终端活动重置 `promptIdleTimeoutMs`（默认 `1_800_000ms`），审批弹窗期间自动暂停计时，并在恢复会话时按会话启用 `suppressReplayUpdates` 防止历史回放污染实时流；会话初始化时的配额探针采用短宽限窗口非阻塞后台回填，并经由 `src/shared/quota-format.ts` 统一格式化多池窗口与重置倒计时。
 6. **重连状态恢复、半开 Socket 免疫与必然结束**：`AppHttpServer` 缓存正在进行的 `activeStreams`（按 `ownerPrincipalId` 隔离推送），前端收到成功的 `hello` 后一次更新连接状态、活跃回合、待审批请求和排队指令。重连时对照前后回合 ID，旧帧缺少 ID 时用开始时间辅助判断。已结束或切换回合的后台会话会刷新历史与运行状态。队列读取同时检查快照版本和会话队列版本，丢弃过期响应。Mini App 的状态徽标本地刷新计时，思考或工具调用静默时无需重复推送完整快照。连接探活使用 `ping`/`pong`，并发探测共用最早的等待截止时间。连续握手失败时重试间隔逐步增加并加入随机偏移，成功收到 `hello` 后重置。会话列表、初始化数据和状态查询采用 `TurnService` 的运行记录，避免读到 Worker 启动任务前的空闲快照。静默时 `useTurnStalenessWatchdog` 会探活并查询状态。只有会话空闲、刷新后的历史确认同一轮已结束且实时流未变化，才清除实时状态。无论回合成功、被 `/stop` 中断或异常失败，结束路径均触发 `turn.finished`。
 
 ---
@@ -257,7 +257,12 @@ flowchart TD
 - Worker 在写入回放事件前标记工具事件时间。`TurnStreamCoordinator` 按工具 ID 合并状态、记录首次执行时间、当时并发与结束耗时。重复或迟到的事件可补充输出，不能重启已结束的计时。统计口径由 `src/shared/tool-activity.ts` 统一，历史沿用 `toolsJson`。
 - 原生工具调度归 Agent。`CodemodeMcpProvider` 将主机压力采样函数注入每会话的 `ToolLimiter`，沙箱调用与代理透传写操作共享队列。进程级沙箱数量仍由 `maxWorkers` 限制。`session.buildJobs` 只在创建 ACP 客户端时补充构建和测试环境变量。
 - 每个正在执行的提示词都占用当前连接的回合，即使调用方未传入事件回调。重连后旧回合返回时不能清除新回合状态或取消新审批。本地会话探测按运行时、工作区范围、数量上限和超时合并并发请求。探测结束只释放临时客户端，关闭管理器时取消未完成的探测，过期结果不会写回缓存。
+- 项目配置请求经 `SessionService → AgentRuntimePort.projectConfig → SessionManager` 到达当前运行时宿主，独立 Worker 模式使用同名 RPC。`ProjectMcp` 只保存会话授权及脱敏状态。授权后下次连接重新检查工作区、配置指纹和名称冲突，按连接创建独立的 `UpstreamMcpPool` 和带随机令牌的回环代理。配置发现与外部程序启动分离。原生来源只报告发现状态。
+- `SessionResources` 持有本次连接的 `ProjectDocuments` 快照。`SessionPrompts` 在普通消息送往运行时前追加已授权规则与技能名称。技能代理 `tele_bot_skills` 只按名称返回快照中的正文，查询列表与读取正文分别计入状态。连接关闭即释放代理，配置报告只包含元数据。
+- `projectInvocation` 识别显式的 `/p-agent-` 和 `/p-flow-` 命令。`PromptSubmission` 将忙碌时的命令放入后续队列。只有运行时宿主在发送前复核授权与文件指纹，随后按名称请求原生委派或发送已核对的正文。命令补全使用当前会话的项目报告，不写入运行时共享缓存。委派请求状态与实际 `subagent_update` 事件分开。
 - 每次 ACP 连接尝试使用独立的 `SessionResources`。连接失败、归档或断开时关闭客户端并逐一释放 MCP 附件。关闭后才返回的附件会立即释放，迟到的会话句柄不会写回 SQLite。
+- 连接建立和读取会话时，按 `handle.controls` 更新插队、压缩、分叉和回退能力。只有 `rewind === "conversation"` 才能按轮数回退。文件检查点需要消息 ID。
+- `SessionEvents` 独立保存上下文窗口占用和 `contextUsage.turnSpend`。仅携带用量的后续事件可更新已有快照。控制台依据 `accounting` 标记单步或累计用量，依据 `reasoningIncludedInOutput` 避免重复计算推理。项目级资源的边界见[项目配置说明](./PROJECT-CONFIG.md)。
 - `SessionManager` 为每个会话管理待审批请求及取消信号。`src/acp/session-permissions.ts` 在每次请求时读取当前审批策略，处理工具、终端和表单或 URL 确认。已取消的请求不进入自动审批，缺少允许选项的请求转人工处理。
 - **有意默认的审批策略**：`session.defaultApprovalMode` 默认为 `auto_all`，写文件与执行命令等工具调用会自动放行。这是面向个人本机网关、且依赖 `telegram.allowedUserIds` 白名单的设计；同一会话仍可通过 `/approval`、Widget 或 Mini App 改为 `auto_readonly` / `ask`。
 - **入站适配器的务实折中**：Telegram handlers / `PanelManager` 会直接调用 `SessionManager`（打开会话、改配置、鉴权、取运行时视图），而不全部经由入站端口；HTTP 路径则走用例端口。`AcpRuntimeAdapter` 本身仍将 `SessionManager` 适配为 `AgentRuntimePort`。
@@ -276,7 +281,8 @@ flowchart TD
 - **历史 Markdown 渲染**。支持 `contentvisibilityautostatechange` 的浏览器会保留消息节点和已测量高度，将远离视口的旧回答切换为文本，返回视口附近时重新挂载 Streamdown。正在生成的回答和最近 16 条消息保持渲染，已挂载的 Mermaid 控件与文件操作栏也会保留。不支持该事件的 WebView 沿用完整渲染。
 - **回复完整性**。合并同一回合的 HTTP 历史和实时消息时，已结束的记录优先于生成中的草稿。当前阅读器在 WebSocket 握手后发现最新历史仍在生成、却没有匹配的实时流时，会重新读取一次历史，补回首次连接前错过的完成通知。
 - **历史缓存**。最近三个会话的阅读器保持挂载，保留已加载的分页。每个阅读器按回合对象复用消息转换结果，切换会话或附件来源后重新生成。`webapp/src/lib/history-cache.ts` 将无人订阅的 TanStack Query 历史缓存限制为最近八个会话，每个最多保留最新 30 轮。迟到的分页响应不能重建已淘汰的缓存或跳过缺失页。此策略不修改 SQLite 记录。
-- **工作区文件预览与多级导航**：使用 `@tanstack/markdown` 渲染工作区 Markdown（支持源码切换、相对路径链接跳转、语法高亮、以及关闭按钮 / `Esc` / Telegram `BackButton` 多级退回）；
+- **工作区文件预览与多级导航**。工作区使用 `@tanstack/markdown` 解析文档，禁用原始 HTML。相对文件链接和图片路径基于当前文档解析，越界路径会被拒绝。工作区图片通过当前会话的鉴权接口按需读取，SVG 仅作为图片显示。外部图片仅支持 HTTPS。文件间可通过返回按钮、`Esc` 或 Telegram `BackButton` 多级退回。
+- **工作区图表与公式**。标记为 `mermaid` 的围栏代码块用 Streamdown 和 `pele/lazy` 按需渲染，禁用图内链接及图片。缩放交给 Streamdown 处理。KaTeX 支持 `$…$`、`$$…$$`、`\(…\)`、`\[…\]` 及 `math` 代码块，禁用受信任命令。解析失败保留源码，原文件和复制内容不变。
 - **回复附件**。`src/shared/file-citations.ts` 在显示时解析代码示例以外的 Codex 文件引用。Telegram 在截短草稿和拆分长文前替换为文件名。Mini App 保留原始会话记录，复制和纯文本占位显示文件名。流式输出结束后，`prepareReaderCitations` 把工作区内的文件映射为当前消息专用的锚点，`ReaderFiles` 用映射中的文件名和操作替换锚点。卡片与普通链接共用每段 12 个文件的上限。
 - `ReaderWorkspaceContext` 从所属的阅读页获取会话 ID 和工作区。用户点击后，`useReaderFileActions` 调用现有文件导出接口，服务端校验会话归属和真实路径。切换会话时终止客户端尚未完成的请求和等待，已交给系统或 Telegram 的操作无法撤回。仅在服务端确认 `sentToChat` 后显示投递成功。
 - **Telegram WebView 导出兼容**：禁用会触发 WebView 静默失败的 `blob:` 下载，改由后端 `MediaExportService` 签发临时 HTTPS `/dl/:token/:fileName` 链接配合 `Telegram.WebApp.downloadFile()`。不支持系统下载时，用户可以另行选择「发到对话」。
@@ -297,7 +303,7 @@ flowchart LR
     VIEWS --> AUI["@assistant-ui/react · Thread + Base UI"]
     AUI --> SD["StreamdownRenderer 懒加载 · @streamdown + pele/lazy"]
     SD --> MERMAID["Mermaid 交互与导出 · 缩放 / 全屏 / 下载与直发"]
-    VIEWS --> WSPREVIEW["工作区预览 · @tanstack/markdown + 代码高亮"]
+    VIEWS --> WSPREVIEW["工作区预览 · TanStack Markdown + Pele + KaTeX"]
     VIEWS --> SHADCN["shadcn CLI Base UI · @base-ui/react"]
     SDK["Telegram WebApp SDK · viewportStableHeight + downloadFile"] --> VIEWS
 ```

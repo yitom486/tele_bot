@@ -93,6 +93,84 @@
   --glass-thin-bg: rgb(21 21 21 / 0.45);
 }
 
+/* Manual theme overrides bypass Telegram host --tg-theme-* variables so forced
+   light/dark stays consistent even when the Telegram client uses the opposite scheme. */
+html[data-theme-mode="light"] {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(0.985 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.965 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.965 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.965 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --ring: oklch(0.708 0 0);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.965 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+html[data-theme-mode="dark"] {
+  --background: #17212b;
+  --foreground: #f1f5f9;
+  --card: #1e2c3a;
+  --card-foreground: #f1f5f9;
+  --popover: #1e2c3a;
+  --popover-foreground: #f1f5f9;
+  --primary: #3390ec;
+  --primary-foreground: #ffffff;
+  --secondary: #243447;
+  --secondary-foreground: #e2e8f0;
+  --muted: #22303f;
+  --muted-foreground: #8fa2b7;
+  --accent: #27394d;
+  --accent-foreground: #f8fafc;
+  --destructive: #ef4444;
+  --ring: #3390ec;
+  --sidebar: #1e2c3a;
+  --sidebar-foreground: #f1f5f9;
+  --sidebar-primary: #3390ec;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #27394d;
+  --sidebar-accent-foreground: #f8fafc;
+  --sidebar-ring: #3390ec;
+}
+
+/* Scoped View Transition API layers for circular theme reveal.
+   Disable descendant CSS transitions while snapshotting so transition-all /
+   transition-colors controls (e.g. header Badge, Button, Tabs) commit their final
+   theme colors synchronously inside ::view-transition-new(root) instead of lagging behind. */
+html[data-theme-transition="true"] *,
+html[data-theme-transition="true"] *::before,
+html[data-theme-transition="true"] *::after {
+  transition: none !important;
+}
+
+html[data-theme-transition="true"]::view-transition-old(root),
+html[data-theme-transition="true"]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html[data-theme-transition="true"]::view-transition-old(root) {
+  z-index: 1;
+}
+
+html[data-theme-transition="true"]::view-transition-new(root) {
+  z-index: 9999;
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -266,6 +344,33 @@
   word-break: break-word;
 }
 
+/* Keep Streamdown's caret out of line wrapping and off non-text blocks. */
+.tele-streamdown > :first-child > :last-child:not([data-sd-caret-hidden]) {
+  &::after {
+    content: none;
+  }
+
+  &:is(p, h1, h2, h3, h4, h5, h6)::after,
+  &:is(ul, ol, blockquote) > :is(li, p):last-child::after {
+    @apply pointer-events-none absolute text-primary select-none;
+    content: var(--streamdown-caret, none);
+    opacity: var(--tele-caret-opacity, 0);
+    @media (prefers-reduced-motion: no-preference) {
+      animation: var(--tele-caret-animation, none);
+      transition: var(--tele-caret-transition, opacity 160ms ease-out, content 0s 160ms allow-discrete);
+    }
+  }
+}
+
+.tele-streamdown[data-caret] {
+  --tele-caret-opacity: 1;
+  --tele-caret-transition: none;
+}
+
+.tele-streamdown[data-caret="waiting"] {
+  --tele-caret-animation: pulse 1.6s ease-in-out 350ms infinite;
+}
+
 /* Keep Streamdown fullscreen table & mermaid close/action bars below Telegram fullscreen header & system status bar */
 [data-streamdown="table-fullscreen"],
 [data-streamdown="mermaid-fullscreen"] {
@@ -283,7 +388,7 @@
 }
 
 [data-streamdown="table-fullscreen"] [data-streamdown="table-wrapper"] > div:first-child button,
-[data-streamdown="mermaid-fullscreen"] > div[role="presentation"] button {
+[data-streamdown="mermaid-fullscreen"] > div[role="presentation"]:first-child button {
   min-width: 2.25rem;
   min-height: 2.25rem;
   display: inline-flex;
@@ -291,7 +396,7 @@
   justify-content: center;
 }
 
-[data-streamdown="mermaid-fullscreen"] > div[role="presentation"] {
+[data-streamdown="mermaid-fullscreen"] > div[role="presentation"]:first-child {
   top: calc(max(var(--tg-effective-top-inset, 0px), env(safe-area-inset-top, 0px)) + 0.75rem);
   z-index: 20;
   padding: 0.25rem;
@@ -299,6 +404,11 @@
   border: 1px solid var(--border);
   background: color-mix(in oklab, var(--background) 88%, transparent);
   backdrop-filter: blur(8px);
+}
+
+/* Streamdown already scales the pan canvas to fit the viewport. Keep Pele at its intrinsic size. */
+:is([data-streamdown="mermaid-block"], [data-streamdown="mermaid-fullscreen"]) [role="application"] svg.pele {
+  @apply max-w-none! shrink-0;
 }
 
 .tele-shimmer-bar::after {

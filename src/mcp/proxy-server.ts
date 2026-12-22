@@ -6,6 +6,7 @@ import {
   localhostAllowedOrigins,
   originValidationResponse,
   Server,
+  type CallToolResult,
   type Tool,
 } from "@modelcontextprotocol/server";
 import type { McpConnectionHealth } from "@yitom/acp-client";
@@ -57,9 +58,30 @@ export async function startCodemodeMcpProxy(options: {
   healthClientMarker?: object;
   idleTimeoutSec?: number;
 }): Promise<CodemodeMcpProxyHandle> {
-  const authToken = randomBytes(24).toString("base64url");
   const healthMarker = options.healthClientMarker ?? {};
-  const advertisedTools = buildAdvertisedTools(options.executor);
+  return startLoopbackMcpProxy({
+    name: TELE_BOT_CODEMODE_SERVER_NAME,
+    tools: buildAdvertisedTools(options.executor),
+    idleTimeoutSec: options.idleTimeoutSec,
+    onList: () => options.health?.discovered(healthMarker),
+    call: (toolName, args, signal) =>
+      toolName === TELE_BOT_CODEMODE_TOOL_NAME && options.executor.orchestratedTools.length > 0
+        ? options.executor.executeCode(args, signal)
+        : options.executor.callPassthroughTool(toolName, args, signal),
+    close: () => options.executor.close(),
+  });
+}
+
+export async function startLoopbackMcpProxy(options: {
+  name: string;
+  tools: Tool[];
+  idleTimeoutSec?: number;
+  onList: () => void;
+  call: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<CallToolResult>;
+  close?: () => Promise<void>;
+}): Promise<CodemodeMcpProxyHandle> {
+  const authToken = randomBytes(24).toString("base64url");
+  const advertisedTools = options.tools;
   const outputSchemaByName = new Map<string, Readonly<Record<string, unknown>> | undefined>(
     advertisedTools.map((tool) => [
       tool.name,
@@ -70,7 +92,7 @@ export async function startCodemodeMcpProxy(options: {
   const handler = createMcpHandler(() => {
     const server = new Server(
       {
-        name: TELE_BOT_CODEMODE_SERVER_NAME,
+        name: options.name,
         version: "1.0.0",
       },
       {
@@ -81,7 +103,7 @@ export async function startCodemodeMcpProxy(options: {
     );
 
     server.setRequestHandler("tools/list", async () => {
-      options.health?.discovered(healthMarker);
+      options.onList();
       return {
         tools: advertisedTools,
       };
@@ -92,10 +114,7 @@ export async function startCodemodeMcpProxy(options: {
       const args = isRecord(request.params.arguments) ? request.params.arguments : {};
       const signal = ctx.mcpReq.signal;
 
-      const result =
-        toolName === TELE_BOT_CODEMODE_TOOL_NAME && options.executor.orchestratedTools.length > 0
-          ? await options.executor.executeCode(args, signal)
-          : await options.executor.callPassthroughTool(toolName, args, signal);
+      const result = await options.call(toolName, args, signal);
 
       return server.projectCallToolResult(result, outputSchemaByName.get(toolName));
     });
@@ -144,13 +163,13 @@ export async function startCodemodeMcpProxy(options: {
   return {
     url: `http://127.0.0.1:${server.port}/mcp`,
     authToken,
-    serverName: TELE_BOT_CODEMODE_SERVER_NAME,
+    serverName: options.name,
     async close() {
       if (closed) return;
       closed = true;
       await Promise.allSettled([
         handler.close(),
-        options.executor.close(),
+        options.close?.(),
         Promise.resolve(server.stop(true)),
       ]);
     },

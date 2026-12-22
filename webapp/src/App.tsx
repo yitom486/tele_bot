@@ -8,7 +8,9 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  Moon,
   SlidersHorizontal,
+  Sun,
   Terminal,
   UnfoldHorizontal,
   X,
@@ -35,6 +37,7 @@ import {
   supportsPlatformFullscreen,
 } from "@/lib/platform";
 import { watchTelegramSession } from "@/lib/telegram-session";
+import { toggleTheme, useTheme } from "@/lib/theme";
 import { pruneLruSessions, touchLruSession } from "@/lib/session-lru";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
 
@@ -43,6 +46,7 @@ const SessionsPanel = lazy(() =>
 );
 const ControlsPanel = lazy(() => import("@/components/ControlsPanel"));
 const WorkspaceExplorer = lazy(() => import("@/components/WorkspaceExplorer"));
+const WorkspaceFilePreviewHost = lazy(() => import("@/components/workspace/WorkspaceFilePreviewHost"));
 const WorkspaceTerminal = lazy(() => import("@/components/WorkspaceTerminal"));
 
 const TabLoadingFallback = () => (
@@ -58,6 +62,7 @@ export function App() {
   useEffect(() => watchTelegramSession(setLoginNotice), []);
   useRealtimeSocket(!loginNotice);
   const version = useAppVersion();
+  const theme = useTheme();
   const qc = useQueryClient();
 
   const activeTab = useWorkbenchStore((s) => s.activeTab);
@@ -65,6 +70,7 @@ export function App() {
   const layoutWidth = useWorkbenchStore((s) => s.layoutWidth);
   const setLayoutWidth = useWorkbenchStore((s) => s.setLayoutWidth);
   const selectedSessionId = useWorkbenchStore((s) => s.selectedSessionId);
+  const openFilePath = useWorkbenchStore((s) => s.openFilePath);
   const selectSession = useWorkbenchStore((s) => s.selectSession);
   const wsConnected = useWorkbenchStore((s) => s.wsConnected);
   const unreadBySession = useWorkbenchStore((s) => s.unreadBySession);
@@ -288,6 +294,27 @@ export function App() {
                 <FoldHorizontal className="h-3.5 w-3.5" />
               )}
             </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+              title={
+                theme.isDark
+                  ? `切换浅色模式（当前：${theme.preference === "auto" ? "跟随系统 · 深色" : "深色"}）`
+                  : `切换深色模式（当前：${theme.preference === "auto" ? "跟随系统 · 浅色" : "浅色"}）`
+              }
+              aria-label={theme.isDark ? "切换浅色模式" : "切换深色模式"}
+              onClick={(event) => {
+                haptic("light");
+                toggleTheme({
+                  x: event.clientX,
+                  y: event.clientY,
+                  element: event.currentTarget,
+                });
+              }}
+            >
+              {theme.isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </Button>
             <ConnectionStatus connected={wsConnected} version={version} />
             {(canFullscreen || canClose) && (
               <div
@@ -376,6 +403,13 @@ export function App() {
         {/* Floating In-App New Message / Permission Notifications */}
         <InAppNotificationBanner />
 
+        {/* In-place workspace file preview modal (renders over any active tab without switching) */}
+        {selectedSessionId && openFilePath && (
+          <Suspense fallback={null}>
+            <WorkspaceFilePreviewHost sessionId={selectedSessionId} path={openFilePath} />
+          </Suspense>
+        )}
+
         {/* Main Responsive Body */}
         <div
           className={
@@ -413,7 +447,9 @@ export function App() {
                 <TurnReaderView sessionId={null} isActive={activeTab === "reader"} />
               </div>
             ) : (
-              keepAliveSessionIds.map((sid) => {
+              // LRU order changes on every switch. Moving a keyed reader in the DOM
+              // can reset its native scroll position even though React keeps its state.
+              [...keepAliveSessionIds].sort().map((sid) => {
                 const isVisible = activeTab === "reader" && sid === selectedSessionId;
                 return (
                   <div

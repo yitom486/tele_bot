@@ -666,6 +666,7 @@ export function normalizeAcpSessionEvent(event: AcpSessionEvent): NormalizedAgen
     case "context_usage": {
       const usage: Record<string, unknown> = {
         sessionUpdate: "context_usage",
+        ...(event.turnSpend ? { turnSpend: event.turnSpend } : {}),
         ...(typeof event.usedTokens === "number" ? { usedTokens: event.usedTokens } : {}),
         ...(typeof event.maxTokens === "number" ? { maxTokens: event.maxTokens } : {}),
         ...(typeof event.promptTokens === "number" ? { promptTokens: event.promptTokens } : {}),

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AcpClientOptions, AcpSessionHandle } from "@yitom/acp-client";
+import { McpConnectionHealth, type AcpClientOptions, type AcpSessionHandle } from "@yitom/acp-client";
 import { provisionIsolatedCodexHome, withCodexCodeModeEnabled } from "../src/acp/codex-code-mode";
 import type { AcpClientLike } from "../src/acp/session-manager";
 import { SessionService } from "../src/application/session-service";
@@ -28,6 +28,19 @@ afterEach(() => {
     const dir = tempDirs.pop()!;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("MCP recovery requires fresh tool discovery after the latest disconnect", () => {
+  const health = new McpConnectionHealth();
+  const first = {};
+  const next = {};
+  health.discovered(first);
+  health.closed(first);
+  expect(health.needsRecovery(0)).toBe(true);
+  health.discovered(next);
+  expect(health.needsRecovery(0)).toBe(false);
+  health.closed(next);
+  expect(health.needsRecovery(1)).toBe(true);
 });
 
 describe("mergeMcpServerLists", () => {

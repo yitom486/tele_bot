@@ -18,6 +18,7 @@ import {
   triggerPlatformDownload as triggerTelegramOrBrowserDownload,
 } from "./telegram";
 import { telegramSession } from "./telegram-session";
+import { initTheme } from "./theme";
 import { applyAppViewportHeight, resolveAppViewportHeight } from "./viewport";
 
 export type HostPlatformName = "telegram" | "wecom" | "web";
@@ -51,6 +52,7 @@ function syncGenericViewport(): void {
 }
 
 export function initHostPlatform(): void {
+  initTheme();
   if (typeof window !== "undefined") {
     syncGenericViewport();
     if (!genericViewportHooked) {

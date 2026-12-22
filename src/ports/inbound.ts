@@ -1,3 +1,4 @@
+import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import type { UploadAction, UploadReceipt } from "../shared/large-upload";
 import type {
   ApprovalMode,
@@ -163,6 +164,7 @@ export type BootstrapUserInput =
     };
 
 export interface SessionUseCases {
+  projectConfig(sessionId: string, change?: ProjectConfigChange): Promise<ProjectConfigResult>;
   listRuntimeCatalog(): RuntimeEntryDto[];
   listEnrichedSessions(userId: PrincipalId | number, limit?: number): SessionSummaryDto[];
   getBootstrapData(

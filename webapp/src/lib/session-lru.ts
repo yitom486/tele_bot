@@ -1,9 +1,30 @@
 /**
- * Pure LRU slot manager for keeping the most recently viewed TurnReaderView instances
- * mounted (CSS `hidden` when inactive) so switching back between active tasks is instant
- * with zero Markdown re-parsing, zero network calls, and preserved scroll position.
+ * Keep the most recent readers mounted (CSS `hidden` when inactive).
  */
 export const DEFAULT_KEEP_ALIVE_SLOTS = 3;
+
+// Only evicted readers need a bookmark. Never keep DOM references or message
+// contents here, or write to the persisted draft store on each scroll event.
+type ReaderPosition = { messageId: string; offsetTop: number; loadedTurns: number };
+const positions = new Map<string, ReaderPosition>();
+const MAX_READER_POSITIONS = 8;
+
+export function readerPosition(sessionId?: string | null) {
+  return sessionId ? positions.get(sessionId) : undefined;
+}
+
+export function clearReaderPosition(sessionId?: string | null) {
+  if (sessionId) positions.delete(sessionId);
+}
+
+export function rememberReaderPosition(sessionId: string, position: ReaderPosition) {
+  positions.delete(sessionId);
+  positions.set(sessionId, position);
+  if (positions.size > MAX_READER_POSITIONS) {
+    const oldest = positions.keys().next().value;
+    if (oldest) positions.delete(oldest);
+  }
+}
 
 export function touchLruSession(
   current: readonly string[],
@@ -12,9 +33,7 @@ export function touchLruSession(
 ): string[] {
   if (!sessionId) return [...current];
   const limit = Math.max(1, maxSlots);
-  // Preserve DOM order for already-mounted items? No — keep recency in a separate or move-to-front
-  // Note: React keys preserve component instances regardless of array order, and placing MRU at front
-  // makes eviction trivial (`slice(0, limit)`).
+  // Recency determines eviction only. The UI keeps a stable DOM order.
   if (current[0] === sessionId && current.length <= limit) {
     return current as string[];
   }

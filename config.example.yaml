@@ -73,6 +73,12 @@ runtimes:
   overrides:
     antigravity-cli:
       name: "Antigravity"
+      # Optional shared resources for every workspace using this runtime.
+      # For project-local discovery, native MCP paths and optional /p-agent- and /p-flow- commands see docs/PROJECT-CONFIG.md.
+      # resources:
+      #   directory: "/path/to/shared-agent-resources" # AGENTS.md and skills/<name>/SKILL.md
+      #   configurationScope: "overlay"
+      #   attachSkillsMcp: true
       # Example: pass --process-per-session or custom flags if needed
       # args: ["acp", "--process-per-session"]
       # Optional ACP host capability sandbox (omit or leave true for full access)
@@ -110,6 +116,7 @@ runtimes:
 # Lazy-activated: when `orchestrationMode` is `"off"` OR zero servers apply to the session,
 # zero upstream connections, QuickJS workers, or local HTTP proxies are started.
 mcp:
+  # Project imports require consent in Controls. Reserve tele_bot_project and tele_bot_skills for session proxies.
   # Default MCP server descriptors merged into every session (runtime overrides win on duplicate `name`)
   servers: []
   #  - name: "example-http"
@@ -221,4 +228,5 @@ webapp:
   # runtime keys such as OPENAI_API_KEY are kept, and SHELL -il preserves user login PATH.
   enableTerminal: true
 
+# 工作区 Markdown 的 Mermaid 和 KaTeX 在浏览器内渲染，无需另配渲染服务。
 # Mini App 普通文件超过 25 MiB 时自动分片并支持断网续传，最大 2 GiB，无需额外配置。Telegram Bot API 收发限制不变。

@@ -61,6 +61,8 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
   });
 
   const isMessageRunning = useAuiState((s) => s.message.status?.type === "running");
+  // Only the live message has a phase. A restored, unfinished history row can also be "running".
+  const isAnswering = useAuiState((s) => s.message.metadata.custom.phase === "answering");
 
   const isInterimNarration = useAuiState((s) => {
     if (s.part.type !== "text") return false;
@@ -96,6 +98,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
           <LazyStreamdownRenderer
             markdown={text}
             isStreaming={isStreaming}
+            showCaret={isStreaming && isAnswering}
             className={cn("opacity-90", className)}
           />
         </Suspense>
@@ -108,6 +111,7 @@ const MarkdownTextImpl: FC<MarkdownTextProps> = ({
       <LazyStreamdownRenderer
         markdown={text}
         isStreaming={isStreaming}
+        showCaret={isStreaming && isAnswering}
         className={className}
       />
     </Suspense>

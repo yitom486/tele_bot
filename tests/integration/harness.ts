@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AcpAgentQuota, AcpClientOptions, AcpConfigOption, AcpSessionHandle } from "@yitom/acp-client";
+import type { AcpAgentQuota, AcpClientOptions, AcpConfigOption, AcpSessionHandle, AcpPromptContentBlock } from "@yitom/acp-client";
 import { Bot } from "grammy";
 import type { Update } from "@grammyjs/types";
 import type { AcpClientLike, QuotaProbe } from "../../src/acp/session-manager";
@@ -42,11 +42,13 @@ export interface SpawnedFakeClientRecord {
   cwd: string;
   acpSessionId: string;
   prompts: string[];
+  promptBlocks: AcpPromptContentBlock[][];
   promptImages: Array<Array<{ mimeType: string; data: string }>>;
   configUpdates: Array<{ configId: string; value: string | boolean }>;
   cancelledCount: number;
   quotaCalls: number;
   disconnectedReasons: string[];
+  mcpServers?: unknown[];
 }
 
 export class FakeAcpController {
@@ -97,6 +99,7 @@ export class FakeAcpController {
         cwd,
         acpSessionId,
         prompts: [],
+        promptBlocks: [],
         promptImages: [],
         configUpdates: [],
         cancelledCount: 0,
@@ -143,8 +146,9 @@ export class FakeAcpController {
           return configOptions.map((o) => ({ ...o }));
         },
         availableCommands: [{ name: "summarize", description: "Summarize repo" }],
-        async prompt(text: string, promptOpts?: { images?: Array<{ mimeType: string; data: string }> }) {
+        async prompt(text: string, promptOpts?: { images?: Array<{ mimeType: string; data: string }>; blocks?: AcpPromptContentBlock[] }) {
           record.prompts.push(text);
+          record.promptBlocks.push(promptOpts?.blocks ?? []);
           record.promptImages.push(promptOpts?.images ?? []);
           abortedByCancel = false;
           const script = { ...controller.nextScript };
@@ -293,6 +297,7 @@ export class FakeAcpController {
           };
         },
         async createSession(options) {
+          record.mcpServers = options?.mcpServers;
           if (options?.restorePolicy === "restore-only" && options.resumeSessionId) {
             acpSessionId = options.resumeSessionId;
             record.acpSessionId = acpSessionId;

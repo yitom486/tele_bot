@@ -837,6 +837,19 @@ export class AcpWorkerServer {
           this.sessionManager.ensureInitialAutoTitle(String(p.sessionId), String(p.promptText ?? ""));
           result = { ok: true };
           break;
+        case "projectConfig": {
+          const sid = String(p.sessionId);
+          const change = p.change;
+          if (change !== undefined && (!change || typeof change !== "object" ||
+            !("id" in change) || typeof change.id !== "string" ||
+            !("enabled" in change) || typeof change.enabled !== "boolean")) {
+            throw new Error("Invalid project MCP selection");
+          }
+          result = await this.sessionManager.projectConfig(sid, change
+            ? { id: change.id, enabled: change.enabled } : undefined);
+          if (change) this.emitSnapshotUpdate(sid, this.sessionManager.getRuntimeView(sid));
+          break;
+        }
         case "refreshQuota": {
           const quota = await this.sessionManager.refreshQuota(String(p.sessionId));
           this.emitSnapshotUpdate(

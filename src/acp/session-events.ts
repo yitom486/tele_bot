@@ -1,4 +1,9 @@
-import { type AcpAvailableCommand, type AcpConfigOption, type AcpSessionEvent } from "@yitom/acp-client";
+import {
+  normalizeAcpTurnSpend,
+  type AcpAvailableCommand,
+  type AcpConfigOption,
+  type AcpSessionEvent,
+} from "@yitom/acp-client";
 import type { SessionRepositoryPort } from "../ports/outbound";
 import {
   applyModelVariantFamilies,
@@ -156,9 +161,15 @@ export class SessionEvents {
                 : undefined;
       const size =
         typeof u.size === "number" ? u.size : typeof u.maxTokens === "number" ? u.maxTokens : undefined;
+      const turnSpend = normalizeAcpTurnSpend(u.turnSpend);
+      if (used === undefined && turnSpend && entry.contextUsage) {
+        // The final accounting update can arrive without a new context measurement.
+        entry.contextUsage = { ...entry.contextUsage, turnSpend };
+      }
       if (used !== undefined) {
         entry.contextUsage = {
           used,
+          ...(turnSpend ? { turnSpend } : {}),
           ...(size !== undefined ? { size } : {}),
           ...(promptTokens !== undefined ? { promptTokens } : {}),
           ...(typeof u.inputTokens === "number" ? { inputTokens: u.inputTokens } : {}),

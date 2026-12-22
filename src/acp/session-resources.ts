@@ -5,6 +5,9 @@ import type {
 } from "@yitom/acp-client";
 import type { AppConfig } from "../config/schema";
 import type { SessionMcpAttachment, SessionRecord } from "../domain/models";
+import type { ProjectDocuments } from "../mcp/project-documents";
+import type { ProjectMcp } from "../mcp/project-mcp";
+import { SKILL_PROXY } from "../mcp/project-discovery";
 import { mergeMcpServerLists } from "../domain/rules";
 import type { McpProviderPort, SessionRepositoryPort } from "../ports/outbound";
 
@@ -14,7 +17,9 @@ async function disposeAttachment(attachment: SessionMcpAttachment): Promise<void
 
 // Each connection attempt owns its resources, including providers that finish after disconnect.
 export class SessionResources {
+  documents?: ProjectDocuments;
   private readonly attachments: SessionMcpAttachment[] = [];
+  private readonly lifetime = new AbortController();
   private disposed = false;
 
   get closed(): boolean {
@@ -28,6 +33,7 @@ export class SessionResources {
   ): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.lifetime.abort();
     try {
       await client?.disconnect(reason, options);
     } catch {
@@ -36,7 +42,8 @@ export class SessionResources {
     await Promise.allSettled(this.attachments.splice(0).map(disposeAttachment));
   }
 
-  async resolveMcp({ record, providers, config, repo }: {
+  async resolveMcp({ record, providers, project, config, repo }: {
+    project?: ProjectMcp;
     record: SessionRecord;
     providers: readonly McpProviderPort[];
     config: AppConfig;
@@ -47,12 +54,6 @@ export class SessionResources {
     onColdRestart?: (input: AcpMcpProcessRestartInput) => Promise<void>;
   }> {
     const override = config.runtimes.overrides[record.runtimeId];
-    if (providers.length === 0) {
-      return {
-        mcpServers: mergeMcpServerLists(config.mcp.servers, override?.mcpServers ?? []),
-      };
-    }
-
     const serverLists: Array<ReadonlyArray<Record<string, unknown>>> = [];
     let mcpHealth: AcpMcpHealthMonitor | undefined;
     let healthWarned = false;
@@ -66,10 +67,13 @@ export class SessionResources {
       orchestrationMode: config.mcp.orchestrationMode,
     };
 
-    for (const provider of providers) {
+    for (const provider of project ? [...providers, project] : providers) {
+      if (provider === project && !serverLists.length) {
+        serverLists.push(config.mcp.servers, override?.mcpServers ?? []);
+      }
       if (this.closed) break;
       try {
-        const attachment = await provider.resolveForSession(ctx);
+        const attachment = await provider.resolveForSession(ctx, this.lifetime.signal);
         if (!attachment) continue;
         if (this.closed) {
           await disposeAttachment(attachment);
@@ -111,6 +115,27 @@ export class SessionResources {
       serverLists.length > 0
         ? mergeMcpServerLists(...serverLists)
         : mergeMcpServerLists(config.mcp.servers, override?.mcpServers ?? []);
+
+    if (project && !this.closed) {
+      try {
+        const docs = await project.resolveDocuments(record, this.lifetime.signal);
+        if (docs && !this.closed) {
+          const attachment = await docs.attach(this.lifetime.signal);
+          if (this.closed || (attachment.mcpServers.length && mcpServers.some(s => s.name === SKILL_PROXY))) {
+            await disposeAttachment(attachment);
+            if (!this.closed) throw new Error("reserved proxy name");
+          } else {
+            this.attachments.push(attachment);
+            mcpServers.push(...attachment.mcpServers);
+            this.documents = docs;
+          }
+        }
+      } catch {
+        if (!this.closed) repo.appendEventLog({
+          sessionId: record.id, kind: "mcp:error", summary: "项目规则或技能加载失败，请检查项目配置。",
+        });
+      }
+    }
 
     const onColdRestart =
       coldRestartHandlers.length > 0

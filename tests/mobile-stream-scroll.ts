@@ -35,8 +35,15 @@ export async function exerciseStreamScroll(page: Page, distDir: string) {
     const badge = page.locator('[data-slot="tele-tool-activity"]');
     await badge.waitFor();
     const replies = page.locator('[data-role="assistant"]');
+    const visibleCarets = () => replies.locator(".tele-streamdown :is(p,h2,li)").evaluateAll(nodes =>
+      nodes.filter(node => {
+        const style = getComputedStyle(node, "::after");
+        return style.content.includes("▋") && Number(style.opacity) > 0;
+      }).map(node => node.textContent),
+    );
     const previous = replies.filter({ hasText: "上轮建议" });
     await previous.waitFor();
+    assert.deepEqual(await visibleCarets(), [], "Tool activity and history should have no text caret");
     const copy = (reply: typeof previous, name: string) => reply.getByRole("button", { name, exact: true });
     assert(await copy(previous, "复制文字").isVisible(), "Previous reply lost its copy button while tools ran");
     assert.equal(await copy(replies.last(), "复制文字").count(), 0);
@@ -53,7 +60,7 @@ export async function exerciseStreamScroll(page: Page, distDir: string) {
     const settledTools = tools.map(tool => ({ ...tool, status: "completed" }));
     const toolSegments = tools.map(tool => ({ type: "tool" as const, id: "seg-" + tool.id, toolCallId: tool.id }));
     let answer = "";
-    function append(chunk: string) {
+    function append(chunk: string, phase: "answering" | "tooling" = "answering") {
       answer += chunk;
       h.container.eventBus.emit({
         type: "turn.delta",
@@ -62,11 +69,11 @@ export async function exerciseStreamScroll(page: Page, distDir: string) {
           turnId: "scroll-test",
           startedAt,
           userPrompt: "滚动验收",
-          phase: "answering",
+          phase,
           elapsedSec: 1,
           thoughtText: "",
           thoughtLength: 0,
-          toolCount: settledTools.length, tools: settledTools,
+          toolCount: settledTools.length, tools: phase === "tooling" ? tools : settledTools,
           answerMarkdown: answer,
           answerLength: answer.length,
           answerPreview: answer.slice(-80),
@@ -76,12 +83,23 @@ export async function exerciseStreamScroll(page: Page, distDir: string) {
     }
     append("**当前回复**");
     await page.getByText("当前回复", { exact: true }).waitFor();
+    assert.deepEqual(await visibleCarets(), ["当前回复"], "Only the live paragraph should have a caret");
     await copy(replies.last(), "复制 MD").tap();
     await page.waitForFunction(async () => (await navigator.clipboard.readText()) === "**当前回复**");
     await copy(previous, "复制 MD").tap();
     await page.waitForFunction(async () => (await navigator.clipboard.readText()) === "## 上轮建议");
     console.log("PASS mobile copy: previous reply during tools, separate live and history clipboard contents");
     const live = replies.last().locator(".tele-streamdown").last();
+    const animation = () => live.locator("p").last().evaluate(el => getComputedStyle(el, "::after").animationName);
+    assert.notEqual(await animation(), "none", "The caret should breathe between bursts");
+    // Some agents switch phase before sending a new chronological segment.
+    append("", "tooling");
+    await badge.filter({ hasText: "1 项执行中" }).waitFor();
+    await page.waitForFunction(() => {
+      const p = document.querySelector('[data-role="assistant"]:last-of-type .tele-streamdown p');
+      return p && Number(getComputedStyle(p, "::after").opacity) === 0;
+    });
+    assert.deepEqual(await visibleCarets(), []);
     const burst = "中文内容应该均匀出现".repeat(8);
     const sampleFrames = (suffix: string) => live.evaluate((el, target) => {
       const sizes = new Set<number>();
@@ -100,6 +118,7 @@ export async function exerciseStreamScroll(page: Page, distDir: string) {
     await live.and(page.locator("[data-samples]")).waitFor();
     const sizes = (await live.getAttribute("data-samples"))!.split(",").map(Number);
     assert(sizes.length >= 3, "Live text bypassed pacing: " + sizes);
+    assert.deepEqual(await visibleCarets(), ["当前回复" + burst]);
     assert.equal(await live.locator("[data-sd-animate]").count(), 0, "Avoid double animation");
     await page.emulateMedia({ reducedMotion: "reduce" });
     const instant = "减少动效".repeat(12);
@@ -107,7 +126,13 @@ export async function exerciseStreamScroll(page: Page, distDir: string) {
     append(instant);
     await live.and(page.locator("[data-samples]")).waitFor();
     assert.equal((await live.getAttribute("data-samples"))!.split(",").length, 2);
+    assert.equal(await animation(), "none");
+    assert.deepEqual(await visibleCarets(), ["当前回复" + burst + instant]);
     await page.emulateMedia({ reducedMotion: "no-preference" });
+    append("\n\n- 第一点\n- 第二点");
+    await live.locator("li").filter({ hasText: "第二点" }).waitFor();
+    assert.deepEqual(await visibleCarets(), ["第二点"]);
+    console.log("PASS mobile caret: live text, tool pause, history, reduced motion and list tail");
     console.log("PASS mobile pacing: intermediate text frames, single animation, reduced motion");
     append("\n\n首段正文\n\n" + "这是正在生成的段落。\n\n".repeat(36) + "第一批结束");
     await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);

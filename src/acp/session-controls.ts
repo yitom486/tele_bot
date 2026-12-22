@@ -43,7 +43,7 @@ export class AcpSessionControls {
     if (entry.activeTurnSink || entry.compaction) {
       return { ok: false, error: { code: "INVALID_STATE", message: "会话正在生成或压缩中，请稍后再试。" } };
     }
-    if (!entry.capabilities?.supportsCompact) {
+    if (!openRes.value.capabilities.supportsCompact) {
       return {
         ok: false,
         error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持主动压缩上下文 (compact)" },
@@ -62,7 +62,7 @@ export class AcpSessionControls {
     }
     entry.lastActivityAt = Date.now();
     const compactOpts =
-      options?.instructions && entry.capabilities.supportsCompactionInstructions
+      options?.instructions && openRes.value.capabilities.supportsCompactionInstructions
         ? { instructions: options.instructions }
         : undefined;
     // Leave time for connecting and relaying a response within the gateway's 120s deadline.
@@ -108,7 +108,7 @@ export class AcpSessionControls {
     if (!entry?.handle) {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
     }
-    if (!entry.capabilities?.supportsRewind) {
+    if (!openRes.value.capabilities.supportsRewind) {
       return {
         ok: false,
         error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持回退轮次 (rewind)" },
@@ -153,7 +153,7 @@ export class AcpSessionControls {
     if (!entry?.handle) {
       return { ok: false, error: { code: "ACP_NOT_CONNECTED", message: "会话句柄不可用" } };
     }
-    if (!entry.capabilities?.supportsFork) {
+    if (!openRes.value.capabilities.supportsFork) {
       return {
         ok: false,
         error: { code: "ACP_UNSUPPORTED", message: "当前运行时不支持会话分叉 (fork)" },

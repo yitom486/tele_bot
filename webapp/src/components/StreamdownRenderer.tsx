@@ -22,6 +22,7 @@ import {
 } from "@/lib/mermaid-config";
 import { useMediaDownload } from "@/hooks/use-media-download";
 import { haptic } from "@/lib/platform";
+import { useTheme } from "@/lib/theme";
 import { ReaderWorkspaceContext } from "./turn-reader/ReaderWorkspaceContext";
 import { CitationContext, ReaderFileLink, ReferencedWorkspaceFilesBar } from "./ReaderFiles";
 import { useSmoothStreamText } from "@/hooks/use-smooth-stream-text";
@@ -336,6 +337,7 @@ const MermaidExportControl: FC<{
 export interface StreamdownRendererProps {
   markdown: string;
   isStreaming?: boolean;
+  showCaret?: boolean;
   className?: string;
   workspaceRoot?: string;
 }
@@ -343,6 +345,7 @@ export interface StreamdownRendererProps {
 export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function StreamdownRenderer({
   markdown,
   isStreaming: receiving = false,
+  showCaret = false,
   className,
   workspaceRoot: workspaceRootProp,
 }) {
@@ -352,20 +355,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
   const [mounts, setMounts] = useState<MermaidMountTarget[]>([]);
   const [, setPluginEpoch] = useState(0);
   const normalize = useMemo(() => createStreamdownMarkdownNormalizer(resolvedWorkspaceRoot), [resolvedWorkspaceRoot]);
-  const [isDark, setIsDark] = useState(() =>
-    typeof document !== "undefined" ? document.documentElement.classList.contains("dark") : true,
-  );
-
-  useEffect(() => {
-    const updateTheme = () => {
-      setIsDark(document.documentElement.classList.contains("dark"));
-    };
-    const obs = new MutationObserver(updateTheme);
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => {
-      obs.disconnect();
-    };
-  }, []);
+  const { isDark } = useTheme();
 
   const smoothMarkdown = useSmoothStreamText(markdown, receiving);
   // Keep attachments and incomplete Markdown in streaming mode until the last visible frame.
@@ -510,8 +500,9 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
     everStreamedRef.current = true;
   }
 
+  const caret = showCaret ? (smoothMarkdown === markdown ? "waiting" : "writing") : undefined;
   return (
-    <div ref={wrapperRef} className="tele-streamdown min-w-0 max-w-full">
+    <div ref={wrapperRef} className="tele-streamdown min-w-0 max-w-full" data-caret={caret}>
       <ReaderImageContext.Provider value={imageContext}>
         <CitationContext.Provider value={citations.files}>
           <Streamdown
@@ -519,7 +510,7 @@ export const StreamdownRenderer: FC<StreamdownRendererProps> = memo(function Str
             isAnimating={isStreaming}
             animated={false}
             components={streamdownComponents}
-            caret={undefined}
+            caret={caret ? "block" : undefined}
             parseIncompleteMarkdown={isStreaming}
             plugins={activePlugins}
             rehypePlugins={streamdownRehypePlugins}

@@ -1,4 +1,5 @@
 import { formatToolActivity, summarizeTools } from "@shared/tool-activity";
+import { projectInvocation } from "@shared/project-config";
 import { useContext, useEffect, useRef, type FC, type MutableRefObject } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { AlertCircle, ImageOff, ListPlus, Loader2, Sparkles, Zap } from "lucide-react";
@@ -155,7 +156,7 @@ export const ComposerDraftBridge: FC<{
       store.clearComposerDraft(sessionId);
       store.clearComposerAttachments(sessionId);
       void composer.reset();
-      void onBusySubmit(mode, text.trim(), ids)
+      void onBusySubmit(projectInvocation(text) ? "follow_up" : mode, text.trim(), ids)
         .then(async (ok) => {
           if (ok) return;
           // Keep edits made while the request was in flight, even after a tab switch.
@@ -305,6 +306,7 @@ export const StableComposerBusyActions: FC = () => {
     s.composer.attachments.some((a) => a.status?.type === "running"),
   );
   const supportsNativeSteer = Boolean(view?.capabilities.supportsNativeSteer);
+  const projectCommand = useAuiState(s => !!projectInvocation(s.composer.text));
   const hasFailedAttachment = useAuiState((s) =>
     s.composer.attachments.some((a) => a.status?.type === "incomplete"),
   );
@@ -336,9 +338,9 @@ export const StableComposerBusyActions: FC = () => {
         type="button"
         size="sm"
         variant="outline"
-        disabled={disabled}
+        disabled={disabled || projectCommand}
         title={
-          hasUploadingAttachment
+          projectCommand ? "项目命令需要独立执行，请排队" : hasUploadingAttachment
             ? "附件正在上传，请等待上传完成后插队"
             : supportsNativeSteer
               ? "原地插队：向当前运行中的任务直接注入纠偏指令（不中断本轮）"

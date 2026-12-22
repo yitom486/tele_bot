@@ -1,6 +1,7 @@
 import { type PromptAudioInput, type PromptImageInput } from "../domain/models";
 import type { ExecuteTurnParams, SubmitPromptResult } from "../ports/inbound";
 import type { TurnAttachmentDto } from "../shared/contracts";
+import { projectInvocation } from "../shared/project-config";
 import { DurablePromptQueue } from "./durable-prompt-queue";
 import type { TurnServiceDeps } from "./turn-service";
 import type { TurnRegistry } from "./turn-registry";
@@ -44,6 +45,9 @@ export class PromptSubmission {
     // Validate & hydrate attachmentIds upfront so unresolved client IDs (e.g. "local-...")
     // fail fast with HTTP 400 instead of entering the queue and being silently dropped on dequeue.
     const runtimeView = this.deps.runtime.getRuntimeView(params.sessionId);
+    // Project commands must be validated and expanded by the host on their own turn.
+    const mode = params.whenBusy === "steer" && projectInvocation(params.promptText)
+      ? "follow_up" : params.whenBusy ?? "follow_up";
     const supportsImages = Boolean(runtimeView?.capabilities.supportsImages);
     const audioSupport = runtimeView?.capabilities.audioPromptSupport;
     let mergedAttachments: TurnAttachmentDto[] | undefined = params.attachments?.length
@@ -62,7 +66,7 @@ export class PromptSubmission {
 
     const isImmediateNativeSteer =
       this.registry.isSessionTurnRunning(params.sessionId) &&
-      (params.whenBusy ?? "follow_up") === "steer" &&
+      mode === "steer" &&
       Boolean(this.deps.runtime.steerPrompt) &&
       Boolean(runtimeView?.capabilities.supportsNativeSteer);
 
@@ -104,7 +108,7 @@ export class PromptSubmission {
 
     const slot = this.registry.slot(params.sessionId);
     if (slot) {
-      const busyMode = params.whenBusy ?? "follow_up";
+      const busyMode = mode;
       if (busyMode === "reject") {
         return {
           status: "rejected",

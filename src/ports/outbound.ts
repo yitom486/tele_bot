@@ -1,3 +1,4 @@
+import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import type { UploadAction, UploadReceipt } from "../shared/large-upload";
 import type { WebAuthRenewal } from "../shared/web-auth";
 import type {
@@ -198,6 +199,7 @@ export interface ListLocalSessionsPortResult {
 }
 
 export interface AgentRuntimePort {
+  projectConfig?(sessionId: string, change?: ProjectConfigChange): Promise<ProjectConfigResult>;
   readonly isExternalWorker?: boolean;
   connect?(): Promise<void>;
   listRecoverableTurns?(): Promise<RecoverableWorkerTurn[]>;
@@ -557,6 +559,7 @@ export interface McpProviderPort {
   readonly id: string;
   resolveForSession(
     ctx: SessionMcpContext,
+    signal?: AbortSignal,
   ): Promise<SessionMcpAttachment | null> | SessionMcpAttachment | null;
   disposeAll?(): Promise<void> | void;
 }

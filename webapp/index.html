@@ -37,13 +37,22 @@
             themeParams = sdkObj.themeParams;
           }
 
+          var storedTheme = "auto";
+          try {
+            var rawPref = window.localStorage.getItem("tele_bot:pref:theme:v1");
+            if (rawPref === "light" || rawPref === "dark" || rawPref === "auto") {
+              storedTheme = rawPref;
+            }
+          } catch (_e0) {}
+
           var root = document.documentElement;
+          root.dataset.themeMode = storedTheme;
           var setVar = function (name, val) {
             if (typeof val === "string" && val) {
               root.style.setProperty(name, val);
             }
           };
-          if (themeParams && typeof themeParams === "object") {
+          if (storedTheme === "auto" && themeParams && typeof themeParams === "object") {
             setVar("--tg-theme-bg-color", themeParams.bg_color);
             setVar("--tg-theme-text-color", themeParams.text_color);
             setVar("--tg-theme-hint-color", themeParams.hint_color);
@@ -51,25 +60,32 @@
           }
 
           var isDark = true;
-          var bgHex = themeParams && typeof themeParams.bg_color === "string" ? themeParams.bg_color : "";
-          var hexMatch = /^#?([0-9a-fA-F]{6})$/.exec(bgHex.replace(/\s+/g, ""));
-          if (hexMatch) {
-            var rgbInt = parseInt(hexMatch[1], 16);
-            var r = (rgbInt >> 16) & 255;
-            var g = (rgbInt >> 8) & 255;
-            var b = rgbInt & 255;
-            var luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-            isDark = luma < 0.5;
-          } else if (sdkObj && (sdkObj.colorScheme === "light" || sdkObj.colorScheme === "dark")) {
-            isDark = sdkObj.colorScheme === "dark";
-          } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+          if (storedTheme === "dark") {
+            isDark = true;
+          } else if (storedTheme === "light") {
             isDark = false;
+          } else {
+            var bgHex = themeParams && typeof themeParams.bg_color === "string" ? themeParams.bg_color : "";
+            var hexMatch = /^#?([0-9a-fA-F]{6})$/.exec(bgHex.replace(/\s+/g, ""));
+            if (hexMatch) {
+              var rgbInt = parseInt(hexMatch[1], 16);
+              var r = (rgbInt >> 16) & 255;
+              var g = (rgbInt >> 8) & 255;
+              var b = rgbInt & 255;
+              var luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+              isDark = luma < 0.5;
+            } else if (sdkObj && (sdkObj.colorScheme === "light" || sdkObj.colorScheme === "dark")) {
+              isDark = sdkObj.colorScheme === "dark";
+            } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+              isDark = false;
+            }
           }
           if (isDark) {
             root.classList.add("dark");
           } else {
             root.classList.remove("dark");
           }
+          root.style.colorScheme = isDark ? "dark" : "light";
 
           var sp = new URLSearchParams(location.search);
           if (!initData) initData = (sp.get("initData") || "").trim();
@@ -107,6 +123,16 @@
       html.dark body {
         background: var(--tg-theme-bg-color, #17212b);
         color: var(--tg-theme-text-color, #f1f5f9);
+      }
+      html[data-theme-mode="light"],
+      html[data-theme-mode="light"] body {
+        background: #ffffff;
+        color: #111827;
+      }
+      html[data-theme-mode="dark"],
+      html[data-theme-mode="dark"] body {
+        background: #17212b;
+        color: #f1f5f9;
       }
       .tb-boot {
         min-height: 100dvh;

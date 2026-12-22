@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useMemo, useState, type RefObject } from "react";
 import {
   ArrowLeft,
   Code2,
@@ -7,6 +7,7 @@ import {
   Eye,
   FileText,
   Image as ImageIcon,
+  Info,
   Loader2,
   MessageSquarePlus,
   Send,
@@ -16,6 +17,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   useWorkspaceFile,
   useWorkspaceFileRawBlob,
@@ -25,7 +27,7 @@ import { api } from "@/lib/api";
 import { useMediaDownload } from "@/hooks/use-media-download";
 import { haptic, mountPlatformBackButton } from "@/lib/platform";
 import { WorkspaceCodePreview } from "./WorkspaceCodePreview";
-import { workspacePreviewFormat } from "@/lib/workspace-preview";
+import { inspectHtmlPreview, workspacePreviewFormat } from "@/lib/workspace-preview";
 import { WorkspaceMarkdownPreview } from "./WorkspaceMarkdownPreview";
 
 interface WorkspaceFilePreviewProps {
@@ -86,16 +88,25 @@ function WorkspaceFileContents({
   const isMarkdownPath = format === "markdown";
 
   const [showSource, setShowSource] = useState(false);
+  const [htmlViewMode, setHtmlViewMode] = useState<"auto" | "preview" | "source">("auto");
   const [wrap, setWrap] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [exportBusy, setExportBusy] = useState<"download" | "chat" | null>(null);
 
-  const previewingHtml = isHtmlFile && !showSource;
   const previewingImage = isImageFile && !showSource;
-  const needTextQuery = !previewingHtml && !previewingImage;
+  const needHtmlRawQuery = isHtmlFile;
+  const htmlQuery = useWorkspaceFileRawText(sessionId, path, needHtmlRawQuery);
+  const htmlInspection = useMemo(
+    () => (isHtmlFile && htmlQuery.data !== undefined ? inspectHtmlPreview(htmlQuery.data) : null),
+    [isHtmlFile, htmlQuery.data],
+  );
+  const htmlAutoSource = isHtmlFile && htmlViewMode === "auto" && htmlInspection?.kind === "bundler_entry";
+  const htmlShowingSource =
+    isHtmlFile && (htmlViewMode === "source" || htmlAutoSource);
+  const previewingHtml = isHtmlFile && !htmlShowingSource;
+  const needTextQuery = !isHtmlFile && !previewingImage;
 
-  const query = useWorkspaceFile(sessionId, path, needTextQuery);
-  const htmlQuery = useWorkspaceFileRawText(sessionId, path, previewingHtml);
+  const query = useWorkspaceFile(sessionId, path, needTextQuery || (isHtmlFile && htmlShowingSource && htmlQuery.data === undefined));
   const imageQuery = useWorkspaceFileRawBlob(sessionId, path, previewingImage);
 
   const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
@@ -138,11 +149,14 @@ function WorkspaceFileContents({
     }
   };
 
+  const formatHtmlRefs = (refs: string[]) =>
+    refs.length <= 2 ? refs.join("、") : `${refs.slice(0, 2).join("、")} 等 ${refs.length} 项`;
+
   if (previewingHtml) {
     return (
       <>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 sm:px-4">
-          <Button variant="ghost" size="sm" className="h-9 gap-1" onClick={() => setShowSource(true)}>
+          <Button variant="ghost" size="sm" className="h-9 gap-1" onClick={() => setHtmlViewMode("source")}>
             <Code2 /> 查看源码
           </Button>
           <Button
@@ -182,19 +196,42 @@ function WorkspaceFileContents({
             </p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={() => void htmlQuery.refetch()}>重试</Button>
-              <Button size="sm" variant="outline" onClick={() => setShowSource(true)}>查看源码</Button>
+              <Button size="sm" variant="outline" onClick={() => setHtmlViewMode("source")}>查看源码</Button>
             </div>
           </div>
         ) : (
-          <div className="min-h-0 flex-1 overflow-hidden bg-white pb-[max(0px,var(--tg-effective-bottom-inset,0px),env(safe-area-inset-bottom))]">
-            <iframe
-              title={path}
-              sandbox="allow-scripts"
-              referrerPolicy="no-referrer"
-              srcDoc={htmlQuery.data}
-              className="h-full w-full border-0 bg-white"
-            />
-          </div>
+          <>
+            {htmlInspection && htmlInspection.kind !== "standalone" && (
+              <div
+                role="status"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Info className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    沙箱仅渲染单文件 HTML，未加载本地资源（{formatHtmlRefs(htmlInspection.refs)}）
+                  </span>
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 shrink-0 px-2 text-xs"
+                  onClick={() => setHtmlViewMode("source")}
+                >
+                  查看源码
+                </Button>
+              </div>
+            )}
+            <div className="min-h-0 flex-1 overflow-hidden bg-white pb-[max(0px,var(--tg-effective-bottom-inset,0px),env(safe-area-inset-bottom))]">
+              <iframe
+                title={path}
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                srcDoc={htmlQuery.data}
+                className="h-full w-full border-0 bg-white"
+              />
+            </div>
+          </>
         )}
       </>
     );
@@ -259,9 +296,18 @@ function WorkspaceFileContents({
     );
   }
 
-  const file = query.data;
-  if (query.isLoading) return <p className="p-5 text-muted-foreground" role="status">正在读取文件…</p>;
-  if (query.isError || !file) {
+  const file =
+    isHtmlFile && htmlQuery.data !== undefined
+      ? {
+          relPath: path,
+          language: "html",
+          content: htmlQuery.data,
+          truncated: false,
+          isBinary: false,
+        }
+      : query.data;
+  if (!file && query.isLoading) return <p className="p-5 text-muted-foreground" role="status">正在读取文件…</p>;
+  if (!file || (!isHtmlFile && query.isError)) {
     return (
       <div className="space-y-3 p-5">
         <p className="text-muted-foreground" role="alert">无法读取此文件。它可能已移动或不在工作区内。</p>
@@ -310,7 +356,7 @@ function WorkspaceFileContents({
     <>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 sm:px-4">
         {isHtmlFile && (
-          <Button variant="ghost" size="sm" className="h-9 gap-1" onClick={() => setShowSource(false)}>
+          <Button variant="ghost" size="sm" className="h-9 gap-1" onClick={() => setHtmlViewMode("preview")}>
             <Eye /> 页面预览
           </Button>
         )}
@@ -368,13 +414,39 @@ function WorkspaceFileContents({
         {file.truncated && <Badge variant="outline">已截断预览</Badge>}
         <span className="text-xs text-muted-foreground" role="status">{statusMsg}</span>
       </div>
-      <div tabIndex={0} aria-label={readingMarkdown ? "文档内容" : "源码内容"}
-        className="min-h-0 flex-1 overflow-auto overscroll-contain pb-[max(0.5rem,var(--tg-effective-bottom-inset,0px),env(safe-area-inset-bottom))] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      {htmlAutoSource && htmlInspection?.kind === "bundler_entry" && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-800 dark:text-sky-200"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Info className="size-3.5 shrink-0" />
+            <span className="truncate">
+              检测到源码入口（{formatHtmlRefs(htmlInspection.refs)}），沙箱无法编译执行，已默认展示源码
+            </span>
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 shrink-0 px-2 text-xs"
+            onClick={() => setHtmlViewMode("preview")}
+          >
+            页面预览
+          </Button>
+        </div>
+      )}
+      <ScrollArea
+        orientation={readingMarkdown || wrap ? "vertical" : "both"}
+        className="min-h-0 flex-1"
+        viewportClassName="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        viewportProps={{ "aria-label": readingMarkdown ? "文档内容" : "源码内容" }}
       >
-        {readingMarkdown
-          ? <WorkspaceMarkdownPreview content={file.content} path={file.relPath} fragment={fragment} onOpenFile={onOpenFile} />
-          : <WorkspaceCodePreview content={file.content} language={markdown ? "markdown" : file.language} wrap={wrap} />}
-      </div>
+        <div className="pb-[max(0.5rem,var(--tg-effective-bottom-inset,0px),env(safe-area-inset-bottom))]">
+          {readingMarkdown
+            ? <WorkspaceMarkdownPreview sessionId={sessionId} content={file.content} path={file.relPath} fragment={fragment} onOpenFile={onOpenFile} />
+            : <WorkspaceCodePreview content={file.content} language={markdown ? "markdown" : file.language} wrap={wrap} />}
+        </div>
+      </ScrollArea>
     </>
   );
 }

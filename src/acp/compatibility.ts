@@ -227,6 +227,23 @@ export function mergeSessionModesIntoConfigOptions(
   ];
 }
 
+export function withSessionControls(
+  capabilities: RuntimeCapabilities,
+  controls: AcpSessionHandle["controls"] | undefined,
+): RuntimeCapabilities {
+  if (!controls) return capabilities;
+  return {
+    ...capabilities,
+    steering: controls.steering,
+    supportsNativeSteer: controls.steering === "inject",
+    supportsCompact: !!controls.compact,
+    supportsCompactionInstructions: controls.compact === "instructions",
+    // Our rewind action sends a turn count. File checkpoints need a message ID.
+    supportsRewind: controls.rewind === "conversation",
+    supportsFork: !!controls.fork,
+  };
+}
+
 export function probeRuntimeCapabilities(params: {
   runtimeId: string;
   initResponse: AgentInitializeResponse | null;

@@ -1,3 +1,4 @@
+import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import { join } from "node:path";
 import type { Socket } from "bun";
 import type { AcpAvailableCommand, AcpConfigOption } from "@yitom/acp-client";
@@ -838,6 +839,10 @@ export class RemoteAcpRuntimeAdapter implements AgentRuntimePort {
     if (this.socket) {
       void this.call("ensureInitialAutoTitle", { sessionId, promptText }).catch(() => undefined);
     }
+  }
+
+  projectConfig(sessionId: string, change?: ProjectConfigChange): Promise<ProjectConfigResult> {
+    return this.call<ProjectConfigResult>("projectConfig", { sessionId, change });
   }
 
   async refreshQuota(sessionId: string): Promise<QuotaInfoDto | null> {

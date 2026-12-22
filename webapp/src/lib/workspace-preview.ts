@@ -1,10 +1,97 @@
+const CODE_EXT_RE =
+  /\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|c|cc|cpp|cxx|h|hpp|cs|rb|php|sh|bash|zsh|fish|ps1|sql|css|scss|sass|less|vue|svelte|astro|toml|ini|cfg|conf|env|graphql|gql|proto|diff|patch|lua|r|swift|dart|exs?|scala|zig|nix|dockerfile|makefile|gitignore|npmrc|editorconfig|example)$/i;
+
+const CODE_BASENAME_RE =
+  /^(?:Dockerfile|Makefile|Justfile|Caddyfile|Procfile|Gemfile|Rakefile|\.gitignore|\.dockerignore|\.env(?:\.[a-z0-9._-]+)?)$/i;
+
 /** Preview offers are based on the formats supported by the workspace viewer. */
 export function workspacePreviewFormat(path: string) {
   if (/\.html?$/i.test(path)) return "html";
   if (/\.(?:png|jpe?g|webp|gif|svg)$/i.test(path)) return "image";
   if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) return "markdown";
   if (/\.(?:txt|csv|json|ya?ml|log|xml)$/i.test(path)) return "text";
+  const baseName = path.split("/").pop() ?? path;
+  if (CODE_EXT_RE.test(baseName) || CODE_BASENAME_RE.test(baseName)) return "code";
   return null;
+}
+
+let previewReturnFocusEl: HTMLElement | null = null;
+
+export function setPreviewReturnFocus(el: HTMLElement | null) {
+  previewReturnFocusEl = el;
+}
+
+export function getPreviewReturnFocus(): HTMLElement | null {
+  return previewReturnFocusEl?.isConnected ? previewReturnFocusEl : null;
+}
+
+export type HtmlPreviewInspection =
+  | { kind: "standalone"; refs: [] }
+  | { kind: "local_assets"; refs: string[] }
+  | { kind: "bundler_entry"; refs: string[] };
+
+const BUNDLER_SOURCE_EXT_RE = /\.(?:[cm]?tsx?|jsx|vue|svelte|astro)(?:[?#]|$)/i;
+const EXTERNAL_URL_RE = /^(?:https?:|\/\/|data:|blob:|mailto:|javascript:|#)/i;
+
+function readTagAttr(attrs: string, name: string): string | null {
+  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + "`" + `]+))`, "i");
+  const m = re.exec(attrs);
+  const raw = m?.[1] ?? m?.[2] ?? m?.[3];
+  return raw ? raw.trim() : null;
+}
+
+/**
+ * Inspects an HTML document to detect local external scripts/stylesheets that cannot
+ * load inside an isolated srcDoc sandbox iframe (such as Vite/SPA source entrypoints).
+ */
+export function inspectHtmlPreview(html: string): HtmlPreviewInspection {
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, "");
+  const bundlerRefs: string[] = [];
+  const localAssetRefs: string[] = [];
+  const seen = new Set<string>();
+
+  const record = (ref: string, isBundler: boolean) => {
+    if (!ref || EXTERNAL_URL_RE.test(ref) || seen.has(ref)) return;
+    seen.add(ref);
+    if (isBundler) {
+      bundlerRefs.push(ref);
+    } else {
+      localAssetRefs.push(ref);
+    }
+  };
+
+  // Scan <script ...> opening tags while skipping inline script bodies.
+  const scriptTagRe = /<script\b([^>]*)>[\s\S]*?<\/script\s*>|<script\b([^>]*)\/?>/gi;
+  let scrubbed = withoutComments.replace(scriptTagRe, (_full, attrs1: string | undefined, attrs2: string | undefined) => {
+    const attrs = attrs1 ?? attrs2 ?? "";
+    const src = readTagAttr(attrs, "src");
+    if (src) {
+      record(src, BUNDLER_SOURCE_EXT_RE.test(src));
+    }
+    return "";
+  });
+
+  // Skip <style> bodies before scanning <link> tags.
+  scrubbed = scrubbed.replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "");
+
+  const linkTagRe = /<link\b([^>]*)\/?>/gi;
+  for (const match of scrubbed.matchAll(linkTagRe)) {
+    const attrs = match[1] ?? "";
+    const rel = (readTagAttr(attrs, "rel") ?? "").toLowerCase();
+    const href = readTagAttr(attrs, "href");
+    if (!href) continue;
+    if (/\b(?:stylesheet|modulepreload|preload)\b/.test(rel)) {
+      record(href, false);
+    }
+  }
+
+  if (bundlerRefs.length > 0) {
+    return { kind: "bundler_entry", refs: bundlerRefs };
+  }
+  if (localAssetRefs.length > 0) {
+    return { kind: "local_assets", refs: localAssetRefs };
+  }
+  return { kind: "standalone", refs: [] };
 }
 
 type WorkspaceMarkdownLink =

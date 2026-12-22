@@ -267,9 +267,23 @@ export interface RuntimeEntryDto {
   verifiedVersions?: string[];
 }
 
+/** Model call accounting is separate from current context window occupancy. */
+export interface TurnSpendDto {
+  accounting: "turn_cumulative" | "snapshot";
+  uncachedInputTokens: number;
+  cachedReadTokens: number;
+  cachedWriteTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  reasoningIncludedInOutput: boolean;
+  stepCount?: number;
+  costUsd?: number;
+}
+
 export interface ContextUsageDto {
   used: number;
   size?: number;
+  turnSpend?: TurnSpendDto;
   promptTokens?: number;
   inputTokens?: number;
   outputTokens?: number;

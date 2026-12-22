@@ -1,4 +1,5 @@
 import type { TurnAttachmentDto } from "../../shared/contracts";
+import { projectInvocation } from "../../shared/project-config";
 import { saveWorkspaceAttachment } from "../../webapp/workspace-fs";
 import { sendRichMessageSafe } from "../bot-api-10";
 import { buildRuntimePickerKeyboard } from "../commands/pickers";
@@ -119,7 +120,7 @@ export function registerMessageHandlers(hctx: TelegramHandlerContext): void {
       }
     }
 
-    if (text.startsWith("/")) {
+    if (text.startsWith("/") && !projectInvocation(text)) {
       return;
     }
 

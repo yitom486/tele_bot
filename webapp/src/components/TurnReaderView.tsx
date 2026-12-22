@@ -400,6 +400,7 @@ export function TurnReaderView({
                 components={THREAD_COMPONENTS}
                 autoFocus={false}
                 scrollerKey={sessionId}
+                isActive={isActive}
                 scrollToBottomSignal={scrollToBottomSignal}
                 onComposerTextChange={handleComposerTextChange}
                 onBusyEnter={handleBusyEnter}

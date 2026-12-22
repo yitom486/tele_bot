@@ -1,3 +1,6 @@
+import { hostToolPressure } from "./session-memory";
+import { ProjectMcp } from "../mcp/project-mcp";
+import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import { SessionEvents } from "./session-events";
 import { SessionConnection } from "./session-connection";
 import { SessionHealth } from "./session-health";
@@ -30,6 +33,7 @@ import {
   getRuntimeModelVariantFamilies,
   logoutCompat,
   probeQuotaCompat,
+  withSessionControls,
   type RuntimeCapabilities,
 } from "./compatibility";
 import { resolveRuntimeInfo } from "./runtime-catalog";
@@ -72,6 +76,7 @@ function parseCachedCommands(raw?: string | null): AcpAvailableCommand[] {
 const DEFAULT_ACP_CLIENT_FACTORY: AcpClientFactory = (opts) => new AcpClient(opts);
 
 export class SessionManager {
+  private readonly projects: ProjectMcp;
   private readonly managed = new Map<string, ManagedSession>();
   private readonly runtimeCommandsCache = new Map<string, AcpAvailableCommand[]>();
   private disposed = false;
@@ -90,6 +95,7 @@ export class SessionManager {
     mcpProviders: readonly McpProviderPort[] = [],
     quotaProbe: QuotaProbe = probeQuotaCompat,
   ) {
+    this.projects = new ProjectMcp(config, hostToolPressure);
     this.discovery = new SessionDiscovery(
       config,
       clientFactory,
@@ -107,6 +113,7 @@ export class SessionManager {
       listener,
       clientFactory,
       mcpProviders,
+      projectProvider: this.projects,
       quotaProbe,
       events,
       isDisposed,
@@ -234,13 +241,17 @@ export class SessionManager {
       entry.handle && entry.client?.isConnected
         ? entry.client.capabilitiesFor?.(entry.handle.sessionId)
         : undefined;
-    const capabilities: RuntimeCapabilities = liveSessionCaps?.audioPromptSupport
+    const capabilities = withSessionControls(
+      baseCapabilities,
+      entry.client?.isConnected ? entry.handle?.controls : undefined,
+    );
+    const liveCapabilities: RuntimeCapabilities = liveSessionCaps?.audioPromptSupport
       ? {
-          ...baseCapabilities,
+          ...capabilities,
           supportsAudio: liveSessionCaps.audioPromptSupport === "supported",
           audioPromptSupport: liveSessionCaps.audioPromptSupport,
         }
-      : baseCapabilities;
+      : capabilities;
 
     const meta = extractSessionMeta(entry.configOptions);
 
@@ -254,7 +265,7 @@ export class SessionManager {
             ? entry.client.currentStatus
             : "idle",
       isTurnRunning: entry.activeTurnSink !== null,
-      capabilities,
+      capabilities: liveCapabilities,
       configOptions: entry.configOptions,
       meta,
       availableCommands: entry.availableCommands,
@@ -445,6 +456,27 @@ export class SessionManager {
     return res;
   }
 
+  async projectConfig(sessionId: string, change?: ProjectConfigChange): Promise<ProjectConfigResult> {
+    const session = this.repo.getSessionById(sessionId);
+    if (this.disposed || !session || session.archived) return { ok: false, error: "会话不可用" };
+    const busy = () => {
+      const entry = this.managed.get(sessionId);
+      const current = this.repo.getSessionById(sessionId);
+      return Boolean(this.disposed || !current || current.archived ||
+        current.workspaceRoot !== session.workspaceRoot || current.ownerPrincipalId !== session.ownerPrincipalId ||
+        current.runtimeId !== session.runtimeId || this.repo.peekPendingPrompt(sessionId) ||
+        entry?.connectLock || entry?.activeTurnSink || entry?.compaction || entry?.authRequests ||
+        entry?.pendingPermissions.size || entry?.pendingElicitations.size);
+    };
+    try {
+      return await this.projects.inspect(session, change, busy,
+        () => this.disconnectSession(sessionId, "manual reconnect", { keepProcessWarm: false }),
+        () => this.managed.get(sessionId)?.resources?.documents);
+    } catch {
+      return { ok: false, error: "项目目录不可用或超出允许范围。" };
+    }
+  }
+
   async reconnectSession(sessionId: string): Promise<Result<SessionRuntimeView, AppError>> {
     await this.disconnectSession(sessionId, "manual reconnect");
     return this.openOrRestoreSession(sessionId);
@@ -502,6 +534,7 @@ export class SessionManager {
       }
     }
     await this.disconnectSession(sessionId, "archived");
+    this.projects.forget(sessionId);
     this.repo.archiveSessionRecord(sessionId);
     this.managed.delete(sessionId);
   }

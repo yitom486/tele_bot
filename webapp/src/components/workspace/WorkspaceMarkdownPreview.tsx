@@ -1,11 +1,40 @@
-import { isValidElement, useCallback, useEffect, useMemo, useRef } from "react";
+import { isValidElement, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useInView } from "motion/react";
 import { parseMarkdown } from "@tanstack/markdown/parser";
 import { Markdown, type MarkdownComponents } from "@tanstack/markdown/react";
 import { WorkspaceCodePreview } from "./WorkspaceCodePreview";
-import { resolveWorkspaceMarkdownLink } from "@/lib/workspace-preview";
+import { resolveWorkspaceMarkdownLink, workspacePreviewFormat } from "@/lib/workspace-preview";
+import { normalizeWorkspaceMath } from "@/lib/markdown-preprocess";
+import { workspaceMath } from "@/lib/workspace-math";
+import { useWorkspaceFileRawBlob } from "@/hooks/use-queries";
+import { useFileSrc } from "@/hooks/use-attachment-src";
+
+const Diagram = lazy(() => import("./WorkspaceDiagram").catch(() => ({
+  default: ({ source }: { source: string }) => <pre className="overflow-auto">{source}</pre>,
+})));
+const Formula = lazy(() => import("./WorkspaceFormula").catch(() => ({
+  default: ({ formula }: { formula: string }) => <span>{formula}</span>,
+})));
+
+function DocumentImage({ sessionId, path, alt }: { sessionId: string; path: string; alt: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const visible = useInView(ref, { once: true, margin: "480px 0px" });
+  const raw = useWorkspaceFileRawBlob(sessionId, path, visible, !/\.svg$/i.test(path));
+  const blob = raw.data?.blob;
+  const src = useFileSrc(blob?.type.startsWith("image/") ? blob : undefined);
+  const [failed, setFailed] = useState(false);
+  return (
+    <span ref={ref} className="inline-block max-w-full align-middle">
+      {failed || raw.isError || (blob && !blob.type.startsWith("image/"))
+        ? <span className="text-muted-foreground">{alt} · 图片读取失败</span>
+        : src ? <img src={src} alt={alt} onError={() => setFailed(true)} className="h-auto max-w-full rounded-md" />
+          : <span className="block min-h-8 text-muted-foreground">{alt}</span>}
+    </span>
+  );
+}
 
 const markdownClasses = [
-  "mx-auto max-w-3xl break-words px-4 py-5 text-sm leading-7 sm:px-7",
+  "mx-auto w-full max-w-3xl [overflow-wrap:anywhere] px-4 py-5 text-sm leading-7 sm:px-7",
   "[&_h1]:mb-4 [&_h1]:text-2xl [&_h1]:font-semibold",
   "[&_h2]:mt-7 [&_h2]:mb-2 [&_h2]:text-xl [&_h2]:font-semibold",
   "[&_h3]:mt-5 [&_h3]:text-base [&_h3]:font-semibold",
@@ -21,11 +50,13 @@ const markdownClasses = [
 ].join(" ");
 
 export function WorkspaceMarkdownPreview({
+  sessionId,
   content,
   path,
   fragment,
   onOpenFile,
 }: {
+  sessionId: string;
   content: string;
   path: string;
   fragment: string;
@@ -34,8 +65,9 @@ export function WorkspaceMarkdownPreview({
   const articleRef = useRef<HTMLElement>(null);
   const document = useMemo(() => {
     const used = new Set<string>();
-    return parseMarkdown(content, {
+    return parseMarkdown(normalizeWorkspaceMath(content), {
       allowHtml: false,
+      extensions: [workspaceMath],
       headingIds(text) {
         const base = text.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").trim().replace(/\s+/g, "-") || "section";
         let slug = base;
@@ -55,6 +87,9 @@ export function WorkspaceMarkdownPreview({
   }, [document, fragment, scrollToHeading]);
 
   const components = useMemo<MarkdownComponents>(() => ({
+    "workspace-formula"({ formula, display }: { formula: string; display: string }) {
+      return <Suspense fallback={<span>{formula}</span>}><Formula formula={formula} display={display} /></Suspense>;
+    },
     a({ href, children, title }) {
       const link = href ? resolveWorkspaceMarkdownLink(path, href) : null;
       if (!link) return <span>{children}</span>;
@@ -72,9 +107,14 @@ export function WorkspaceMarkdownPreview({
       );
     },
     img({ src, alt }) {
-      // Workspace file reads return text. Only HTTPS images can be loaded by this preview.
-      if (typeof src !== "string" || !/^https:\/\//i.test(src)) return alt ? <span>{alt}</span> : null;
-      return <img src={src} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" className="h-auto max-w-full rounded-md" />;
+      const link = typeof src === "string" && resolveWorkspaceMarkdownLink(path, src);
+      if (link && link.kind === "file" && workspacePreviewFormat(link.path) === "image") {
+        return <DocumentImage key={sessionId + ":" + link.path} sessionId={sessionId} path={link.path} alt={alt || link.path} />;
+      }
+      if (link && link.kind === "external" && link.href.startsWith("https://")) {
+        return <img src={link.href} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" className="h-auto max-w-full rounded-md" />;
+      }
+      return alt ? <span>{alt}</span> : null;
     },
     table({ children }) {
       return <div className="my-4 max-w-full overflow-x-auto"><table className="w-max min-w-full border-collapse">{children}</table></div>;
@@ -83,16 +123,31 @@ export function WorkspaceMarkdownPreview({
       if (!isValidElement<{ children?: unknown; className?: string }>(children) || typeof children.props.children !== "string") {
         return <pre className="my-4 overflow-auto rounded-md bg-muted p-3">{children}</pre>;
       }
+      const language = children.props.className?.replace(/^language-/, "") || "plaintext";
+      if (language.toLowerCase() === "math" && children.props.children.length <= 8192) {
+        return (
+          <Suspense fallback={<pre className="overflow-auto">{children.props.children}</pre>}>
+            <Formula formula={children.props.children} display="block" />
+          </Suspense>
+        );
+      }
+      if (language.toLowerCase() === "mermaid") {
+        return (
+          <Suspense fallback={<p className="text-muted-foreground">正在渲染 Mermaid 图表…</p>}>
+            <Diagram source={children.props.children} />
+          </Suspense>
+        );
+      }
       return (
         <div className="my-4 max-h-[24rem] max-w-full overflow-auto rounded-md border bg-muted/40">
           <WorkspaceCodePreview
             content={children.props.children}
-            language={children.props.className?.replace(/^language-/, "") || "plaintext"}
+            language={language}
           />
         </div>
       );
     },
-  }), [onOpenFile, path, scrollToHeading]);
+  }), [sessionId, onOpenFile, path, scrollToHeading]);
 
   return (
     <article ref={articleRef} className={markdownClasses}>

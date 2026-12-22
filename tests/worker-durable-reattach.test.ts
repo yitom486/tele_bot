@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AcpClientLike } from "../src/acp/session-manager";
@@ -79,6 +79,69 @@ function createTestConfig(rootDir: string, socketPath: string): AppConfig {
 }
 
 describe("Durable ACP Worker Daemon (gateway restart zero-interruption)", () => {
+  test("only the Worker reads project MCP definitions and injects approved rules outside saved prompts", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tele-project-worker-"));
+    const socketPath = join(tmp, "acp-worker.sock");
+    const dbPath = join(tmp, "data", "tele_bot.sqlite");
+    const config = createTestConfig(tmp, socketPath);
+    const acp = new FakeAcpController();
+    const gateway = createAppContainer({ config, dbPath });
+    const worker = new AcpWorkerServer({ config, socketPath, dbPath, acpClientFactory: acp.createFactory() });
+    try {
+      await worker.start();
+      await gateway.start();
+      const workspaceRoot = config.workspaces.defaultWorkspace;
+      const { id } = gateway.repo.createSessionRecord({
+        chatId: 1001, ownerUserId: 1001, threadId: 0, runtimeId: "antigravity-cli", workspaceRoot, title: "Project",
+      });
+      writeFileSync(join(workspaceRoot, "opencode.jsonc"),
+        '{"mcp":{"demo":{"type":"local","command":["example","secret-argument"]}}} // comment');
+      writeFileSync(join(workspaceRoot, "CLAUDE.md"), "private worker instructions");
+      mkdirSync(join(workspaceRoot, ".agents/workflows"), { recursive: true });
+      writeFileSync(join(workspaceRoot, ".agents/workflows/check.md"), "private worker workflow");
+      const report = await gateway.sessionService.projectConfig(id);
+      if (!report.ok) throw new Error(report.error);
+      expect(JSON.stringify(report)).not.toContain("secret-argument");
+      const server = report.report.servers[0]!;
+      expect(server.status).toBe("available");
+      const change = await gateway.sessionService.projectConfig(id, { id: server.id, enabled: true });
+      if (!change.ok) throw new Error(change.error);
+      expect(change.report.servers[0]?.status).toBe("approved");
+      const rule = change.report.resources.find(r => r.name === "CLAUDE.md");
+      if (!rule?.id) throw new Error("Missing rule");
+      const approved = await gateway.sessionService.projectConfig(id, { id: rule.id, enabled: true });
+      if (!approved.ok) throw new Error(approved.error);
+      expect(JSON.stringify(approved)).not.toContain("private worker instructions");
+      expect(approved.report.resources.find(r => r.id === rule.id)?.status).toBe("approved");
+      const revoked = await gateway.sessionService.projectConfig(id, { id: server.id, enabled: false });
+      if (!revoked.ok) throw new Error(revoked.error);
+      expect(revoked.report.resources.find(r => r.id === rule.id)?.status).toBe("approved");
+      const workflow = revoked.report.resources.find(r => r.command === "/p-flow-check");
+      if (!workflow?.id) throw new Error("Missing project workflow");
+      const enabled = await gateway.sessionService.projectConfig(id, { id: workflow.id, enabled: true });
+      expect(enabled.ok).toBe(true);
+      expect(JSON.stringify(enabled)).not.toContain("private worker workflow");
+      expect(acp.spawned).toHaveLength(0);
+      const submitted = await gateway.turnService.submitPrompt({ sessionId: id, promptText: "worker test" });
+      expect(submitted.status).toBe("started");
+      await waitUntil(() => gateway.turnService.listTurns(id).some(turn => turn.phase === "done"));
+      expect(acp.spawned[0]?.prompts[0]).toContain("private worker instructions");
+      const saved = JSON.stringify(gateway.turnService.listTurns(id));
+      expect(saved).toContain("worker test");
+      expect(saved).not.toContain("private worker instructions");
+      expect(acp.spawned[0]?.prompts[0]).not.toContain("private worker workflow");
+      await gateway.turnService.submitPrompt({ sessionId: id, promptText: "/p-flow-check test" });
+      await waitUntil(() => gateway.turnService.listTurns(id).filter(t => t.phase === "done").length === 2);
+      expect(acp.spawned[0]?.prompts[1]).toContain("private worker workflow");
+      expect(acp.spawned[0]?.prompts[1]).toContain("private worker instructions");
+      expect(gateway.turnService.listTurns(id)[0]?.userPrompt).toBe("/p-flow-check test");
+    } finally {
+      await gateway.stop();
+      await worker.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("waits for a late worker before marking turns interrupted or consuming the durable queue", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "tele-bot-late-worker-"));
     const socketPath = join(tmp, "acp-worker.sock");

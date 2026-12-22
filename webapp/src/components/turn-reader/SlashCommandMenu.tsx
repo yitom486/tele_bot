@@ -9,6 +9,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/lib/api";
 import { Loader2, Terminal } from "lucide-react";
 import { QuickComposerContext } from "@/components/turn-reader/QuickComposerContext";
 import { haptic } from "@/lib/platform";
@@ -47,7 +49,30 @@ export const SlashCommandMenu: FC = () => {
 
   const parsed = useMemo(() => parseSlashQuery(composerText), [composerText]);
   const serverCommands = view?.availableCommands ?? [];
-  const commands = serverCommands.length > 0 ? serverCommands : (cachedRuntimeCommands ?? []);
+  const project = useQuery({
+    queryKey: ["project-config", sessionId],
+    queryFn: () => api.projectConfig(sessionId!),
+    enabled: !!sessionId && !!parsed,
+    retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
+  // Project commands are authorized per session and must never enter the runtime cache.
+  const commands = useMemo(() => {
+    const runtime = serverCommands.length > 0 ? serverCommands : (cachedRuntimeCommands ?? []);
+    const local: AvailableCommandDto[] = [];
+    if (parsed && !project.isError) {
+      for (const row of project.data?.resources ?? []) {
+        if (!row.command || !["approved", "ready", "sent", "requested"].includes(row.status)) continue;
+        const name = row.command.slice(1);
+        if (runtime.some(c => c.name.replace(/^\/+/, "").toLowerCase() === name)) continue;
+        local.push({
+          name,
+          description: row.kind === "agent" ? "请求委派子智能体" : "执行项目工作流",
+          input: { hint: row.kind === "agent" ? "任务（必填）" : "补充说明（可选）" },
+        });
+      }
+    }
+    return [...runtime, ...local];
+  }, [serverCommands, cachedRuntimeCommands, parsed, project.data, project.isError]);
 
   // Persist freshly fetched runtime commands into Zustand localStorage cache for 0ms opens
   useEffect(() => {
@@ -73,7 +98,7 @@ export const SlashCommandMenu: FC = () => {
   // If user types "/" on an idle session that hasn't connected yet, lazily connect once to fetch ACP commands
   useEffect(() => {
     if (!parsed || !sessionId || !view) return;
-    if (commands.length > 0 || isConnectingCommands) return;
+    if (commands.length > 0 || isConnectingCommands || project.isFetching || parsed.query.toLowerCase().startsWith("p-")) return;
     if (view.connectionStatus !== "idle") return;
     if (requestedConnectSessionRef.current === sessionId) return;
     requestedConnectSessionRef.current = sessionId;
@@ -83,6 +108,7 @@ export const SlashCommandMenu: FC = () => {
     sessionId,
     view,
     commands.length,
+    project.isFetching,
     isConnectingCommands,
     onRequestConnectCommands,
   ]);
@@ -216,7 +242,7 @@ export const SlashCommandMenu: FC = () => {
                     : "flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left text-foreground/90 transition-colors hover:bg-accent/60"
                 }
               >
-                <span className="shrink-0 font-mono text-[12px] font-semibold text-primary">
+                <span className="max-w-[60%] shrink-0 break-all font-mono text-[12px] font-semibold text-primary">
                   /{cleanName}
                 </span>
                 <span className="min-w-0 flex-1 space-y-0.5">

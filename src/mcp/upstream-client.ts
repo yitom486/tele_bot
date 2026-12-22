@@ -120,13 +120,21 @@ function createBaseClient(): Client {
   });
 }
 
+interface ProjectConnection {
+  root: string;
+  signal?: AbortSignal;
+  timeout: number;
+}
+
 async function connectHttpWithSseFallback(
   url: URL,
   headers: Record<string, string>,
   mode: "http" | "sse",
+  project?: ProjectConnection,
 ): Promise<ConnectedUpstream> {
-  const requestInit: RequestInit | undefined =
-    Object.keys(headers).length > 0 ? { headers } : undefined;
+  const requestInit: RequestInit | undefined = project
+    ? { headers, redirect: "error" }
+    : Object.keys(headers).length ? { headers } : undefined;
 
   if (mode === "sse") {
     const client = createBaseClient();
@@ -146,7 +154,7 @@ async function connectHttpWithSseFallback(
     requestInit ? { requestInit } : undefined,
   );
   try {
-    await streamableClient.connect(streamableTransport);
+    await streamableClient.connect(streamableTransport, project);
     return {
       client: streamableClient,
       close: async () => {
@@ -155,6 +163,7 @@ async function connectHttpWithSseFallback(
     };
   } catch (streamableErr) {
     await streamableClient.close().catch(() => undefined);
+    if (project) throw streamableErr;
     const sseClient = createBaseClient();
     const sseTransport = new SSEClientTransport(url, requestInit ? { requestInit } : undefined);
     try {
@@ -172,7 +181,7 @@ async function connectHttpWithSseFallback(
   }
 }
 
-async function connectUpstreamDescriptor(descriptor: McpServerDescriptor): Promise<ConnectedUpstream> {
+async function connectUpstreamDescriptor(descriptor: McpServerDescriptor, project?: ProjectConnection): Promise<ConnectedUpstream> {
   const type = typeof descriptor.type === "string" ? descriptor.type : undefined;
   const urlString = typeof descriptor.url === "string" ? descriptor.url : undefined;
   const command = typeof descriptor.command === "string" ? descriptor.command : undefined;
@@ -183,24 +192,30 @@ async function connectUpstreamDescriptor(descriptor: McpServerDescriptor): Promi
     }
     const url = new URL(urlString);
     const headers = normalizeHttpHeaders(descriptor.headers);
-    return connectHttpWithSseFallback(url, headers, type === "sse" ? "sse" : "http");
+    return connectHttpWithSseFallback(url, headers, type === "sse" ? "sse" : "http", project);
   }
 
   if (type === "stdio" || (!type && command)) {
     if (!command) {
       throw new Error(`MCP stdio server "${descriptor.name}" is missing a valid command.`);
     }
-    const baseEnv = omitGatewaySecretEnv(process.env as Record<string, string | undefined>);
+    const baseEnv = project ? {} : omitGatewaySecretEnv(process.env as Record<string, string | undefined>);
     const configuredEnv = omitGatewaySecretEnv(normalizeEnvVars(descriptor.env));
     const mergedEnv = { ...baseEnv, ...configuredEnv };
     const transport = new StdioClientTransport({
       command,
+      cwd: project?.root,
       args: normalizeStringArgs(descriptor.args),
       env: mergedEnv,
-      stderr: "pipe",
+      stderr: project ? "ignore" : "pipe",
     });
     const client = createBaseClient();
-    await client.connect(transport);
+    try {
+      await client.connect(transport, project);
+    } catch (err) {
+      await transport.close().catch(() => undefined);
+      throw err;
+    }
     return {
       client,
       close: async () => {
@@ -219,6 +234,11 @@ async function connectUpstreamDescriptor(descriptor: McpServerDescriptor): Promi
  */
 export class UpstreamMcpPool {
   private readonly connections = new Map<string, Promise<ConnectedUpstream>>();
+  constructor(private readonly project?: ProjectConnection) {}
+
+  isConnected(descriptor: McpServerDescriptor): boolean {
+    return this.connections.has(descriptorCacheKey(descriptor));
+  }
 
   private getOrConnect(descriptor: McpServerDescriptor): Promise<ConnectedUpstream> {
     const key = descriptorCacheKey(descriptor);
@@ -227,17 +247,17 @@ export class UpstreamMcpPool {
       return existing;
     }
 
-    const pending = connectUpstreamDescriptor(descriptor)
+    const pending = connectUpstreamDescriptor(descriptor, this.project)
       .then((connected) => {
         const previousOnClose = connected.client.onclose;
         connected.client.onclose = () => {
-          this.connections.delete(key);
+          if (this.connections.get(key) === pending) this.connections.delete(key);
           previousOnClose?.();
         };
         return connected;
       })
       .catch((err) => {
-        this.connections.delete(key);
+        if (this.connections.get(key) === pending) this.connections.delete(key);
         throw err;
       });
 
@@ -267,7 +287,7 @@ export class UpstreamMcpPool {
           const discovered = await withTimeout(
             (async () => {
               const upstream = await this.getOrConnect(descriptor);
-              const { tools } = await upstream.client.listTools();
+              const { tools } = await upstream.client.listTools(undefined, this.project);
               return tools.map<UpstreamToolDefinition>((tool) => ({
                 serverName,
                 descriptor,
@@ -280,7 +300,7 @@ export class UpstreamMcpPool {
           );
           return { ok: true as const, tools: discovered };
         } catch (err) {
-          const reason = err instanceof Error ? err.message : String(err);
+          const reason = this.project ? "Project MCP unavailable" : err instanceof Error ? err.message : String(err);
           console.warn(`[mcp-upstream] discovery failed for "${serverName}": ${reason}`);
           await this.evictDescriptor(descriptor);
           return {
@@ -316,6 +336,9 @@ export class UpstreamMcpPool {
     args: Record<string, unknown>,
     options?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<CallToolResult> {
+    if (this.project && !this.isConnected(descriptor)) {
+      throw new Error("项目 MCP 已断开，请重新连接会话。");
+    }
     try {
       const upstream = await this.getOrConnect(descriptor);
       return await upstream.client.callTool(
@@ -330,6 +353,7 @@ export class UpstreamMcpPool {
       if (!options?.signal?.aborted) {
         await this.evictDescriptor(descriptor);
       }
+      if (this.project) throw new Error("项目 MCP 调用失败，请检查服务状态。");
       throw err;
     }
   }
@@ -339,6 +363,10 @@ export class UpstreamMcpPool {
     const pending = this.connections.get(key);
     this.connections.delete(key);
     if (!pending) return;
+    if (this.project) {
+      void pending.then(connected => connected.close()).catch(() => undefined);
+      return;
+    }
     try {
       const connected = await pending;
       await connected.close();

@@ -4,14 +4,18 @@ import {
   GitFork,
   KeyRound,
   Minimize2,
+  Monitor,
+  Moon,
   RefreshCw,
   RotateCcw,
   Shield,
   Sparkles,
   Square,
+  Sun,
   Target,
   Zap,
 } from "lucide-react";
+import { ProjectConfigCard } from "@/components/ProjectConfigCard";
 import { isAuthErrorMessage, RemoteAuthCard } from "@/components/RemoteAuthCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,6 +33,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { useSessionMutations, useSessionState } from "@/hooks/use-queries";
 import { haptic } from "@/lib/platform";
+import { setThemePreference, useTheme, type ThemePreference } from "@/lib/theme";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import {
   formatQuotaResetTime,
@@ -45,6 +50,7 @@ function formatTokens(n: number): string {
 export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
   const stateQuery = useSessionState(sessionId, false);
   const view = stateQuery.data;
+  const theme = useTheme();
   const [goalDraft, setGoalDraft] = useState("");
   const [authPanelOpen, setAuthPanelOpen] = useState<boolean | null>(null);
   const authRequired = view?.connectionStatus === "awaiting_auth" || isAuthErrorMessage(view?.lastError);
@@ -80,6 +86,8 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
     .toLowerCase()
     .includes("orchestrator");
 
+  const spend = view.contextUsage?.turnSpend;
+  const costUsd = spend?.costUsd ?? view.contextUsage?.costUsd;
   const ctxPct =
     view.contextUsage && view.contextUsage.size
       ? Math.min(100, Math.round((view.contextUsage.used / view.contextUsage.size) * 100))
@@ -161,6 +169,8 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
             />
           </CardContent>
         </Card>
+
+        <ProjectConfigCard key={sessionId} sessionId={sessionId} running={view.isTurnRunning} />
 
         {/* Model / Thinking / Mode */}
         <Card>
@@ -394,8 +404,20 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                     <div className="h-full bg-primary transition-all" style={{ width: `${ctxPct}%` }} />
                   </div>
                 )}
+                {spend && (
+                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted-foreground">
+                    <span>{spend.accounting === "turn_cumulative" ? "本轮累计" : "单步用量"}</span>
+                    <span>
+                      输入 {formatTokens(spend.uncachedInputTokens + spend.cachedReadTokens + spend.cachedWriteTokens)}
+                    </span>
+                    <span>输出 {formatTokens(spend.outputTokens)}</span>
+                    {!spend.reasoningIncludedInOutput && spend.reasoningTokens > 0 && (
+                      <span>另计推理 {formatTokens(spend.reasoningTokens)}</span>
+                    )}
+                  </div>
+                )}
                 {(typeof view.contextUsage.cachedReadTokens === "number" ||
-                  typeof view.contextUsage.costUsd === "number") && (
+                  typeof costUsd === "number") && (
                   <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
                     {typeof view.contextUsage.cachedReadTokens === "number" && (
                       <span>
@@ -406,8 +428,8 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
                           : ""}
                       </span>
                     )}
-                    {typeof view.contextUsage.costUsd === "number" && (
-                      <span>估算费用：${view.contextUsage.costUsd.toFixed(4)}</span>
+                    {typeof costUsd === "number" && (
+                      <span>估算费用：${costUsd.toFixed(4)}</span>
                     )}
                   </div>
                 )}
@@ -720,6 +742,54 @@ export function ControlsPanel({ sessionId }: { sessionId: string | null }) {
             {!view.quota && !view.contextUsage && (
               <div className="text-muted-foreground">暂未采集到上下文占用或配额数据</div>
             )}
+          </CardContent>
+        </Card>
+
+        {/* Appearance / Theme */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">界面外观</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2 text-xs">
+            <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1" role="radiogroup" aria-label="界面主题">
+              {(
+                [
+                  { id: "auto", label: "跟随系统", icon: Monitor },
+                  { id: "light", label: "浅色", icon: Sun },
+                  { id: "dark", label: "深色", icon: Moon },
+                ] satisfies Array<{ id: ThemePreference; label: string; icon: typeof Sun }>
+              ).map(({ id, label, icon: Icon }) => {
+                const active = theme.preference === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={(event) => {
+                      haptic("light");
+                      setThemePreference(id, {
+                        x: event.clientX,
+                        y: event.clientY,
+                        element: event.currentTarget,
+                      });
+                    }}
+                    className={`flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium cursor-pointer transition-[color,background-color,box-shadow] duration-150 ${
+                      active
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              当前显示：{theme.isDark ? "深色" : "浅色"}
+              {theme.preference === "auto" ? "（跟随 Telegram / 系统）" : "（手动固定）"}
+            </p>
           </CardContent>
         </Card>
       </div>

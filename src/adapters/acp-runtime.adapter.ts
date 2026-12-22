@@ -1,3 +1,4 @@
+import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import { checkRuntimeAvailability, listAllRuntimeEntries, resolveRuntimeInfo } from "../acp/runtime-catalog";
 import type { SessionManager } from "../acp/session-manager";
 import type { AppConfig } from "../config/schema";
@@ -174,6 +175,10 @@ export class AcpRuntimeAdapter implements AgentRuntimePort {
 
   ensureInitialAutoTitle(sessionId: string, promptText: string): void {
     this.sessionManager.ensureInitialAutoTitle(sessionId, promptText);
+  }
+
+  projectConfig(sessionId: string, change?: ProjectConfigChange): Promise<ProjectConfigResult> {
+    return this.sessionManager.projectConfig(sessionId, change);
   }
 
   refreshQuota(sessionId: string): Promise<QuotaInfoDto | null> {

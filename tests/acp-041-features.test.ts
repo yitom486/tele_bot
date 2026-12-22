@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sessionControls } from "@yitom/acp-client";
 import type { AcpAgentCapabilities, AcpClientOptions, AcpSessionHandle } from "@yitom/acp-client";
 import {
   applyModelVariantFamilies,
@@ -329,6 +330,7 @@ describe("@yitom/acp-client@0.4.1 integration", () => {
     const steerCalls: string[] = [];
     const compactCalls: Array<{ instructions?: string } | undefined> = [];
     const rewindCalls: Array<{ numTurns?: number; dryRun?: boolean } | undefined> = [];
+    let checkpoint: "turn" | "message" | undefined = "turn";
     let cancelCount = 0;
     let releasePrompt: (() => void) | null = null;
     let capturedCallbacks: AcpClientOptions["callbacks"] | undefined;
@@ -374,6 +376,9 @@ describe("@yitom/acp-client@0.4.1 integration", () => {
             ok: true,
             value: {
               sessionId: "acp-native-1",
+              get controls() {
+                return sessionControls(nativeCaps, checkpoint);
+              },
               restoreMethod: "new",
               configOptions: [],
               availableCommands: [],
@@ -496,6 +501,13 @@ describe("@yitom/acp-client@0.4.1 integration", () => {
     const rewindRes = await sessionService.rewindSession(record.id, { numTurns: 2 });
     expect(rewindRes.ok).toBe(true);
     expect(rewindCalls).toEqual([{ numTurns: 2 }]);
+
+    for (const dialect of ["message", undefined] as const) {
+      checkpoint = dialect;
+      expect(sessionManager.getRuntimeView(record.id)?.capabilities.supportsRewind).toBe(false);
+      expect((await sessionService.rewindSession(record.id, { numTurns: 1 })).ok).toBe(false);
+    }
+    expect(rewindCalls).toHaveLength(1);
 
     await sessionManager.disposeAll();
     db.close();

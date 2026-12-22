@@ -43,7 +43,7 @@ interface Fence {
   length: number;
 }
 
-function normalizeLine(line: string, fence: Fence, workspaceRoot?: string): string {
+function normalizeLine(line: string, fence: Fence, workspaceRoot?: string, mathOnly = false): string {
   const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
   if (marker) {
     if (!fence.marker) {
@@ -59,7 +59,7 @@ function normalizeLine(line: string, fence: Fence, workspaceRoot?: string): stri
   if (/^\s*\\\[\s*$/.test(line) || /^\s*\\\]\s*$/.test(line)) return "$$";
 
   // Rewrite `[`code`](file://... or /home/...)` before splitting inline code spans so backticked labels aren't split apart.
-  const withBacktickedFileLinks = line.replace(
+  const withBacktickedFileLinks = mathOnly ? line : line.replace(
     /(?<!!)\[(`[^`\n]+`)\]\(([^)\s]+)\)/g,
     (full, label: string, url: string) =>
       isLocalPathOrFileUrl(url) ? formatLocalFileLink(label, url, workspaceRoot) : full,
@@ -80,16 +80,23 @@ function normalizeLine(line: string, fence: Fence, workspaceRoot?: string): stri
             return open + path.split("/").map(encodeURIComponent).join("/").replaceAll("(", "%28").replaceAll(")", "%29");
           })
         : part;
-      return images
+      const math = images
         .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner}$$`)
-        .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`)
-        .replace(
-          /(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/g,
-          (full, label: string, url: string) =>
-            isLocalPathOrFileUrl(url) ? formatLocalFileLink(label, url, workspaceRoot) : full,
-        );
+        .replace(/\\\((.+?)\\\)/g, (_m, inner: string) => `$${inner}$`);
+      return mathOnly ? math : math.replace(
+        /(?<!!)\[([^\]]+)\]\(([^)\s]+)\)/g,
+        (full, label: string, url: string) =>
+          isLocalPathOrFileUrl(url) ? formatLocalFileLink(label, url, workspaceRoot) : full,
+      );
     })
     .join("");
+}
+
+/** TanStack handles Markdown escapes before inline extensions, so convert LaTeX delimiters first. */
+export function normalizeWorkspaceMath(md: string): string {
+  if (!/\\[[(]/.test(md)) return md;
+  const fence: Fence = { marker: "", length: 0 };
+  return md.split(/\r?\n/).map(line => normalizeLine(line, fence, undefined, true)).join("\n");
 }
 
 /** Cache complete lines while the message grows, and normalize the current line with its fence context. */

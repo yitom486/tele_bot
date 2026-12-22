@@ -1,24 +1,48 @@
 import { createContext, memo, useContext, type ComponentProps } from "react";
-import { Download, Eye, FileArchive, FileText, Loader2, Send } from "lucide-react";
+import {
+  Download,
+  Eye,
+  FileArchive,
+  FileCode2,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  Loader2,
+  Send,
+} from "lucide-react";
 import { defaultComponents } from "streamdown";
 import type { ReferencedWorkspaceFile } from "@shared/markdown-links";
 import { FileIconDisplay, FileName, fileVariants } from "@/components/assistant-ui/elements/file";
 import { Button } from "@/components/ui/button";
 import { useReaderFileActions } from "@/hooks/use-reader-file-actions";
 import { haptic } from "@/lib/platform";
-import { workspacePreviewFormat } from "@/lib/workspace-preview";
+import { setPreviewReturnFocus, workspacePreviewFormat } from "@/lib/workspace-preview";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import { ReaderWorkspaceContext } from "./turn-reader/ReaderWorkspaceContext";
 
 export const CitationContext = createContext<ReadonlyMap<string, ReferencedWorkspaceFile>>(new Map());
 
-function openFile(sessionId: string, path: string) {
+function openFilePreview(sessionId: string, path: string, trigger: HTMLElement | null) {
   const store = useWorkbenchStore.getState();
   if (store.selectedSessionId !== sessionId) return;
   haptic("light");
+  setPreviewReturnFocus(trigger);
   store.setOpenFilePath(path);
-  store.setActiveTab("files");
+}
+
+function fileIconFor(fileName: string, previewFormat: ReturnType<typeof workspacePreviewFormat>) {
+  if (/\.(?:zip|7z|rar|tar|tgz|gz)$/i.test(fileName)) return FileArchive;
+  switch (previewFormat) {
+    case "html":
+      return Globe;
+    case "image":
+      return ImageIcon;
+    case "code":
+      return FileCode2;
+    default:
+      return FileText;
+  }
 }
 
 function ReaderFile({ sessionId, file, compact = false }: {
@@ -28,8 +52,9 @@ function ReaderFile({ sessionId, file, compact = false }: {
 }) {
   const { fileName, relPath } = file;
   const { disabled, busy, feedback, failed, run } = useReaderFileActions(sessionId, relPath);
-  const archived = /\.(?:zip|7z|rar|tar|tgz|gz)$/i.test(fileName);
-  const Icon = archived ? FileArchive : FileText;
+  const previewFormat = workspacePreviewFormat(fileName);
+  const previewable = previewFormat !== null;
+  const Icon = fileIconFor(fileName, previewFormat);
   const buttonClass = compact ? "size-8 text-muted-foreground" : "h-10 min-w-0 flex-1 gap-1.5 text-xs";
   return (
     <span
@@ -43,10 +68,17 @@ function ReaderFile({ sessionId, file, compact = false }: {
       )}
     >
       {compact ? (
-        <Button variant="ghost" size="sm" title={relPath} onClick={() => openFile(sessionId, relPath)}
-          className="min-w-0 max-w-[min(14rem,calc(100%-4.5rem))] shrink px-1 text-xs">
-          <Icon className="size-3.5 text-muted-foreground" />
+        <Button
+          variant="ghost"
+          size="sm"
+          title={previewable ? `预览 ${relPath}` : relPath}
+          aria-label={previewable ? `预览 ${fileName}` : fileName}
+          onClick={(event) => openFilePreview(sessionId, relPath, event.currentTarget)}
+          className="min-w-0 max-w-[min(15rem,calc(100%-4.5rem))] shrink gap-1 px-1.5 text-xs hover:text-primary"
+        >
+          <Icon className={cn("size-3.5 shrink-0", previewFormat === "html" ? "text-primary" : "text-muted-foreground")} />
           <FileName className="font-mono">{fileName}</FileName>
+          {previewable && <Eye className="size-3 shrink-0 text-primary/75" aria-hidden />}
         </Button>
       ) : (
         <span className="flex min-w-0 items-center gap-2.5">
@@ -56,9 +88,14 @@ function ReaderFile({ sessionId, file, compact = false }: {
           <FileName dir="auto" className="overflow-visible text-left text-[13px] leading-snug whitespace-normal [overflow-wrap:anywhere]">
             {fileName}
           </FileName>
-          {workspacePreviewFormat(fileName) && (
-            <Button variant="ghost" size="sm" className="h-9 px-1.5 text-xs text-primary"
-              aria-label={`预览 ${fileName}`} onClick={() => openFile(sessionId, relPath)}>
+          {previewable && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-9 px-1.5 text-xs text-primary"
+              aria-label={`预览 ${fileName}`}
+              onClick={(event) => openFilePreview(sessionId, relPath, event.currentTarget)}
+            >
               <Eye /> 预览
             </Button>
           )}

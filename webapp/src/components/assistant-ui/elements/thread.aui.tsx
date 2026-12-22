@@ -289,6 +289,7 @@ const taskAwareGroupBy = (
 export type ThreadProps = {
   components?: ThreadComponents | undefined;
   autoFocus?: boolean | undefined;
+  isActive?: boolean;
   scrollerKey?: string | null | undefined;
   scrollToBottomSignal?: number | undefined;
   onComposerTextChange?: ((text: string) => void) | undefined;
@@ -344,6 +345,7 @@ const ThreadHistorySkeleton: FC = () => (
 export const Thread: FC<ThreadProps> = ({
   components = EMPTY_COMPONENTS,
   autoFocus = true,
+  isActive = true,
   scrollerKey,
   scrollToBottomSignal,
   onComposerTextChange,
@@ -359,6 +361,7 @@ export const Thread: FC<ThreadProps> = ({
       >
         <ThreadRoot
           isEmpty={isEmpty}
+          isActive={isActive}
           autoFocus={autoFocus}
           scrollerKey={scrollerKey}
           scrollToBottomSignal={scrollToBottomSignal}
@@ -380,10 +383,11 @@ const SCROLLER_LABELS = {
 
 const ThreadRoot: FC<{
   isEmpty: boolean;
+  isActive: boolean;
   autoFocus: boolean;
   scrollerKey?: string | null | undefined;
   scrollToBottomSignal?: number | undefined;
-}> = ({ isEmpty, autoFocus, scrollerKey, scrollToBottomSignal }) => {
+}> = ({ isEmpty, isActive, autoFocus, scrollerKey, scrollToBottomSignal }) => {
   const { Welcome = ThreadWelcome, ComposerTop } = useContext(ThreadComponentsContext);
   const isRunning = useAuiState((s) => s.thread.isRunning);
 
@@ -400,6 +404,8 @@ const ThreadRoot: FC<{
     >
       <MessageScroller
         key={scrollerKey ?? "default"}
+        positionKey={scrollerKey}
+        active={isActive}
         navigation="rail"
         railFilter="user"
         maxRailItems={14}

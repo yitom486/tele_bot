@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { resolveWorkspaceMarkdownLink, workspacePreviewFormat } from "../webapp/src/lib/workspace-preview";
+import { inspectHtmlPreview, resolveWorkspaceMarkdownLink, workspacePreviewFormat } from "../webapp/src/lib/workspace-preview";
 
 test("offers attachment previews only for supported workspace formats", () => {
   expect(workspacePreviewFormat("source.md")).toBe("markdown");
   expect(workspacePreviewFormat("view.htm")).toBe("html");
+  expect(workspacePreviewFormat("report.html")).toBe("html");
   expect(workspacePreviewFormat("image.PNG")).toBe("image");
   expect(workspacePreviewFormat("brief.txt")).toBe("text");
+  expect(workspacePreviewFormat("src/app.tsx")).toBe("code");
+  expect(workspacePreviewFormat("sidecars/relay/main.go")).toBe("code");
+  expect(workspacePreviewFormat("Dockerfile")).toBe("code");
   expect(workspacePreviewFormat("report.pdf")).toBeNull();
   expect(workspacePreviewFormat("report.html.zip")).toBeNull();
 });
@@ -33,5 +37,29 @@ describe("workspace Markdown links", () => {
     ]) {
       expect(resolveWorkspaceMarkdownLink("README.md", href)).toBeNull();
     }
+  });
+});
+
+describe("inspectHtmlPreview", () => {
+  test("treats self-contained HTML and external HTTPS scripts as standalone", () => {
+    const html = `<!doctype html><html><head>
+      <script src="https://cdn.example.com/lib.js"></script>
+      <style>body { color: #111; }</style>
+    </head><body><h1>Report</h1><script>const x = '<script src="./fake.js"></script>';</script></body></html>`;
+    expect(inspectHtmlPreview(html)).toEqual({ kind: "standalone", refs: [] });
+  });
+
+  test("detects Vite / SPA unbundled source entry scripts", () => {
+    const html = `<!doctype html><html><body><div id="root">Loading…</div><script type="module" src="/src/main.tsx"></script></body></html>`;
+    expect(inspectHtmlPreview(html)).toEqual({ kind: "bundler_entry", refs: ["/src/main.tsx"] });
+  });
+
+  test("detects local relative JS/CSS assets while ignoring HTML comments", () => {
+    const html = `<!doctype html><html><head>
+      <!-- <script src="/src/ignored.tsx"></script> -->
+      <link rel="stylesheet" href="./styles.css">
+      <script src="./app.js"></script>
+    </head><body><p>Hello</p></body></html>`;
+    expect(inspectHtmlPreview(html)).toEqual({ kind: "local_assets", refs: ["./app.js", "./styles.css"] });
   });
 });

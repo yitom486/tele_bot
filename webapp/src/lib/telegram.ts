@@ -1,5 +1,8 @@
 import { parseTelegramHashInitData } from "./early-bootstrap";
+import { applyTheme, detectDarkFromBgHex } from "./theme";
 import { applyAppViewportHeight, resolveAppViewportHeight } from "./viewport";
+
+export { detectDarkFromBgHex };
 
 export interface TelegramThemeParams {
   bg_color?: string;
@@ -38,6 +41,8 @@ interface TelegramWebAppApi {
   requestFullscreen?: () => void;
   exitFullscreen?: () => void;
   disableVerticalSwipes?: () => void;
+  setHeaderColor?: (color: string) => void;
+  setBackgroundColor?: (color: string) => void;
   isVersionAtLeast?: (version: string) => boolean;
   downloadFile?: (
     params: { url: string; file_name: string },
@@ -82,17 +87,6 @@ let telegramInitialized = false;
 let sdkLoadHooked = false;
 let viewportResyncRaf: number | null = null;
 let viewportResyncTimers: number[] = [];
-
-export function detectDarkFromBgHex(bgHex?: string): boolean | null {
-  if (!bgHex) return null;
-  const match = /^#?([0-9a-fA-F]{6})$/.exec(bgHex.replace(/\s+/g, ""));
-  if (!match) return null;
-  const rgbInt = parseInt(match[1], 16);
-  const r = (rgbInt >> 16) & 255;
-  const g = (rgbInt >> 8) & 255;
-  const b = rgbInt & 255;
-  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.5;
-}
 
 function readFullscreenPreference(): boolean {
   if (typeof window === "undefined") return false;
@@ -333,11 +327,6 @@ export function syncTelegramTheme(): void {
   const tg = getTg();
   const root = document.documentElement;
   if (!tg) return;
-  if (tg.colorScheme === "light") {
-    root.classList.remove("dark");
-  } else {
-    root.classList.add("dark");
-  }
   const tp = tg.themeParams ?? {};
   const setVar = (name: string, val?: string) => {
     if (val) root.style.setProperty(name, val);
@@ -350,6 +339,7 @@ export function syncTelegramTheme(): void {
   setVar("--tg-theme-secondary-bg-color", tp.secondary_bg_color);
   setVar("--tg-theme-section-bg-color", tp.section_bg_color);
   setVar("--tg-theme-destructive-text-color", tp.destructive_text_color);
+  applyTheme();
 }
 
 export function getTelegramInitData(): string {

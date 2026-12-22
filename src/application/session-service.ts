@@ -1,3 +1,4 @@
+import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import { SessionAuth } from "./session-auth";
 import { SessionControls } from "./session-controls";
 import { SessionImport } from "./session-import";
@@ -158,6 +159,16 @@ export class SessionService implements SessionUseCases {
     patch: UpdateSessionConfigPatch,
   ): Promise<{ ok: true; view: SessionRuntimeSnapshot | null } | { ok: false; error: string }> {
     return this.controls.updateConfig(sessionId, patch);
+  }
+
+  async projectConfig(sessionId: string, change?: ProjectConfigChange): Promise<ProjectConfigResult> {
+    if (!this.deps.runtime.projectConfig) return { ok: false, error: "运行时尚未支持项目配置。" };
+    const running = this.deps.turns?.isSessionTurnRunning(sessionId);
+    if (change && running) return { ok: false, error: "请等待当前任务完成。" };
+    const result = await this.deps.runtime.projectConfig(sessionId, change);
+    if (result.ok && running) result.report.busy = true;
+    if (result.ok && change) this.deps.eventBus.emit({ type: "session.updated", sessionId });
+    return result;
   }
 
   async refreshQuota(sessionId: string): Promise<{
