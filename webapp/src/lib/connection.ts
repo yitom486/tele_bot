@@ -1,3 +1,4 @@
+import { icePath, networkKind, RouteHistory } from "./route-history";
 import { MediaTransport } from "./media-transport";
 import type { WebRoutingDto } from "@shared/contracts";
 import { getAuthHeaders } from "./platform";
@@ -68,6 +69,8 @@ function initialState(): ConnectionState {
 export class ConnectionManager {
   private state = initialState();
   private media = new MediaTransport();
+  private history = new RouteHistory();
+  private network = networkKind();
   private config?: WebRoutingDto;
   private generation = 0;
   private rtcFailures = 0;
@@ -84,6 +87,10 @@ export class ConnectionManager {
   ) {}
 
   snapshot = () => this.state;
+
+  rtcHistory() {
+    return this.history.summary(!!this.config?.webrtc?.turnEnabled);
+  }
 
   async rtcDiagnostics() {
     const rtc = this.webrtcTransport;
@@ -146,6 +153,8 @@ export class ConnectionManager {
     this.uploadCooldown.clear();
     this.rtcFailures = 0;
     this.closeRtc();
+    this.history = new RouteHistory();
+    this.network = networkKind();
     this.config = config;
     this.media = new MediaTransport();
     const latency: Latencies = {};
@@ -174,9 +183,12 @@ export class ConnectionManager {
     if (preference !== "entry") return this.probe(true);
   }
 
-  private async measure(route: Route, instance: string): Promise<number | null> {
+  private async measure(route: Exclude<Route, "webrtc">, instance: string, generation: number, manual: boolean) {
+    const started = performance.now();
+    let rtt: number | null = null;
+    const timeout = this.history.probeMs(route);
     const abort = new AbortController();
-    const deadline = setTimeout(() => abort.abort(), 2500);
+    const deadline = setTimeout(() => abort.abort(), manual ? Math.max(2_500, timeout) : timeout);
     const url = this.originFor(route) + "/api/route-probe";
     try {
       // Discard DNS, TLS and tunnel setup time. Measure only a warm round trip.
@@ -193,15 +205,20 @@ export class ConnectionManager {
         if (!response.ok || (await response.json()).instance !== instance) return null;
         elapsed = Math.round(performance.now() - start);
       }
-      return elapsed;
+      rtt = elapsed;
+      return rtt;
     } catch {
       return null;
     } finally {
       clearTimeout(deadline);
+      if (generation === this.generation) {
+        this.history.recordProbe(route, rtt, performance.now() - started, abort.signal.aborted);
+      }
     }
   }
 
   private recordPong(ms: number) {
+    this.history.record("webrtc", ms);
     this.update({
       lastPongAt: Date.now(), lastRtcMs: ms, confirmingTimeout: false,
       ...(this.state.confirmingTimeout ? { rtcIssue: "心跳复核正常，已保留直连" } : {}),
@@ -214,16 +231,19 @@ export class ConnectionManager {
     if (this.heartbeat) return this.heartbeat;
     const rtc = this.webrtcTransport;
     const instance = this.config?.instance;
+    const history = this.history;
     if (!rtc || !instance || this.state.recoveringIce) return Promise.resolve(null);
+    const stale = () => rtc !== this.webrtcTransport || this.state.recoveringIce || history !== this.history;
     const check = async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const ms = await rtc.ping(instance, 2_500);
-          if (rtc !== this.webrtcTransport || this.state.recoveringIce) return null;
+          const timeout = this.history.heartbeatMs();
+          const ms = await rtc.ping(instance, attempt ? Math.max(2_500, timeout) : timeout);
+          if (stale()) return null;
           this.recordPong(ms);
           return ms;
         } catch (error) {
-          if (rtc !== this.webrtcTransport || this.state.recoveringIce) return null;
+          if (stale()) return null;
           if (!rtc.isOpen() || !(error instanceof Error && error.message === "WebRTC ping timeout")) {
             this.failed("webrtc", "直连通道不可用");
             return null;
@@ -259,7 +279,17 @@ export class ConnectionManager {
     }
   }
 
-  resume() {
+  resume(reconnected = false) {
+    const network = networkKind();
+    if (network !== this.network || reconnected) {
+      this.network = network;
+      this.heartbeat = undefined;
+      this.history = new RouteHistory();
+      this.cooldown.clear();
+      this.rtcFailures = 0;
+      this.generation++;
+      this.update({ probing: false, rtcRetryAt: undefined, confirmingTimeout: false });
+    }
     if (this.state.preference === "entry") return;
     return this.probe(false, true);
   }
@@ -277,7 +307,7 @@ export class ConnectionManager {
         latency[route] =
           !manual && (this.cooldown.get(route) ?? 0) > Date.now()
             ? null
-            : await this.measure(route, instance);
+            : await this.measure(route, instance, generation, manual);
       }),
     );
     if (generation !== this.generation) return;
@@ -306,6 +336,8 @@ export class ConnectionManager {
             });
             const transport = this.createWebRtcTransport();
             candidate = transport;
+            const started = performance.now();
+            const budget = this.history.handshakeMs(!!this.config.webrtc!.turnEnabled);
             await transport.connect(
               this.config.webrtc!.iceServers,
               instance,
@@ -316,6 +348,7 @@ export class ConnectionManager {
               },
               () => void this.recoverIce(transport),
               this.config.webrtc!.turnEnabled,
+              manual || resumed ? Math.max(12_000, budget) : budget,
             );
             if (generation !== this.generation) {
               transport.close();
@@ -323,6 +356,10 @@ export class ConnectionManager {
             }
             this.closeRtc();
             this.webrtcTransport = transport;
+            const sample = this.history.recordHandshake(Math.round(performance.now() - started));
+            // Keep path identification off the critical path. Missing stats
+            // count as unknown and never as a direct connection.
+            void this.rtcDiagnostics().then(stats => { sample.path = icePath(stats); }).catch(() => undefined);
             this.uploadCooldown.delete("webrtc");
             this.update({ rtcIssue: undefined });
           }
@@ -336,6 +373,10 @@ export class ConnectionManager {
             return;
           }
           if (candidate !== this.webrtcTransport) candidate?.close();
+          if (candidate && candidate !== this.webrtcTransport) {
+            this.history.recordHandshake(null, error instanceof Error && error.message === "WebRTC connect timeout");
+            this.history.record("webrtc", null);
+          }
           this.closeRtc();
           rtcRetryAt = this.retryRtcAt();
           this.update({ rtcIssue: handshakeIssue(error), confirmingTimeout: false });
@@ -345,7 +386,10 @@ export class ConnectionManager {
     }
 
     if (generation !== this.generation) return;
-    const nextActive = selectRoute(latency, this.state.active, this.state.preference);
+    // A user-requested retest or foreground recovery should get a fresh
+    // decision, not a penalty from the connection that just dropped.
+    const scores = !manual && !resumed && this.state.preference === "auto" ? this.history.scores(latency) : latency;
+    const nextActive = selectRoute(scores, this.state.active, this.state.preference);
     if (nextActive === "lan" && this.state.preference === "auto") {
       this.closeRtc();
       rtcRetryAt = undefined;
@@ -363,6 +407,7 @@ export class ConnectionManager {
     if (!routeKeyOrOrigin) return;
     if (routeKeyOrOrigin === "webrtc") {
       if (!this.webrtcTransport) return;
+      this.history.record("webrtc", null);
       this.generation++;
       this.closeRtc();
       const nextLatency = { ...this.state.latency, webrtc: null };
@@ -383,6 +428,7 @@ export class ConnectionManager {
     if (failedHttpRoute !== this.state.active && routeKeyOrOrigin !== this.origin()) return;
 
     this.generation++;
+    this.history.record(failedHttpRoute, null);
     this.cooldown.set(failedHttpRoute, Date.now() + 90_000);
     const nextLatency = { ...this.state.latency, [failedHttpRoute]: null };
     const nextActive =

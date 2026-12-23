@@ -35,6 +35,7 @@ export interface WebRtcTransportLike {
     onDrop: (reason?: string) => void,
     onDisconnected?: () => void,
     turnEnabled?: boolean,
+    connectTimeoutMs?: number,
   ): Promise<void>;
   diagnostics?(): Promise<IceDiagnostics>;
   restartIce?(): Promise<number>;
@@ -490,6 +491,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     onDrop: (reason?: string) => void,
     onDisconnected?: () => void,
     turnEnabled = false,
+    connectTimeoutMs = 12_000,
   ): Promise<void> {
     this.close();
     if (typeof RTCPeerConnection === "undefined") {
@@ -587,10 +589,13 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       if (this.dc === dc) this.onChannelMessage(ev.data, dc);
     };
 
+    // A restart reuses the channel during a possible radio handoff. Keep the
+    // original grace period even after a series of quick initial connections.
+    const budget = (restart: boolean) => restart ? Math.max(12_000, connectTimeoutMs) : connectTimeoutMs;
     const negotiate = async (signal: AbortSignal, restart: boolean) => {
       const previousId = serverPcId;
       this.exchange?.close();
-      const exchange = new IceExchange(pc, authHeaders);
+      const exchange = new IceExchange(pc, authHeaders, undefined, budget(restart));
       this.exchange = exchange;
       const gatherPromise = new Promise<void>((resolve) => { resolveGather = resolve; });
       const offer = await pc.createOffer({ iceRestart: restart });
@@ -629,7 +634,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
         await Promise.race([
           Promise.all([openPromise, negotiate(abort.signal, restart)]),
           new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => reject(new Error("WebRTC connect timeout")), 12_000);
+            deadline = setTimeout(() => reject(new Error("WebRTC connect timeout")), budget(restart));
           }),
         ]);
         const rtt = await this.ping(instance, restart ? 5_000 : 2_500);

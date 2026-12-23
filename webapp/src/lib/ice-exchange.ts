@@ -26,7 +26,7 @@ function wait(ms: number, signal: AbortSignal) {
 // in-flight requests and retries, even when the peer ID stays the same.
 export class IceExchange {
   private readonly abort = new AbortController();
-  private readonly deadline = setTimeout(() => this.close(), 12_000);
+  private readonly deadline: ReturnType<typeof setTimeout>;
   private readonly sent = new Set<string>();
   private pending: RTCIceCandidateInit[] = [];
   private answer?: IceAnswer;
@@ -37,7 +37,10 @@ export class IceExchange {
     private readonly pc: RTCPeerConnection,
     private readonly auth: () => Record<string, string>,
     private readonly request: (path: string, init: RequestInit) => Promise<Response> = (path, init) => fetch(path, init),
-  ) {}
+    timeoutMs = 12_000,
+  ) {
+    this.deadline = setTimeout(() => this.close(), timeoutMs);
+  }
 
   close() {
     clearTimeout(this.deadline);

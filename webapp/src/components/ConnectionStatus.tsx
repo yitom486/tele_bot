@@ -43,6 +43,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
   const [open, setOpen] = useState(false);
   const [rtc, setRtc] = useState<IceDiagnostics>();
   const hasRtc = latency.webrtc != null;
+  const history = open ? connection.rtcHistory() : undefined;
   useEffect(() => {
     if (!open || !hasRtc) {
       setRtc(undefined);
@@ -72,8 +73,8 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
     const probe = () => {
       if (document.visibilityState === "visible" && navigator.onLine !== false) void connection.probe();
     };
-    const resume = () => {
-      if (document.visibilityState === "visible" && navigator.onLine !== false) void connection.resume();
+    const resume = (event: Event) => {
+      if (document.visibilityState === "visible" && navigator.onLine !== false) void connection.resume(event.type === "online");
     };
     const network = "connection" in navigator && navigator.connection instanceof EventTarget
       ? navigator.connection : null;
@@ -193,6 +194,20 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
                 <div className="flex justify-between gap-2">
                   <dt className="text-muted-foreground">重连尝试</dt><dd>{state.rtcRetries} 次</dd>
                 </div>
+                {history && history.attempts > 0 && <>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-muted-foreground">近期建连成功</dt>
+                    <dd>{history.successes} / {history.attempts} 次</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-muted-foreground">成功路径</dt>
+                    <dd>直连 {history.direct} · 中继 {history.relay}{history.unknown > 0 && " · 未知 " + history.unknown}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-muted-foreground">下次自动握手时限</dt>
+                    <dd>{(history.handshakeMs / 1000).toFixed(1)} 秒</dd>
+                  </div>
+                </>}
               </dl>
               {rtc?.turnUnavailable && <p className="text-xs">暂时无法获取本端 TURN 凭据。</p>}
               {state.rtcIssue && <p className="text-xs">最近事件 · {state.rtcIssue}</p>}
@@ -200,7 +215,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
           </>
         )}
         {enabled && <p className="text-xs leading-relaxed text-muted-foreground">
-          优先局域网，其余线路按延迟优选。断线后自动回退。
+          优先局域网，其余线路结合延迟和稳定性优选。
           {active === "tailscale" && "Tailscale 可能使用中继。"}
         </p>}
         {version.current && (
