@@ -479,12 +479,20 @@ export interface WorkspaceBrowseResponseDto {
   truncated: boolean;
 }
 
+export interface TurnCredentials {
+  urls: string[];
+  username: string;
+  credential: string;
+  ttlSeconds: number;
+}
+
 export interface WebRoutingDto {
   instance: string;
   origins: { lan?: string; tailscale?: string };
   webrtc?: {
     enabled: boolean;
     iceServers: Array<{ urls: string[] }>;
+    turnEnabled?: boolean;
   };
 }
 

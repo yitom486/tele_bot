@@ -28,8 +28,10 @@
 | `POST` | `/webhook/notify` | `X-Webhook-Secret` | 外部主动通知推送（校验 `sessionId` 或 `chatId` + 可选 `threadId`/`title` + `message`） |
 | `GET` | `/api/route-probe` | 仅启用直连或 WebRTC 时公开 | 返回本次运行的随机 `instance`，不含会话或用户信息。禁止缓存 |
 | `POST` | `/api/auth/renew` | 请求头 `X-Telegram-Init-Data` | 同源请求。原始凭证过期后必须同时带有效的 `X-Telegram-Refresh`。返回 `access`、`refresh`、`expiresInSec`、`canRenew`，禁止缓存。仅凭访问证明无法在原始凭证过期后续期 |
-| `POST` | `/api/rtc/offer` | Telegram `initData` | 提交 SDP Offer。首次连接省略 `pcId`，ICE 重启携带原 `pcId`，仅原账号可重新协商 |
-| `POST` | `/api/rtc/candidate` | Telegram `initData` | 当 `webapp.webrtc.enabled: true` 时向已建连的 PeerConnection 增量投递 Trickle ICE 候选 |
+| `POST` | `/api/rtc/turn` | 工作台登录凭据 | 仅启用 TURN 且 Sidecar 就绪时返回本端临时凭据。禁止缓存 |
+| `POST` | `/api/rtc/offer` | Telegram `initData` | 提交 SDP Offer。首次连接省略 `pcId`，ICE 重启携带原 `pcId`，仅原账号可重新协商。支持双向增量交换的客户端发送 `trickle: true`，新服务返回本轮 `gatherId` |
+| `POST` | `/api/rtc/candidate` | Telegram `initData` | 当 `webapp.webrtc.enabled: true` 时向已建连的 PeerConnection 增量投递 Trickle ICE 候选。应答包含 `gatherId` 时必须原样携带 |
+| `POST` | `/api/rtc/candidates` | Telegram `initData` | 使用 `pcId` 和本轮 `gatherId` 读取服务端候选快照。前端去重，`complete` 为真后停止。禁止缓存 |
 | `GET` | `/api/bootstrap` | Telegram `initData` | 获取当前用户信息、工作区预设/收藏/最近常用列表（含 `homePath` 与智能默认浏览目录 `defaultBrowsePath`）、运行时列表及会话摘要 |
 | `GET` | `/api/workspaces/browse` | Telegram `initData` | 只读逐级浏览工作区根下的子目录（`?path=&hidden=0\|1`，`realpath` 防逃逸 + Git 仓库识别）。`allowedRoots` 非空且至少有一个有效根时只允许浏览这些根；未配置或为空数组时允许浏览 `$HOME`（Mini App 新建会话默认通过 `defaultBrowsePath` 自动定位到 `~/projects` 等项目根目录）；已配置但全部无效时返回 `503`，不会静默回退到家目录 |
 | `POST` | `/api/workspaces/pins` | Telegram `initData` | 收藏/取消收藏常用工作区目录（`{ path, pinned }`，持久化于 SQLite `user_prefs.pinned_workspaces_json`） |
@@ -445,6 +447,36 @@ WantedBy=default.target
 
 6. 前台使用 WebRTC 时每 10 秒检查一次心跳。一次超时后立即复核，两次均超时才按心跳故障回退。ICE 处于 `disconnected` 持续 2 秒后尝试在原连接重启 ICE。明确关闭或重启失败时回退。点顶部网络状态可查看最近心跳、最近事件、重连次数和下次重试时间。
 7. 保留公网 HTTPS 入口。首次加载、`/api/bootstrap`、`/api/rtc/*` 信令和回退仍需要它。普通小附件上传使用 HTTP。大文件分片优先使用当前线路。WebRTC 上传通道未就绪时使用 HTTPS。上传线路故障后，客户端会将该直连线路暂停用于上传 30 秒，保留健康的聊天连接。网络菜单里的心跳代表最近一次往返时间，上传速度以文件进度栏为准。反向代理须允许至少 1 MiB 的请求体。更新 ICE 协议时先执行 `bun run webrtc:build` 并重载网关，再发布新前端。
+
+#### 可选 TURN 中继
+
+公网 HTTPS 入口仍负责首次加载、信令和故障回退。默认不启用 TURN。如果两端经常无法直接通信，可接入自己的 [coturn 服务](https://github.com/coturn/coturn/blob/master/README.turnserver)。启用后，ICE 会同时收集中继和直连候选，连接可能消耗中继服务器的带宽。
+
+1. 在 coturn 启用 `use-auth-secret`，设置 `static-auth-secret`，保持服务器和网关时钟同步。配置需要的监听端口、证书、中继端口范围、访问限制和带宽配额。
+2. 将同一共享密钥放入网关环境变量 `TELE_BOT_TURN_SECRET`。关闭开发免登录。选用实际部署的端点，合并到原有的 `webapp.webrtc` 配置中。
+
+```yaml
+webapp:
+  webrtc:
+    enabled: true
+    turn:
+      ttlSeconds: 3600
+      urls:
+        - "turn:relay.example.com:3478?transport=udp"
+        - "turn:relay.example.com:3478?transport=tcp"
+        - "turns:relay.example.com:443?transport=tcp"
+```
+
+3. 先更新 Go Sidecar 和网关，再更新工作台。网关为浏览器和 Go 分别签发临时凭据，默认有效期 1 小时，可配置 300 到 86400 秒。重新建连时获取新凭据。凭据即将过期时，ICE 重启会走回退和重新建连流程。移除 `turn` 配置即可停用。
+4. 打开顶部「网络连接」，查看「WebRTC 诊断」。所选候选对中任意一端为 `relay` 就会显示「TURN 中继」。是否正在使用 WebRTC 以线路列表的「当前」标记为准。收发字节属于当前候选对，切换后可能重新计数。
+
+#### 直连排查
+
+- 网关启动时等待 Sidecar 健康检查 5 秒，超时后每 5 秒重试。Sidecar 进程已退出时停止重试。恢复后重新打开工作台获取新的 `/api/bootstrap`。STUN 地址在后台并发解析，首次解析完成前使用原始 URL。之后按需刷新，成功缓存 5 分钟，失败保留上次可用地址并在 30 秒后允许重试。
+- `172.16.0.0/12` 中的物理局域网地址可以参与 ICE。Docker、虚拟桥等仍按接口名过滤。代理、宿主机防火墙及浏览器限制都可能影响最终候选。
+- 新客户端先等首个候选或最多 150 毫秒，再提交 Offer。新 Sidecar 立即返回 Answer。前端最多在本轮 12 秒内补齐候选。单个候选请求最多尝试 3 次，只有临时故障会重试。旧客户端未请求增量回传时保留原有等待流程。
+- 开发调试可通过 `connection.rtcDiagnostics()` 按需读取当前协商耗时、候选类型、传输协议、RTT、收发字节和候选交换失败次数。未建立连接或浏览器未提供的字段可能为空。诊断摘要不含地址和 SDP。握手时间包含应用层心跳。
+- 回归测试可运行 `bun test tests/webapp-ice.test.ts tests/webapp-connection.test.ts tests/webapp-direct.test.ts tests/webrtc-turn.test.ts` 和 `cd sidecars/webrtc-relay && go test ./...`。
 
 ## 4. `tele_bot` 后台守护与更新发布流程
 

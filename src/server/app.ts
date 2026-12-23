@@ -86,13 +86,18 @@ export interface AppHttpServerDeps {
 }
 
 const RtcOfferBodySchema = z.object({
+  trickle: z.boolean().optional(),
   pcId: z.string().min(1).max(128).optional(),
   sdp: z.string().min(1),
   type: z.string().min(1),
 });
 
-const RtcCandidateBodySchema = z.object({
-  pcId: z.string().min(1),
+const RtcGatherBodySchema = z.object({
+  pcId: z.string().min(1).max(128),
+  gatherId: z.string().min(1).max(128),
+});
+
+const RtcCandidateBodySchema = RtcGatherBodySchema.partial({ gatherId: true }).extend({
   candidate: z.record(z.unknown()),
 });
 
@@ -229,6 +234,7 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
             webrtc: {
               enabled: true,
               iceServers: deps.webrtcRelay.getClientIceServers(),
+              ...(webrtc.turn ? { turnEnabled: true } : {}),
             },
           }
         : {}),
@@ -356,6 +362,15 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
     if (!renewal) return c.json({ ok: false, error: "请从 Telegram 机器人菜单打开工作台。" }, 403);
     return c.json(renewal);
   });
+  app.post("/api/rtc/turn", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    if (!webrtc.enabled || !webrtc.turn || !deps.webrtcRelay?.isReady()) {
+      throw new HttpRequestError(404, "TURN is not enabled");
+    }
+    const issued = deps.webrtcRelay.issueTurnCredentials?.();
+    if (!issued) throw new HttpRequestError(503, "TURN is unavailable");
+    return c.json(issued);
+  });
   app.post("/api/rtc/offer", async (c) => {
     if (!deps.config.webapp.webrtc.enabled || !deps.webrtcRelay?.isReady()) {
       throw new HttpRequestError(503, "WebRTC relay sidecar is unavailable");
@@ -363,6 +378,7 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
     const body = await parseJsonBody(c, RtcOfferBodySchema);
     const user = c.get("user");
     const ans = await deps.webrtcRelay.createAnswer({
+      trickle: body.trickle,
       principalId: user.principalId,
       pcId: body.pcId,
       sdp: body.sdp,
@@ -372,6 +388,15 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
     c.header("Cache-Control", "no-store");
     return c.json(ans);
   });
+  app.post("/api/rtc/candidates", async (c) => {
+    if (!deps.config.webapp.webrtc.enabled || !deps.webrtcRelay?.isReady()) {
+      throw new HttpRequestError(503, "WebRTC relay sidecar is unavailable");
+    }
+    const body = await parseJsonBody(c, RtcGatherBodySchema);
+    const snapshot = await deps.webrtcRelay.readCandidates({ ...body, principalId: c.get("user").principalId });
+    c.header("Cache-Control", "no-store");
+    return c.json(snapshot);
+  });
   app.post("/api/rtc/candidate", async (c) => {
     if (!deps.config.webapp.webrtc.enabled || !deps.webrtcRelay?.isReady()) {
       throw new HttpRequestError(503, "WebRTC relay sidecar is unavailable");
@@ -380,8 +405,7 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
     const user = c.get("user");
     const res = await deps.webrtcRelay.addCandidate({
       principalId: user.principalId,
-      pcId: body.pcId,
-      candidate: body.candidate,
+      ...body,
     });
     c.header("Cache-Control", "no-store");
     return c.json(res);

@@ -3,6 +3,7 @@ import type { HostReading, HostSample, ServiceReading } from "../shared/operatio
 import type { TurnMeasurement } from "../shared/session-metrics";
 import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import type { UploadAction, UploadReceipt } from "../shared/large-upload";
+import type { TurnCredentials } from "../shared/contracts";
 import type { WebAuthRenewal } from "../shared/web-auth";
 import type {
   ApprovalMode,
@@ -584,7 +585,14 @@ export interface McpProviderPort {
   disposeAll?(): Promise<void> | void;
 }
 
+export interface WebRtcCandidateSnapshot {
+  candidates: string[];
+  complete: boolean;
+}
+
 export interface WebRtcOfferResult {
+  gatherId?: string;
+  complete?: boolean;
   pcId: string;
   sdp: string;
   type: string;
@@ -592,15 +600,23 @@ export interface WebRtcOfferResult {
 
 export interface WebRtcRelayPort {
   isReady(): boolean;
+  issueTurnCredentials?(): TurnCredentials | undefined;
   getClientIceServers(): Array<{ urls: string[] }>;
   createAnswer(params: {
+    trickle?: boolean;
     pcId?: string;
     principalId: PrincipalId;
     sdp: string;
     type: string;
     instance?: string;
   }): Promise<WebRtcOfferResult>;
+  readCandidates(params: {
+    principalId: PrincipalId;
+    pcId: string;
+    gatherId: string;
+  }): Promise<WebRtcCandidateSnapshot>;
   addCandidate(params: {
+    gatherId?: string;
     principalId: PrincipalId;
     pcId: string;
     candidate: Record<string, unknown>;

@@ -252,6 +252,13 @@ webapp:
   #     - "stun:stun.miwifi.com:3478"
   #     - "stun:stun.chat.bilibili.com:3478"
   #     - "stun:stun.hitv.com:3478"
+  #   # Optional coturn REST relay. Set TELE_BOT_TURN_SECRET in the gateway environment.
+  #   turn:
+  #     ttlSeconds: 3600
+  #     urls:
+  #       - "turn:relay.example.com:3478?transport=udp"
+  #       - "turn:relay.example.com:3478?transport=tcp"
+  #       - "turns:relay.example.com:443?transport=tcp"
   # Automatically set chat menu button to launch the Mini App when publicUrl starts with https://
   setMenuButton: true
   # Enable session-scoped interactive PTY terminal inside Workspace tab (passwordless via Telegram initData).

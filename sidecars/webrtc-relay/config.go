@@ -41,9 +41,9 @@ func loadRelayConfigFromEnv() relayConfig {
 		secret = randomHex(16)
 		log.Printf("[webrtc-relay] generated ephemeral RTC_INTERNAL_SECRET")
 	}
-	stunRaw := strings.TrimSpace(os.Getenv("RTC_STUN_SERVERS"))
+	stunRaw, configured := os.LookupEnv("RTC_STUN_SERVERS")
 	var stuns []string
-	if stunRaw == "" {
+	if !configured {
 		stuns = []string{
 			"stun:stun.miwifi.com:3478",
 			"stun:stun.chat.bilibili.com:3478",

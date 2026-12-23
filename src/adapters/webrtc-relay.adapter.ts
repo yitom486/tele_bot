@@ -1,13 +1,16 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { omitGatewaySecretEnv } from "../shared/gateway-env";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AppConfig } from "../config/schema";
 import type { PrincipalId } from "../domain/models";
-import type { WebRtcOfferResult, WebRtcRelayPort } from "../ports/outbound";
+import type { WebRtcCandidateSnapshot, WebRtcOfferResult, WebRtcRelayPort } from "../ports/outbound";
 
 export interface WebRtcRelayAdapterOptions {
-  fetchImpl?: typeof fetch;
+  fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
   healthTimeoutMs?: number;
+  healthRetryMs?: number;
+  turnSecret?: string;
 }
 
 /**
@@ -16,10 +19,14 @@ export interface WebRtcRelayAdapterOptions {
 export class WebRtcRelayAdapter implements WebRtcRelayPort {
   private readonly sidecarUrl: string;
   private readonly internalSecret: string;
-  private readonly fetchImpl: typeof fetch;
+  private readonly turnSecret?: string;
+  private readonly fetchImpl: NonNullable<WebRtcRelayAdapterOptions["fetchImpl"]>;
   private readonly healthTimeoutMs: number;
+  private readonly healthRetryMs: number;
   private child: ReturnType<typeof Bun.spawn> | null = null;
   private ready = false;
+  private healthRetry?: ReturnType<typeof setTimeout>;
+  private lifecycle = 0;
   private instanceId = "";
 
   constructor(
@@ -28,12 +35,27 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
   ) {
     this.sidecarUrl = config.webapp.webrtc.sidecarUrl.replace(/\/+$/, "");
     this.internalSecret = randomBytes(16).toString("hex");
+    if (config.webapp.webrtc.turn) {
+      this.turnSecret = (options?.turnSecret ?? process.env.TELE_BOT_TURN_SECRET)?.trim();
+      if (!this.turnSecret) throw new Error("webapp.webrtc.turn requires TELE_BOT_TURN_SECRET");
+    }
     this.fetchImpl = options?.fetchImpl ?? fetch;
     this.healthTimeoutMs = options?.healthTimeoutMs ?? 5_000;
+    this.healthRetryMs = options?.healthRetryMs ?? 5_000;
   }
 
   isReady(): boolean {
     return this.ready;
+  }
+
+  // coturn REST credentials. Use an opaque suffix so no user ID leaves the gateway.
+  issueTurnCredentials() {
+    const turn = this.config.webapp.webrtc.turn;
+    if (!turn || !this.turnSecret) return undefined;
+    const expires = Math.floor(Date.now() / 1000) + turn.ttlSeconds;
+    const username = expires + ":" + randomBytes(12).toString("hex");
+    const credential = createHmac("sha1", this.turnSecret).update(username).digest("base64");
+    return { urls: turn.urls, username, credential, ttlSeconds: turn.ttlSeconds };
   }
 
   getClientIceServers(): Array<{ urls: string[] }> {
@@ -80,7 +102,21 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
     }
   }
 
+  private retryHealth(lifecycle: number): void {
+    this.healthRetry = setTimeout(async () => {
+      if (this.child && this.child.exitCode !== null) return;
+      const ready = await this.probeHealthOnce();
+      if (lifecycle !== this.lifecycle) return;
+      if (!ready) return this.retryHealth(lifecycle);
+      this.ready = true;
+      console.info("[tele_bot] WebRTC relay recovered after slow startup.");
+    }, this.healthRetryMs);
+    this.healthRetry.unref?.();
+  }
+
   async start(upstreamPort: number, instanceId: string): Promise<void> {
+    const lifecycle = ++this.lifecycle;
+    clearTimeout(this.healthRetry);
     this.instanceId = instanceId;
     const cfg = this.config.webapp.webrtc;
     if (!cfg.enabled) {
@@ -101,7 +137,7 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
       const listenAddr = this.resolveListenAddr();
       const publicOrigin = this.resolvePublicOrigin();
       const childEnv: Record<string, string | undefined> = {
-        ...process.env,
+        ...omitGatewaySecretEnv(process.env),
         RTC_LISTEN_ADDR: listenAddr,
         RTC_UPSTREAM_URL: `http://127.0.0.1:${upstreamPort}`,
         RTC_INTERNAL_SECRET: this.internalSecret,
@@ -132,7 +168,9 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
         this.ready = false;
         return;
       }
-      if (await this.probeHealthOnce()) {
+      const healthy = await this.probeHealthOnce();
+      if (lifecycle !== this.lifecycle) return;
+      if (healthy) {
         this.ready = true;
         console.info(`[tele_bot] WebRTC relay sidecar ready at ${this.sidecarUrl}`);
         return;
@@ -140,11 +178,14 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
       await new Promise((r) => setTimeout(r, 100));
     }
 
-    console.warn(`[tele_bot] WebRTC relay did not become healthy within ${this.healthTimeoutMs}ms (disabled).`);
+    if (lifecycle !== this.lifecycle) return;
+    console.warn("[tele_bot] Slow WebRTC relay startup. Retrying health checks in background.");
+    this.retryHealth(lifecycle);
     this.ready = false;
   }
 
   async createAnswer(params: {
+    trickle?: boolean;
     pcId?: string;
     principalId: PrincipalId;
     sdp: string;
@@ -163,6 +204,8 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
       body: JSON.stringify({
         principalId: params.principalId,
         pcId: params.pcId,
+        trickle: params.trickle,
+        turn: params.pcId ? undefined : this.issueTurnCredentials(),
         sdp: params.sdp,
         type: params.type,
         instance: params.instance ?? this.instanceId,
@@ -176,7 +219,24 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
     return (await res.json()) as WebRtcOfferResult;
   }
 
+  async readCandidates(params: {
+    principalId: PrincipalId;
+    pcId: string;
+    gatherId: string;
+  }): Promise<WebRtcCandidateSnapshot> {
+    if (!this.ready) throw new Error("WebRTC relay sidecar is not ready");
+    const res = await this.fetchImpl(this.sidecarUrl + "/candidates", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-relay-secret": this.internalSecret },
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!res.ok) throw new Error("WebRTC relay /candidates HTTP " + res.status);
+    return (await res.json()) as WebRtcCandidateSnapshot;
+  }
+
   async addCandidate(params: {
+    gatherId?: string;
     principalId: PrincipalId;
     pcId: string;
     candidate: Record<string, unknown>;
@@ -193,6 +253,7 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
       body: JSON.stringify({
         principalId: params.principalId,
         pcId: params.pcId,
+        gatherId: params.gatherId,
         candidate: params.candidate,
       }),
       signal: AbortSignal.timeout(5_000),
@@ -205,6 +266,8 @@ export class WebRtcRelayAdapter implements WebRtcRelayPort {
   }
 
   async dispose(): Promise<void> {
+    this.lifecycle++;
+    clearTimeout(this.healthRetry);
     this.ready = false;
     const proc = this.child;
     this.child = null;

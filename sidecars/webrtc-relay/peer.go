@@ -9,6 +9,7 @@ import (
 
 type managedPeer struct {
 	negotiation sync.Mutex
+	gatherID    string // guarded by negotiation, replaced on each ICE restart
 	id          string
 	principalID string
 	pc          *webrtc.PeerConnection

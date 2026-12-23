@@ -3,6 +3,8 @@ import { Check, RefreshCw, Wifi, WifiOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
+import type { IceDiagnostics } from "@/lib/webrtc-transport";
 import type { AppVersion } from "@/hooks/use-app-version";
 import { connection, type Preference } from "@/lib/connection";
 
@@ -14,6 +16,17 @@ const labels = {
   entry: "公网入口",
 };
 const options: Preference[] = ["auto", "lan", "webrtc", "tailscale", "entry"];
+
+function traffic(bytes?: number) {
+  if (bytes == null) return "—";
+  const units = ["B", "KiB", "MiB", "GiB"];
+  let index = 0;
+  while (bytes >= 1024 && index < units.length - 1) {
+    bytes /= 1024;
+    index++;
+  }
+  return bytes.toFixed(index && bytes < 100 ? 1 : 0) + " " + units[index];
+}
 
 function RetryTime({ at }: { at: number }) {
   const [now, setNow] = useState(Date.now);
@@ -27,6 +40,31 @@ function RetryTime({ at }: { at: number }) {
 export function ConnectionStatus({ connected, version }: { connected: boolean; version: AppVersion }) {
   const state = useSyncExternalStore(connection.subscribe, connection.snapshot);
   const { active, preference, probing, latency, rtcRetryAt } = state;
+  const [open, setOpen] = useState(false);
+  const [rtc, setRtc] = useState<IceDiagnostics>();
+  const hasRtc = latency.webrtc != null;
+  useEffect(() => {
+    if (!open || !hasRtc) {
+      setRtc(undefined);
+      return;
+    }
+    let cancelled = false;
+    let timer: number | undefined;
+    const refresh = async () => {
+      if (document.visibilityState === "visible") {
+        const summary = await connection.rtcDiagnostics().catch(() => undefined);
+        if (!cancelled) setRtc(summary);
+      }
+      if (!cancelled) timer = window.setTimeout(refresh, 3000);
+    };
+    void refresh();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, hasRtc, state.recoveringIce, state.rtcRetries]);
+  const relayed = rtc?.localType === "relay" || rtc?.remoteType === "relay";
+  const path = relayed ? "TURN 中继" : rtc?.localType && rtc.remoteType ? "P2P 直连" : "路径待确认";
   const autoRetry = preference === "auto" || preference === "webrtc";
   const enabled = "entry" in latency;
   useEffect(() => {
@@ -68,23 +106,23 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
   }, [rtcRetryAt, probing, autoRetry]);
 
   const icon = connected ? <Wifi className="size-3" /> : <WifiOff className="size-3" />;
-  const style = connected ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-400" : "text-muted-foreground";
+  const style = connected ? "border-border bg-secondary text-secondary-foreground" : "text-muted-foreground";
   if (!enabled && !version.current) {
-    return <Badge variant="outline" className={`text-[10px] ${style}`}>{icon}{connected ? "实时" : "重连中"}</Badge>;
+    return <Badge variant="outline" className={`text-xs ${style}`}>{icon}{connected ? "实时" : "重连中"}</Badge>;
   }
   const ms = latency[active];
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger render={<Button variant="outline" size="xs" className={style} aria-label="网络连接与选路" />}>
         {icon}
         <span className="hidden sm:inline">{connected ? labels[active] : "重连中"}</span>
         <span className="tabular-nums">{connected ? (ms != null ? `${ms} ms` : "实时") : "…"}</span>
       </PopoverTrigger>
-      <PopoverContent align="end" className="max-w-[calc(100vw-2rem)]">
+      <PopoverContent align="end" className="max-h-(--available-height) w-80 max-w-[calc(100vw-2rem)] gap-3 overflow-y-auto overscroll-contain p-4 motion-reduce:animate-none motion-reduce:duration-0">
         <div className="flex items-center justify-between">
-          <PopoverTitle>网络连接</PopoverTitle>
+          <PopoverTitle className="text-base font-semibold">网络连接</PopoverTitle>
           {enabled && <Button variant="ghost" size="xs" disabled={probing || state.recoveringIce} onClick={() => void connection.probe(true)}>
-            <RefreshCw className={probing ? "animate-spin" : ""} />{probing ? "测速中" : "重新测速"}
+            <RefreshCw className={probing ? "motion-safe:animate-spin" : ""} />{probing ? "测速中" : "重新测速"}
           </Button>}
         </div>
         {enabled && <div className="space-y-1">
@@ -94,12 +132,12 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
             return (
               <Button
                 key={key} size="sm" variant={preference === key ? "secondary" : "ghost"}
-                className="w-full justify-start" aria-pressed={key === preference}
+                className="h-8 w-full justify-start gap-2" aria-pressed={key === preference}
                 onClick={() => connection.prefer(key)}
               >
                 <Check className={preference === key ? "" : "invisible"} />
                 {labels[key]}
-                {key === active && <span className="text-xs text-primary">当前</span>}
+                {key === active && <span className="text-xs text-foreground">当前</span>}
                 <span className="ml-auto tabular-nums text-xs text-muted-foreground">
                   {key === "webrtc" && state.recoveringIce ? "正在重启 ICE"
                     : key === "webrtc" && state.confirmingTimeout ? "心跳复核中"
@@ -111,17 +149,55 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
           })}
         </div>}
         {"webrtc" in latency && (
-          <div className="space-y-1 border-t pt-2 text-xs text-muted-foreground">
-            <div className="flex justify-between">
-              <span>WebRTC 最近心跳</span>
-              <span className="tabular-nums">{state.lastPongAt
-                ? `${new Date(state.lastPongAt).toLocaleTimeString()} · ${state.lastRtcMs} ms` : "暂无"}</span>
-            </div>
-            <div className="flex justify-between">
-              <span>重连尝试次数</span><span>{state.rtcRetries}</span>
-            </div>
-            {state.rtcIssue && <div>最近事件 · {state.rtcIssue}</div>}
-          </div>
+          <>
+            <Separator />
+            <section aria-label="WebRTC 诊断" className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-medium">WebRTC 诊断</h3>
+                {rtc && hasRtc && <Badge variant="secondary">{path}</Badge>}
+              </div>
+              {rtc && hasRtc && (
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs tabular-nums">
+                  {[
+                    ["握手耗时", rtc.handshakeMs == null ? "—" : rtc.handshakeMs + " ms"],
+                    ["往返延迟", rtc.rttMs == null ? "—" : rtc.rttMs + " ms"],
+                    ["已发送", traffic(rtc.bytesSent)],
+                    ["已接收", traffic(rtc.bytesReceived)],
+                  ].map(([label, value]) => (
+                    <div key={label}>
+                      <dt className="text-muted-foreground">{label}</dt>
+                      <dd className="text-sm font-medium">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              <dl className="space-y-1 text-xs tabular-nums">
+                {rtc && hasRtc && <>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-muted-foreground">传输协议</dt>
+                    <dd>{(rtc.relayProtocol || rtc.protocol)?.toUpperCase() ?? "—"}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-muted-foreground">本端 / 对端候选</dt>
+                    <dd>{rtc.localType ?? "—"} / {rtc.remoteType ?? "—"}</dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-muted-foreground">候选交换失败</dt><dd>{rtc.signalingFailures} 次</dd>
+                  </div>
+                </>}
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">最近心跳</dt>
+                  <dd>{state.lastPongAt
+                    ? `${new Date(state.lastPongAt).toLocaleTimeString()} · ${state.lastRtcMs} ms` : "暂无"}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-muted-foreground">重连尝试</dt><dd>{state.rtcRetries} 次</dd>
+                </div>
+              </dl>
+              {rtc?.turnUnavailable && <p className="text-xs">暂时无法获取本端 TURN 凭据。</p>}
+              {state.rtcIssue && <p className="text-xs">最近事件 · {state.rtcIssue}</p>}
+            </section>
+          </>
         )}
         {enabled && <p className="text-xs leading-relaxed text-muted-foreground">
           优先局域网，其余线路按延迟优选。断线后自动回退。

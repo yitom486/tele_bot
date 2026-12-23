@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -18,14 +19,9 @@ var (
 	tailscaleULA   *net.IPNet
 	clashFakeV4    *net.IPNet
 	clashFakeV6    *net.IPNet
-	dockerBridge   *net.IPNet
-	lan192         *net.IPNet
-	lan10          *net.IPNet
 	globalV6       *net.IPNet
 
-	stunCacheMu sync.Mutex
-	stunIPCache = map[string]string{}
-	dohClient   = &http.Client{Timeout: 3 * time.Second}
+	dohClient = &http.Client{Timeout: 3 * time.Second}
 )
 
 func init() {
@@ -33,9 +29,6 @@ func init() {
 	_, tailscaleULA, _ = net.ParseCIDR("fd7a:115c:a1e0::/48")
 	_, clashFakeV4, _ = net.ParseCIDR("198.18.0.0/15")
 	_, clashFakeV6, _ = net.ParseCIDR("fdfe::/16")
-	_, dockerBridge, _ = net.ParseCIDR("172.16.0.0/12")
-	_, lan192, _ = net.ParseCIDR("192.168.0.0/16")
-	_, lan10, _ = net.ParseCIDR("10.0.0.0/8")
 	_, globalV6, _ = net.ParseCIDR("2000::/3")
 }
 
@@ -52,18 +45,17 @@ func isAllowedCandidateIP(ip net.IP) bool {
 	if clashFakeV4.Contains(ip) || clashFakeV6.Contains(ip) {
 		return false
 	}
-	if dockerBridge.Contains(ip) {
-		return false
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		return lan192.Contains(ip4) || lan10.Contains(ip4) || !ip4.IsPrivate()
+	// RFC 1918 addresses (including 172.16/12) can be physical LANs.
+	// Exclude container interfaces by name, not by their possible subnet.
+	if ip.To4() != nil {
+		return ip.IsGlobalUnicast()
 	}
 	return globalV6.Contains(ip)
 }
 
 func isAllowedInterface(name string) bool {
 	lower := strings.ToLower(name)
-	for _, prefix := range []string{"lo", "tailscale", "meta", "docker", "br-", "veth", "tun", "wg"} {
+	for _, prefix := range []string{"lo", "tailscale", "meta", "docker", "vethernet (docker", "br-", "veth", "tun", "wg"} {
 		if strings.HasPrefix(lower, prefix) {
 			return false
 		}
@@ -71,31 +63,26 @@ func isAllowedInterface(name string) bool {
 	return true
 }
 
-func resolveRealIPv4ViaDoH(host string) string {
+func resolveRealIPv4ViaDoH(ctx context.Context, host string) string {
 	if ip := net.ParseIP(host); ip != nil {
 		return host
 	}
-	stunCacheMu.Lock()
-	if cached, ok := stunIPCache[host]; ok {
-		stunCacheMu.Unlock()
-		return cached
-	}
-	stunCacheMu.Unlock()
-
-	if addrs, err := net.LookupIP(host); err == nil {
+	lookup, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if addrs, err := net.DefaultResolver.LookupIP(lookup, "ip4", host); err == nil {
 		for _, ip := range addrs {
-			if ip4 := ip.To4(); ip4 != nil && !clashFakeV4.Contains(ip4) && !ip4.IsLoopback() {
-				res := ip4.String()
-				stunCacheMu.Lock()
-				stunIPCache[host] = res
-				stunCacheMu.Unlock()
-				return res
+			if ip.IsGlobalUnicast() && !clashFakeV4.Contains(ip) {
+				return ip.String()
 			}
 		}
 	}
 
 	reqURL := fmt.Sprintf("https://dns.alidns.com/resolve?name=%s&type=1", url.QueryEscape(host))
-	resp, err := dohClient.Get(reqURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return host
+	}
+	resp, err := dohClient.Do(req)
 	if err == nil {
 		defer resp.Body.Close()
 		var parsed struct {
@@ -107,12 +94,8 @@ func resolveRealIPv4ViaDoH(host string) string {
 		if json.NewDecoder(resp.Body).Decode(&parsed) == nil {
 			for _, ans := range parsed.Answer {
 				if ans.Type == 1 {
-					if ip := net.ParseIP(ans.Data); ip != nil && ip.To4() != nil && !clashFakeV4.Contains(ip) {
-						res := ip.To4().String()
-						stunCacheMu.Lock()
-						stunIPCache[host] = res
-						stunCacheMu.Unlock()
-						return res
+					if ip := net.ParseIP(ans.Data); ip.To4() != nil && ip.IsGlobalUnicast() && !clashFakeV4.Contains(ip) {
+						return ip.To4().String()
 					}
 				}
 			}
@@ -121,7 +104,7 @@ func resolveRealIPv4ViaDoH(host string) string {
 	return host
 }
 
-func normalizeStunURL(raw string) string {
+func normalizeStunURL(ctx context.Context, raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "stun:") {
 		return trimmed
@@ -131,20 +114,64 @@ func normalizeStunURL(raw string) string {
 	if err != nil {
 		return trimmed
 	}
-	return "stun:" + net.JoinHostPort(resolveRealIPv4ViaDoH(host), port)
+	return "stun:" + net.JoinHostPort(resolveRealIPv4ViaDoH(ctx, host), port)
 }
 
-func resolveStunServers(raw []string) []webrtc.ICEServer {
-	var urls []string
+// A new peer gets a snapshot. Neither health checks nor new offers wait for
+// DNS. Use the configured URL until resolved, and refresh on demand after TTL.
+type stunPool struct {
+	mu      sync.Mutex
+	entries []stunEntry
+	resolve func(context.Context, string) string
+}
+
+type stunEntry struct {
+	raw, current string
+	refreshing   bool
+	expires      time.Time
+}
+
+func newStunPool(raw []string, resolve func(context.Context, string) string) *stunPool {
+	pool := &stunPool{resolve: resolve}
 	for _, s := range raw {
-		trimmed := strings.TrimSpace(s)
-		if trimmed == "" {
-			continue
+		if s = strings.TrimSpace(s); s != "" {
+			pool.entries = append(pool.entries, stunEntry{raw: s, current: s})
 		}
-		urls = append(urls, normalizeStunURL(trimmed))
 	}
-	if len(urls) == 0 {
+	pool.snapshot()
+	return pool
+}
+
+func (p *stunPool) snapshot() []webrtc.ICEServer {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.entries) == 0 {
 		return nil
 	}
+	urls := make([]string, len(p.entries))
+	for i := range p.entries {
+		entry := &p.entries[i]
+		urls[i] = entry.current
+		if !entry.refreshing && time.Now().After(entry.expires) {
+			entry.refreshing = true
+			go p.refresh(entry)
+		}
+	}
 	return []webrtc.ICEServer{{URLs: urls}}
+}
+
+func (p *stunPool) refresh(entry *stunEntry) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	result := p.resolve(ctx, entry.raw)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry.refreshing = false
+	if result == entry.raw {
+		// Retry a failed lookup soon, retaining the last working address.
+		entry.expires = time.Now().Add(30 * time.Second)
+		return
+	}
+	entry.current = result
+	entry.expires = time.Now().Add(5 * time.Minute)
 }

@@ -1,3 +1,20 @@
+import type { TurnCredentials } from "@shared/contracts";
+import { IceExchange, type IceAnswer } from "./ice-exchange";
+
+export interface IceDiagnostics {
+  state: RTCIceConnectionState;
+  handshakeMs?: number;
+  signalingFailures: number;
+  localType?: string;
+  remoteType?: string;
+  protocol?: string;
+  relayProtocol?: string;
+  turnUnavailable?: boolean;
+  rttMs?: number;
+  bytesSent?: number;
+  bytesReceived?: number;
+}
+
 export interface SocketLike {
   readonly readyState: number;
   onopen: ((ev: any) => any) | null;
@@ -17,7 +34,9 @@ export interface WebRtcTransportLike {
     authHeaders: () => Record<string, string>,
     onDrop: (reason?: string) => void,
     onDisconnected?: () => void,
+    turnEnabled?: boolean,
   ): Promise<void>;
+  diagnostics?(): Promise<IceDiagnostics>;
   restartIce?(): Promise<number>;
   ping(instance: string, timeoutMs?: number): Promise<number>;
   fetchApi(path: string, init?: RequestInit): Promise<Response>;
@@ -239,13 +258,54 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
   private uploadDc: RTCDataChannel | null = null;
   private binaryUploads = false;
   private authHeaders: () => Record<string, string> = () => ({});
+  private turnRequest?: AbortController;
+  private turnExpiresAt?: number;
+  private turnUnavailable = false;
+  private handshakeMs?: number;
+  private exchange?: IceExchange;
   private dropped = false;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private onDropCb: ((reason?: string) => void) | null = null;
   private renegotiate?: () => Promise<number>;
 
+  // Read on demand. Never expose raw RTC reports, IPs, credentials or SDP.
+  async diagnostics(): Promise<IceDiagnostics> {
+    const pc = this.pc;
+    const summary: IceDiagnostics = {
+      state: pc?.iceConnectionState ?? "closed",
+      handshakeMs: this.handshakeMs,
+      turnUnavailable: this.turnUnavailable,
+      signalingFailures: this.exchange?.failures ?? 0,
+    };
+    if (!pc) return summary;
+    const stats = await pc.getStats().catch(() => undefined);
+    if (!stats) return summary;
+    let selected: string | undefined;
+    let nominated: string | undefined;
+    stats.forEach((report) => {
+      if (report.type === "transport" && report.selectedCandidatePairId) selected = report.selectedCandidatePairId;
+      if (report.type === "candidate-pair" && report.nominated && report.state === "succeeded") nominated = report.id;
+    });
+    const pair = stats.get(selected ?? nominated ?? "");
+    if (!pair) return summary;
+    const local = stats.get(pair.localCandidateId);
+    return {
+      ...summary,
+      localType: local?.candidateType,
+      remoteType: stats.get(pair.remoteCandidateId)?.candidateType,
+      protocol: local?.protocol,
+      relayProtocol: local?.relayProtocol,
+      rttMs: typeof pair.currentRoundTripTime === "number" ? Math.round(pair.currentRoundTripTime * 1000) : undefined,
+      bytesSent: pair.bytesSent,
+      bytesReceived: pair.bytesReceived,
+    };
+  }
+
   async restartIce() {
     if (!this.isOpen() || !this.renegotiate) throw new Error("ICE restart unavailable");
+    // The Go peer holds its own short-lived allocation credentials. Rebuild
+    // both endpoints via the normal reconnect path when a restart needs fresh ones.
+    if (this.turnExpiresAt && Date.now() + 30_000 >= this.turnExpiresAt) throw new Error("ICE credentials expired");
     return this.renegotiate();
   }
   private seq = 0;
@@ -294,6 +354,10 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
   }
 
   private cleanupInternal(reason: string): void {
+    this.turnRequest?.abort();
+    this.turnRequest = undefined;
+    this.exchange?.close();
+    this.exchange = undefined;
     clearTimeout(this.disconnectTimer);
     this.renegotiate = undefined;
     this.binaryUploads = false;
@@ -425,6 +489,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     authHeaders: () => Record<string, string>,
     onDrop: (reason?: string) => void,
     onDisconnected?: () => void,
+    turnEnabled = false,
   ): Promise<void> {
     this.close();
     if (typeof RTCPeerConnection === "undefined") {
@@ -433,7 +498,31 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
 
     this.dropped = false;
     this.onDropCb = onDrop;
-    const pc = new RTCPeerConnection({ iceServers });
+    const servers: RTCIceServer[] = [...iceServers];
+    this.turnExpiresAt = undefined;
+    this.turnUnavailable = false;
+    if (turnEnabled) {
+      const request = new AbortController();
+      this.turnRequest = request;
+      const timer = setTimeout(() => request.abort(), 2_500);
+      try {
+        const response = await fetch("/api/rtc/turn", {
+          method: "POST", headers: authHeaders(), redirect: "error", cache: "no-store", signal: request.signal,
+        });
+        if (!response.ok) throw new Error("TURN unavailable");
+        const turn = await response.json() as TurnCredentials;
+        if (this.turnRequest !== request) throw new Error("Negotiation cancelled");
+        servers.push({ urls: turn.urls, username: turn.username, credential: turn.credential });
+        this.turnExpiresAt = Date.now() + turn.ttlSeconds * 1_000;
+      } catch {
+        if (this.turnRequest !== request) throw new Error("Negotiation cancelled");
+        this.turnUnavailable = true;
+      } finally {
+        clearTimeout(timer);
+        if (this.turnRequest === request) this.turnRequest = undefined;
+      }
+    }
+    const pc = new RTCPeerConnection({ iceServers: servers });
     const dc = pc.createDataChannel("tele-bot", { ordered: true });
     this.pc = pc;
     this.dc = dc;
@@ -460,20 +549,10 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
 
     let serverPcId: string | null = null;
     let resolveGather = () => {};
-    let pending: RTCIceCandidateInit[] | undefined;
-    const sendCandidate = (pcId: string, candidate: RTCIceCandidateInit) => {
-      void fetch("/api/rtc/candidate", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...authHeaders() },
-        redirect: "error",
-        body: JSON.stringify({ pcId, candidate }),
-      }).catch(() => undefined);
-    };
     pc.onicecandidate = (ev) => {
       if (this.pc !== pc) return;
-      if (!ev.candidate) return resolveGather();
-      if (serverPcId) sendCandidate(serverPcId, ev.candidate.toJSON());
-      else if (pending && pending.length < 64) pending.push(ev.candidate.toJSON());
+      if (ev.candidate) this.exchange?.local(ev.candidate.toJSON());
+      resolveGather();
     };
     pc.onicegatheringstatechange = () => {
       if (pc.iceGatheringState === "complete") resolveGather();
@@ -510,12 +589,13 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
 
     const negotiate = async (signal: AbortSignal, restart: boolean) => {
       const previousId = serverPcId;
-      serverPcId = null;
-      pending = undefined;
+      this.exchange?.close();
+      const exchange = new IceExchange(pc, authHeaders);
+      this.exchange = exchange;
       const gatherPromise = new Promise<void>((resolve) => { resolveGather = resolve; });
       const offer = await pc.createOffer({ iceRestart: restart });
       await pc.setLocalDescription(offer);
-      const timeout = setTimeout(resolveGather, 1_200);
+      const timeout = setTimeout(resolveGather, 150);
       await gatherPromise;
       clearTimeout(timeout);
 
@@ -523,26 +603,26 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       // Earlier candidates are in the SDP. Retain the rest while the offer
       // is in flight, including during an ICE restart on the same peer.
       const localDesc = pc.localDescription ?? offer;
-      pending = [];
       const offerRes = await fetch("/api/rtc/offer", {
         signal,
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders() },
         redirect: "error",
-        body: JSON.stringify({ sdp: localDesc.sdp, type: localDesc.type, pcId: previousId ?? undefined }),
+        body: JSON.stringify({ trickle: true, sdp: localDesc.sdp, type: localDesc.type, pcId: previousId ?? undefined }),
       });
       if (!offerRes.ok) {
         throw new Error(`WebRTC /api/rtc/offer HTTP ${offerRes.status}`);
       }
-      const ans = (await offerRes.json()) as { pcId: string; sdp: string; type: RTCSdpType };
+      const ans = (await offerRes.json()) as IceAnswer;
       if (restart && ans.pcId !== previousId) throw new Error("ICE restart peer mismatch");
       if (signal.aborted || this.pc !== pc) throw new Error("Negotiation cancelled");
       serverPcId = ans.pcId;
-      for (const candidate of pending) sendCandidate(ans.pcId, candidate);
-      pending = undefined;
       await pc.setRemoteDescription({ type: ans.type, sdp: ans.sdp });
+      exchange.start(localDesc.sdp ?? "", ans);
     };
     const handshake = async (restart: boolean) => {
+      const started = performance.now();
+      this.handshakeMs = undefined;
       const abort = new AbortController();
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -552,7 +632,9 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
             deadline = setTimeout(() => reject(new Error("WebRTC connect timeout")), 12_000);
           }),
         ]);
-        return await this.ping(instance, restart ? 5_000 : 2_500);
+        const rtt = await this.ping(instance, restart ? 5_000 : 2_500);
+        this.handshakeMs = Math.round(performance.now() - started);
+        return rtt;
       } finally {
         abort.abort();
         clearTimeout(deadline);

@@ -85,6 +85,12 @@ export class ConnectionManager {
 
   snapshot = () => this.state;
 
+  async rtcDiagnostics() {
+    const rtc = this.webrtcTransport;
+    const summary = await rtc?.diagnostics?.();
+    return rtc === this.webrtcTransport ? summary : undefined;
+  }
+
   origin = (): string => {
     const active = this.state.active;
     if (active === "lan" || active === "tailscale") {
@@ -132,7 +138,9 @@ export class ConnectionManager {
 
   // Only accept fresh, authenticated same-origin bootstrap data. Never use localStorage or URL params.
   configure(config?: WebRoutingDto) {
-    if (this.config?.instance === config?.instance) return;
+    // A late sidecar health check can enable WebRTC without a gateway restart.
+    if (this.config?.instance === config?.instance && this.config?.webrtc?.enabled === config?.webrtc?.enabled &&
+        this.config?.webrtc?.turnEnabled === config?.webrtc?.turnEnabled) return;
     this.generation++;
     this.cooldown.clear();
     this.uploadCooldown.clear();
@@ -153,7 +161,7 @@ export class ConnectionManager {
           /* Ignore malformed endpoints from incompatible servers. */
         }
       }
-      if (config.webrtc?.enabled && config.webrtc.iceServers?.length > 0) {
+      if (config.webrtc?.enabled && (config.webrtc.iceServers?.length > 0 || config.webrtc.turnEnabled)) {
         latency.webrtc = null;
       }
     }
@@ -307,6 +315,7 @@ export class ConnectionManager {
                 this.failed("webrtc", reason?.startsWith("ICE") ? "ICE 连接失效" : "数据通道关闭");
               },
               () => void this.recoverIce(transport),
+              this.config.webrtc!.turnEnabled,
             );
             if (generation !== this.generation) {
               transport.close();

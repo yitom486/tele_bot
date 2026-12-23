@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { WebAppConfigSchema } from "../src/config/schema";
+import { WebRtcRelayAdapter } from "../src/adapters/webrtc-relay.adapter";
+import { type AppConfig, WebAppConfigSchema } from "../src/config/schema";
 import { createIntegrationHarness } from "./integration/harness";
 
 const publicUrl = "https://agent.example.com";
@@ -75,6 +76,10 @@ test("webrtc config works standalone or alongside directOrigins and gates signal
         offerCalls.push(params);
         return { pcId: "pc-1", sdp: "v=0-answer", type: "answer" };
       },
+      readCandidates: async (params) => {
+        expect(params).toEqual({ principalId: "telegram:123456789", pcId: "pc-1", gatherId: "g1" });
+        return { candidates: ["candidate:2"], complete: true };
+      },
       addCandidate: async (params) => {
         candidateCalls.push(params);
         return { ok: true };
@@ -116,6 +121,12 @@ test("webrtc config works standalone or alongside directOrigins and gates signal
     expect(restart.status).toBe(200);
     expect(offerCalls[1]).toMatchObject({ principalId: "telegram:123456789", pcId: "pc-1" });
 
+    const batch = { method: "POST", body: JSON.stringify({ pcId: "pc-1", gatherId: "g1" }) };
+    expect((await fetch(h.baseUrl + "/api/rtc/candidates", batch)).status).toBe(401);
+    const snapshot = await h.apiFetch("/api/rtc/candidates", batch);
+    expect(snapshot.headers.get("cache-control")).toContain("no-store");
+    expect(await snapshot.json()).toEqual({ candidates: ["candidate:2"], complete: true });
+
     const candRes = await h.apiFetch("/api/rtc/candidate", {
       method: "POST",
       body: JSON.stringify({ pcId: "pc-1", candidate: { candidate: "candidate:1" } }),
@@ -154,4 +165,28 @@ test("only authenticated Telegram header requests receive uncached session proof
   } finally {
     await h.dispose();
   }
+});
+
+test("a slow sidecar recovers after startup timeout and cannot revive after disposal", async () => {
+  const config = { webapp: WebAppConfigSchema.parse({ webrtc: { enabled: true, autoStart: false } }) } as AppConfig;
+  let calls = 0;
+  const relay = new WebRtcRelayAdapter(config, {
+    healthTimeoutMs: 0,
+    healthRetryMs: 10,
+    fetchImpl: async () => Response.json({ ok: ++calls > 1 }),
+  });
+  try {
+    await relay.start(8080, "instance");
+    expect(relay.isReady()).toBe(false);
+    for (let i = 0; i < 50 && !relay.isReady(); i++) await Bun.sleep(10);
+    expect(relay.isReady()).toBe(true);
+    expect(calls).toBe(2);
+  } finally {
+    await relay.dispose();
+  }
+  await relay.start(8080, "instance");
+  await relay.dispose();
+  await Bun.sleep(30);
+  expect(calls).toBe(2);
+  expect(relay.isReady()).toBe(false);
 });

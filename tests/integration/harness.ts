@@ -377,6 +377,7 @@ export async function createIntegrationHarness(opts?: {
   distDir?: string;
   directOrigins?: AppConfig["webapp"]["directOrigins"];
   webrtc?: boolean;
+  turn?: AppConfig["webapp"]["webrtc"]["turn"];
   webrtcRelay?: WebRtcRelayPort;
   ownerId?: number;
   extraAllowedUserIds?: number[];
@@ -432,7 +433,7 @@ export async function createIntegrationHarness(opts?: {
       host: "127.0.0.1",
       port: 8788,
       publicUrl: "https://agent.example.com",
-      ...(opts?.webrtc ? { webrtc: { enabled: true, autoStart: false } } : {}),
+      ...(opts?.webrtc ? { webrtc: { enabled: true, autoStart: false, turn: opts.turn } } : {}),
       ...(opts?.directOrigins ? { directOrigins: opts.directOrigins } : { devBypassUserId: ownerId }),
     },
   });

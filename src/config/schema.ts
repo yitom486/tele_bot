@@ -189,7 +189,22 @@ const HttpsOrigin = z.string().trim().refine((value) => {
 }, "Expected a canonical HTTPS origin without credentials, path, query or fragment")
   .transform((value) => new URL(value).origin);
 
+const TurnUrl = z.string().trim().max(512).refine((value) => {
+  const match = /^(turns?):(\[[a-fA-F0-9:.]+\]|[a-zA-Z0-9.-]+)(?::(\d{1,5}))?(?:\?transport=(tcp|udp))?$/.exec(value);
+  if (!match || (match[1] === "turns" && match[4] === "udp")) return false;
+  if (match[3] && (Number(match[3]) < 1 || Number(match[3]) > 65535)) return false;
+  try {
+    return Boolean(new URL("https://" + match[2]).hostname);
+  } catch {
+    return false;
+  }
+}, "Use a TURN URI with no embedded credentials, e.g. turns:relay.example.com:443?transport=tcp");
+
 export const WebRtcConfigSchema = z.object({
+  turn: z.object({
+    urls: z.array(TurnUrl).min(1).max(8),
+    ttlSeconds: z.number().int().min(300).max(86400).default(3600),
+  }).strict().optional(),
   enabled: z.boolean().default(false),
   sidecarUrl: z.string().trim().default("http://127.0.0.1:18990"),
   autoStart: z.boolean().default(true),
@@ -221,6 +236,9 @@ export const WebAppConfigSchema = z.object({
   devBypassUserId: z.number().int().positive().optional(),
   devBypassPrincipalId: z.string().min(1).optional(),
 }).superRefine((cfg, ctx) => {
+  if (cfg.webrtc.turn && (cfg.devBypassUserId || cfg.devBypassPrincipalId)) {
+    ctx.addIssue({ code: "custom", path: ["webrtc", "turn"], message: "Disable devBypass before enabling TURN" });
+  }
   if (!cfg.directOrigins) return;
   const origins = Object.values(cfg.directOrigins).filter(Boolean);
   const entry = HttpsOrigin.safeParse(cfg.publicUrl);

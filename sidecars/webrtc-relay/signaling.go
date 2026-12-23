@@ -13,21 +13,57 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+type turnCredentials struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username"`
+	Credential string   `json:"credential"`
+}
+
 type offerRequest struct {
-	PCID        string `json:"pcId,omitempty"`
-	PrincipalID string `json:"principalId"`
-	SDP         string `json:"sdp"`
-	Type        string `json:"type"`
-	Instance    string `json:"instance,omitempty"`
+	Turn        *turnCredentials `json:"turn,omitempty"`
+	Trickle     bool             `json:"trickle,omitempty"`
+	PCID        string           `json:"pcId,omitempty"`
+	PrincipalID string           `json:"principalId"`
+	SDP         string           `json:"sdp"`
+	Type        string           `json:"type"`
+	Instance    string           `json:"instance,omitempty"`
 }
 
 type offerResponse struct {
-	PCID string `json:"pcId"`
-	SDP  string `json:"sdp"`
-	Type string `json:"type"`
+	GatherID string `json:"gatherId,omitempty"`
+	Complete bool   `json:"complete,omitempty"`
+	PCID     string `json:"pcId"`
+	SDP      string `json:"sdp"`
+	Type     string `json:"type"`
+}
+
+type gatherRequest struct {
+	PrincipalID string `json:"principalId"`
+	PCID        string `json:"pcId"`
+	GatherID    string `json:"gatherId"`
+}
+
+type candidateSnapshot struct {
+	Candidates []string `json:"candidates"`
+	Complete   bool     `json:"complete"`
+}
+
+// Pion includes candidates gathered since SetLocalDescription in each
+// snapshot. Read the completion state first so the final set cannot be lost.
+func localCandidates(pc *webrtc.PeerConnection) candidateSnapshot {
+	result := candidateSnapshot{Complete: pc.ICEGatheringState() == webrtc.ICEGatheringStateComplete, Candidates: []string{}}
+	if desc := pc.LocalDescription(); desc != nil {
+		for line := range strings.Lines(desc.SDP) {
+			if strings.HasPrefix(line, "a=candidate:") {
+				result.Candidates = append(result.Candidates, strings.TrimSpace(line[2:]))
+			}
+		}
+	}
+	return result
 }
 
 type candidateRequest struct {
+	GatherID    string                  `json:"gatherId,omitempty"`
 	PrincipalID string                  `json:"principalId"`
 	PCID        string                  `json:"pcId"`
 	Candidate   webrtc.ICECandidateInit `json:"candidate"`
@@ -62,7 +98,7 @@ func buildRelayHandler(cfg relayConfig, registry *peerRegistry, disableFilters b
 	}
 
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
-	iceServers := resolveStunServers(cfg.StunServers)
+	stun := newStunPool(cfg.StunServers, normalizeStunURL)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +140,11 @@ func buildRelayHandler(cfg relayConfig, registry *peerRegistry, disableFilters b
 			}
 			peer.touch()
 		} else {
-			pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: iceServers})
+			servers := stun.snapshot()
+			if turn := req.Turn; turn != nil {
+				servers = append(servers, webrtc.ICEServer{URLs: turn.URLs, Username: turn.Username, Credential: turn.Credential})
+			}
+			pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: servers})
 			if err != nil {
 				http.Error(w, "NewPeerConnection failed: "+err.Error(), http.StatusInternalServerError)
 				return
@@ -183,7 +223,13 @@ func buildRelayHandler(cfg relayConfig, registry *peerRegistry, disableFilters b
 			return
 		}
 
-		gatherDone := webrtc.GatheringCompletePromise(pc)
+		var gatherDone <-chan struct{}
+		peer.gatherID = ""
+		if req.Trickle {
+			peer.gatherID = randomHex(12)
+		} else {
+			gatherDone = webrtc.GatheringCompletePromise(pc)
+		}
 		if err := pc.SetLocalDescription(answer); err != nil {
 			if removed := registry.remove(pcID); removed != nil {
 				removed.close()
@@ -194,19 +240,52 @@ func buildRelayHandler(cfg relayConfig, registry *peerRegistry, disableFilters b
 			return
 		}
 
-		select {
-		case <-gatherDone:
-		case <-time.After(gatherTimeout):
+		if !req.Trickle {
+			select {
+			case <-gatherDone:
+			case <-time.After(gatherTimeout):
+			}
 		}
-
+		complete := req.Trickle && pc.ICEGatheringState() == webrtc.ICEGatheringStateComplete
 		localDesc := pc.LocalDescription()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(offerResponse{
+			GatherID: peer.gatherID, Complete: complete,
 			PCID: pcID,
 			SDP:  localDesc.SDP,
 			Type: localDesc.Type.String(),
 		})
+	})
+
+	mux.HandleFunc("/candidates", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method Not Allowed", 405)
+			return
+		}
+		if !secretValid(cfg.InternalSecret, r) {
+			http.Error(w, "Unauthorized", 401)
+			return
+		}
+		var req gatherRequest
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.GatherID == "" {
+			http.Error(w, "Missing ICE generation", 400)
+			return
+		}
+		peer := registry.get(req.PCID)
+		if peer == nil || peer.principalID != req.PrincipalID {
+			http.Error(w, "PeerConnection unavailable", 404)
+			return
+		}
+		peer.negotiation.Lock()
+		defer peer.negotiation.Unlock()
+		if req.GatherID != peer.gatherID {
+			http.Error(w, "Stale ICE generation", 409)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(localCandidates(peer.pc))
 	})
 
 	mux.HandleFunc("/candidate", func(w http.ResponseWriter, r *http.Request) {
@@ -230,6 +309,12 @@ func buildRelayHandler(cfg relayConfig, registry *peerRegistry, disableFilters b
 		}
 		if peer.principalID != req.PrincipalID {
 			http.Error(w, "Forbidden: principal mismatch", http.StatusForbidden)
+			return
+		}
+		peer.negotiation.Lock()
+		defer peer.negotiation.Unlock()
+		if req.GatherID != peer.gatherID {
+			http.Error(w, "Stale ICE generation", 409)
 			return
 		}
 		if err := peer.pc.AddICECandidate(req.Candidate); err != nil {

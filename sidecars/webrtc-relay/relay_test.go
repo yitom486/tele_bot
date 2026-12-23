@@ -17,6 +17,11 @@ import (
 )
 
 func TestWebRtcRelayEndToEnd(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testRelay(t, false) })
+	t.Run("trickle", func(t *testing.T) { testRelay(t, true) })
+}
+
+func testRelay(t *testing.T, trickle bool) {
 	largeBody := strings.Repeat("ChunkLine0123456789-", 6000) // ~120 KB (> 24 KB chunk size)
 	var seenHeaders sync.Map
 	wsClosedSignal := make(chan struct{}, 1)
@@ -136,6 +141,7 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 	<-gatherDone
 
 	offerBody, _ := json.Marshal(offerRequest{
+		Trickle:     trickle,
 		PrincipalID: "telegram:1001",
 		SDP:         clientPC.LocalDescription().SDP,
 		Type:        clientPC.LocalDescription().Type.String(),
@@ -195,6 +201,66 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 		t.Fatalf("SetRemoteDescription: %v", err)
 	}
 
+	snapshot := func(principal, id string, want int) candidateSnapshot {
+		t.Helper()
+		payload, _ := json.Marshal(gatherRequest{PrincipalID: principal, PCID: ans.PCID, GatherID: id})
+		req, _ := http.NewRequest(http.MethodPost, relaySrv.URL+"/candidates", bytes.NewReader(payload))
+		req.Header.Set("X-Relay-Secret", cfg.InternalSecret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("snapshot status %d want %d", resp.StatusCode, want)
+		}
+		var batch candidateSnapshot
+		if want == 200 {
+			if err := json.NewDecoder(resp.Body).Decode(&batch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return batch
+	}
+	drain := func(answer offerResponse) {
+		t.Helper()
+		if !trickle {
+			if answer.GatherID != "" {
+				t.Fatal("legacy client unexpectedly requires trickle")
+			}
+			return
+		}
+		if answer.GatherID == "" {
+			t.Fatal("missing generation")
+		}
+		snapshot("telegram:9999", answer.GatherID, 404)
+		deadline := time.Now().Add(3 * time.Second)
+		seen := answer.SDP
+		for {
+			batch := snapshot("telegram:1001", answer.GatherID, 200)
+			for _, candidate := range batch.Candidates {
+				if strings.Contains(seen, candidate) {
+					continue
+				}
+				idx := uint16(0)
+				if err := clientPC.AddICECandidate(webrtc.ICECandidateInit{Candidate: candidate, SDPMLineIndex: &idx}); err != nil {
+					t.Fatal(err)
+				}
+				seen += candidate
+			}
+			if batch.Complete {
+				if len(batch.Candidates) == 0 {
+					t.Fatal("missing final candidates")
+				}
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("gathering did not complete")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	drain(ans)
 	select {
 	case <-dcOpen:
 	case <-time.After(5 * time.Second):
@@ -211,7 +277,7 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-gatherRestart
-	bodyRestart, _ := json.Marshal(offerRequest{PrincipalID: "telegram:1001", PCID: ans.PCID, SDP: clientPC.LocalDescription().SDP, Type: "offer"})
+	bodyRestart, _ := json.Marshal(offerRequest{Trickle: trickle, PrincipalID: "telegram:1001", PCID: ans.PCID, SDP: clientPC.LocalDescription().SDP, Type: "offer"})
 	reqRestart, _ := http.NewRequest(http.MethodPost, relaySrv.URL+"/offer", bytes.NewReader(bodyRestart))
 	reqRestart.Header.Set("X-Relay-Secret", cfg.InternalSecret)
 	respRestart, err := http.DefaultClient.Do(reqRestart)
@@ -227,6 +293,10 @@ func TestWebRtcRelayEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if trickle {
+		snapshot("telegram:1001", ans.GatherID, 409)
+	}
+	drain(updated)
 	sendEnv := func(v any) {
 		raw, _ := json.Marshal(v)
 		if err := dc.SendText(string(raw)); err != nil {
