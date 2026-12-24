@@ -242,7 +242,7 @@ webapp:
   #   tailscale: "${TELE_BOT_TAILSCALE_ORIGIN}"
   #   lan: "${TELE_BOT_LAN_ORIGIN}"
   # Optional WebRTC DataChannel direct relay (Go sidecar in sidecars/webrtc-relay).
-  # The network menu reports handshakes and post-connect heartbeats separately.
+  # Expand WebRTC details in the network menu to see separate handshake and heartbeat counts.
   # LAN first, then latency-based selection. Keep the public origin for signaling and ICE restart.
   # Requires `bun run webrtc:build` before enabling.
   # webrtc:

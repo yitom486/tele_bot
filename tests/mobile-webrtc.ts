@@ -39,17 +39,53 @@ export async function exerciseRtcFallback(page: Page, distDir: string) {
     },
   });
   try {
+    await page.addInitScript(() => {
+      let changed = () => {};
+      Object.assign(window, { Telegram: { WebApp: {
+        platform: "android",
+        isFullscreen: false,
+        onEvent(name: string, fn: () => void) {
+          if (name === "fullscreenChanged") changed = fn;
+        },
+        requestFullscreen() { this.isFullscreen = true; changed(); },
+        exitFullscreen() { this.isFullscreen = false; changed(); },
+        close() { document.body.dataset.hostClosed = "true"; },
+      } } });
+    });
     await page.route("**/*", route => new URL(route.request().url()).origin === h.baseUrl
       ? route.continue() : route.abort());
     await page.goto(h.baseUrl + "/?initData=" + encodeURIComponent(h.signInitData()));
-    await page.getByRole("button", { name: "网络连接与选路" }).tap({ timeout: 6000 });
+    const network = page.getByRole("button", { name: "网络连接与选路" });
+    await network.waitFor({ timeout: 6000 });
+    const header = page.locator("header").filter({ has: network });
+    assert.equal(await header.getByRole("button", { name: /收起为小窗|关闭工作台/ }).count(), 0);
+    await header.getByRole("button", { name: "最大化全屏" }).tap({ timeout: 3000 });
+    await header.getByRole("button", { name: "还原窗口" }).tap({ timeout: 3000 });
+    await network.tap();
     const panel = page.getByRole("region", { name: "WebRTC 诊断" });
+    const expand = panel.getByRole("button", { name: "展开详情" });
+    const collapse = panel.getByRole("button", { name: "收起详情" });
+    const close = page.getByRole("button", { name: "关闭网络面板" });
+    await expand.waitFor({ timeout: 3000 });
+    assert.equal(await expand.getAttribute("aria-expanded"), "false");
+    assert(await panel.getByText("最近心跳").isHidden());
     await panel.getByText("连续两次心跳超时", { exact: false }).waitFor({ timeout: 12000 });
+    assert.match(await panel.innerText(), /当前使用公网入口/);
+    await expand.tap();
+    assert.equal(await collapse.getAttribute("aria-expanded"), "true");
     assert.match(await panel.innerText(), /近期建连成功\s+1 \/ 1 次/);
     assert.match(await panel.innerText(), /近期心跳通过\s+0 \/ 1 次/);
-    assert.match(await panel.innerText(), /当前使用公网入口/);
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
-    console.log("PASS mobile WebRTC: local Chrome peers, handshake, lost heartbeats and public fallback");
+    await collapse.tap();
+    await panel.getByText("最近心跳").waitFor({ state: "hidden" });
+    await expand.tap();
+    await close.tap();
+    await panel.waitFor({ state: "hidden" });
+    assert.equal(await page.locator("body").getAttribute("data-host-closed"), null);
+    await network.tap();
+    await expand.waitFor();
+    assert.equal(await expand.getAttribute("aria-expanded"), "false");
+    console.log("PASS mobile WebRTC: fullscreen toggle, collapsed diagnostics, fallback and panel close");
   } finally {
     await h.dispose();
   }

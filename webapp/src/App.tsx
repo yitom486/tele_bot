@@ -7,13 +7,11 @@ import {
   Layers,
   Maximize2,
   Minimize2,
-  Minus,
   Moon,
   SlidersHorizontal,
   Sun,
   Terminal,
   UnfoldHorizontal,
-  X,
 } from "lucide-react";
 import { ConnectionStatus } from "@/components/ConnectionStatus";
 import { Badge } from "@/components/ui/badge";
@@ -28,13 +26,12 @@ import { useAppVersion } from "@/hooks/use-app-version";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
 import {
   closePlatformApp,
-  exitPlatformFullscreen,
   haptic,
   isPlatformFullscreen,
-  requestPlatformFullscreen,
   subscribePlatformFullscreen,
   supportsPlatformClose,
   supportsPlatformFullscreen,
+  togglePlatformFullscreen,
 } from "@/lib/platform";
 import { watchTelegramSession } from "@/lib/telegram-session";
 import { toggleTheme, useTheme } from "@/lib/theme";
@@ -316,70 +313,20 @@ export function App() {
               {theme.isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </Button>
             <ConnectionStatus connected={wsConnected} version={version} />
-            {(canFullscreen || canClose) && (
-              <div
-                data-slot="window-controls"
-                className="flex items-center rounded-md border border-border/70 bg-muted/40 p-0.5"
+            {canFullscreen && (
+              <Button
+                size="icon"
+                variant="ghost"
+                className="text-muted-foreground hover:text-foreground"
+                title={isFullscreen ? "还原窗口" : "最大化全屏"}
+                aria-label={isFullscreen ? "还原窗口" : "最大化全屏"}
+                onClick={() => {
+                  haptic("light");
+                  togglePlatformFullscreen();
+                }}
               >
-                {canFullscreen && (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-6 w-6 text-muted-foreground hover:text-foreground disabled:opacity-35"
-                    disabled={!isFullscreen}
-                    title={
-                      isFullscreen
-                        ? "收起为小窗（退出全屏）"
-                        : "当前已是小窗（Telegram 不开放最小化 API，可使用顶栏 ⌄ 收起）"
-                    }
-                    aria-label="收起为小窗"
-                    onClick={() => {
-                      haptic("light");
-                      exitPlatformFullscreen();
-                    }}
-                  >
-                    <Minus className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-                {canFullscreen && (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-6 w-6 text-muted-foreground hover:text-foreground"
-                    title={isFullscreen ? "还原窗口" : "最大化全屏"}
-                    aria-label={isFullscreen ? "还原窗口" : "最大化全屏"}
-                    onClick={() => {
-                      haptic("light");
-                      if (isFullscreen) {
-                        exitPlatformFullscreen();
-                      } else {
-                        requestPlatformFullscreen();
-                      }
-                    }}
-                  >
-                    {isFullscreen ? (
-                      <Minimize2 className="h-3.5 w-3.5" />
-                    ) : (
-                      <Maximize2 className="h-3.5 w-3.5" />
-                    )}
-                  </Button>
-                )}
-                {canClose && (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-6 w-6 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
-                    title="关闭工作台（后台任务继续运行）"
-                    aria-label="关闭工作台"
-                    onClick={() => {
-                      haptic("medium");
-                      closePlatformApp();
-                    }}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-              </div>
+                {isFullscreen ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+              </Button>
             )}
           </div>
         </header>
