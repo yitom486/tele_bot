@@ -76,6 +76,7 @@ export class ConnectionManager {
   private rtcFailures = 0;
   private uploadCooldown = new Map<string, number>();
   private heartbeat?: Promise<number | null>;
+  private heartbeatEpoch = 0;
   private readonly listeners = new Set<() => void>();
   private readonly cooldown = new Map<Route, number>();
   private webrtcTransport: WebRtcTransportLike | null = null;
@@ -131,8 +132,13 @@ export class ConnectionManager {
     for (const listener of this.listeners) listener();
   }
 
-  private closeRtc() {
+  private invalidateHeartbeat() {
+    this.heartbeatEpoch++;
     this.heartbeat = undefined;
+  }
+
+  private closeRtc() {
+    this.invalidateHeartbeat();
     const previous = this.webrtcTransport;
     this.webrtcTransport = null;
     previous?.close();
@@ -221,7 +227,7 @@ export class ConnectionManager {
     this.history.record("webrtc", ms);
     this.update({
       lastPongAt: Date.now(), lastRtcMs: ms, confirmingTimeout: false,
-      ...(this.state.confirmingTimeout ? { rtcIssue: "心跳复核正常，已保留直连" } : {}),
+      ...(this.state.confirmingTimeout ? { rtcIssue: "心跳复核正常，已保留 WebRTC 连接" } : {}),
       latency: { ...this.state.latency, webrtc: ms },
     });
   }
@@ -231,26 +237,29 @@ export class ConnectionManager {
     if (this.heartbeat) return this.heartbeat;
     const rtc = this.webrtcTransport;
     const instance = this.config?.instance;
-    const history = this.history;
+    const epoch = this.heartbeatEpoch;
     if (!rtc || !instance || this.state.recoveringIce) return Promise.resolve(null);
-    const stale = () => rtc !== this.webrtcTransport || this.state.recoveringIce || history !== this.history;
+    const stale = () => epoch !== this.heartbeatEpoch || rtc !== this.webrtcTransport;
     const check = async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const timeout = this.history.heartbeatMs();
           const ms = await rtc.ping(instance, attempt ? Math.max(2_500, timeout) : timeout);
           if (stale()) return null;
+          this.history.recordHeartbeat(attempt ? "recovered" : "passed");
           this.recordPong(ms);
           return ms;
         } catch (error) {
           if (stale()) return null;
           if (!rtc.isOpen() || !(error instanceof Error && error.message === "WebRTC ping timeout")) {
-            this.failed("webrtc", "直连通道不可用");
+            this.history.recordHeartbeat("failed");
+            this.failed("webrtc", "WebRTC 通道不可用");
             return null;
           }
           if (!attempt) this.update({ confirmingTimeout: true });
         }
       }
+      this.history.recordHeartbeat("failed");
       this.failed("webrtc", "连续两次心跳超时");
       return null;
     };
@@ -268,6 +277,8 @@ export class ConnectionManager {
       return;
     }
     this.generation++;
+    // ICE restart reuses the transport. A pre-restart ping may finish after recovery.
+    this.invalidateHeartbeat();
     this.update({ recoveringIce: true, confirmingTimeout: false, probing: false, rtcIssue: "ICE 连接中断" });
     try {
       const ms = await rtc.restartIce();
@@ -283,12 +294,15 @@ export class ConnectionManager {
     const network = networkKind();
     if (network !== this.network || reconnected) {
       this.network = network;
-      this.heartbeat = undefined;
+      this.invalidateHeartbeat();
       this.history = new RouteHistory();
       this.cooldown.clear();
       this.rtcFailures = 0;
       this.generation++;
-      this.update({ probing: false, rtcRetryAt: undefined, confirmingTimeout: false });
+      this.update({
+        probing: false, rtcRetryAt: undefined, confirmingTimeout: false,
+        lastPongAt: undefined, lastRtcMs: undefined, rtcIssue: undefined, rtcRetries: 0,
+      });
     }
     if (this.state.preference === "entry") return;
     return this.probe(false, true);

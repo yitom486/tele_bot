@@ -3,6 +3,76 @@ import { ConnectionManager, selectRoute } from "../webapp/src/lib/connection";
 import { icePath, RouteHistory } from "../webapp/src/lib/route-history";
 import type { WebRtcTransportLike } from "../webapp/src/lib/webrtc-transport";
 
+const routing = { instance: "one", origins: {}, webrtc: { enabled: true, iceServers: [{ urls: ["stun:example.com"] }] } };
+
+function connectionWith(ping: WebRtcTransportLike["ping"]) {
+  let disconnect: (() => void) | undefined;
+  const manager = new ConnectionManager(async () => Response.json({ instance: "one" }), () => ({
+    async connect(_ice, _id, _auth, _drop, onDisconnect) { disconnect = onDisconnect; },
+    ping,
+    restartIce: async () => 54,
+    isOpen: () => true,
+    close() {},
+    fetchApi: async () => Response.json({}),
+    openSocket() { throw new Error("unexpected socket"); },
+  }));
+  manager.configure(routing);
+  return { manager, interrupt: () => disconnect?.() };
+}
+
+test("a successful handshake followed by two timeouts is one failed heartbeat and a fallback", async () => {
+  let pings = 0;
+  const { manager } = connectionWith(async () => {
+    pings++;
+    throw new Error("WebRTC ping timeout");
+  });
+  await manager.probe();
+  expect(pings).toBe(2);
+  expect(manager.snapshot()).toMatchObject({ active: "entry", rtcIssue: "连续两次心跳超时" });
+  expect(manager.rtcHistory()).toMatchObject({
+    attempts: 1, successes: 1, heartbeat: { checks: 1, passed: 0, recovered: 0 },
+  });
+});
+
+test("shared heartbeat retries count once, and late results cannot undo ICE recovery", async () => {
+  const delayed = Promise.withResolvers<number>();
+  let pings = 0;
+  const { manager, interrupt } = connectionWith(async () => {
+    pings++;
+    if (pings === 2 || pings === 5) throw new Error("WebRTC ping timeout");
+    return pings === 4 ? delayed.promise : 20;
+  });
+  await manager.probe();
+  const check = manager.keepAlive();
+  expect(manager.keepAlive()).toBe(check);
+  expect(await check).toBe(20);
+  const previous = manager.keepAlive();
+  interrupt();
+  await Promise.resolve();
+  expect(manager.snapshot().lastRtcMs).toBe(54);
+  delayed.resolve(900);
+  expect(await previous).toBeNull();
+  expect(manager.snapshot().lastRtcMs).toBe(54);
+  expect(manager.rtcHistory().heartbeat).toEqual({ checks: 2, passed: 2, recovered: 1 });
+  await manager.resume(true);
+  expect(manager.rtcHistory().heartbeat).toEqual({ checks: 1, passed: 1, recovered: 1 });
+  expect(manager.rtcHistory().attempts).toBe(0);
+});
+
+test("heartbeat samples expire independently from handshakes and never include failed API calls", () => {
+  let now = 0;
+  const history = new RouteHistory(() => now);
+  history.recordHandshake(230);
+  history.recordHeartbeat("failed");
+  now++;
+  for (let i = 0; i < 12; i++) history.recordHeartbeat("passed");
+  history.record("webrtc", null);
+  now = 15 * 60_000;
+  expect(history.summary(false)).toMatchObject({ attempts: 0, heartbeat: { checks: 12, passed: 12, recovered: 0 } });
+  now++;
+  expect(history.summary(false).heartbeat.checks).toBe(0);
+});
+
 test("slow probes expand deadlines, fast networks recover, TURN keeps a longer floor", () => {
   const history = new RouteHistory();
   expect(history.handshakeMs(false)).toBe(12_000);

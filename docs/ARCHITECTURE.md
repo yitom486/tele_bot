@@ -517,6 +517,8 @@ erDiagram
 
 ### 可选的直连选路
 
+`RouteHistory` 分开保存建连、应用心跳和线路延迟。一次共享心跳的首次尝试与超时复核只产生一个最终结果。关闭连接、网络切换和 ICE 重启会让旧心跳失效，避免迟到的结果覆盖恢复后的延迟或触发错误回退。诊断统计只保存在页面内存中。
+
 浏览器始终从公网入口获取页面和带鉴权的 `/api/bootstrap`。启用 `webapp.directOrigins` 或 `webapp.webrtc` 后，HTTP 层在响应中加入 `routing`（含进程实例标识 `instanceId`、运维配置的 HTTPS 源以及可选的 `webrtc` ICE 配置）。前端只信任新鲜的同源响应，启动缓存不参与选路。每个端点必须反代同一进程。实例标识只用来发现错误回源，身份验证依赖 HTTPS / DTLS、Telegram 签名和既有的会话归属检查。
 
 开启 `webapp.webrtc.enabled: true` 后，`WebRtcRelayAdapter` 会在本机回环拉起 `sidecars/webrtc-relay`（Go `pion/webrtc`），前端通过已鉴权的 `POST /api/rtc/offer` 与 `POST /api/rtc/candidate` 完成 SDP/ICE 交换（网关侧使用每进程随机 `RTC_INTERNAL_SECRET` 与 `principalId` 归属隔离保护回环控制面），并在建立加密 DataChannel 后多路复用 HTTP API 与 `/ws` / `/ws/terminal` WebSocket 隧道。Sidecar 严格限制转发路径白名单为 `/api/*`、`/health`、`/ws` 与 `/ws/terminal`（拒绝 `/webhook` 及路径穿越），并注入 `Origin` 与保留全部鉴权头回源至本机 `127.0.0.1:8788`。

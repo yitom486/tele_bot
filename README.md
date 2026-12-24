@@ -186,6 +186,8 @@ curl -fsS https://agent.example.com/version.json
 
 如果远程访问延迟较高，可以再配置局域网、Tailscale 或 WebRTC 直连。保留公网 HTTPS 入口，首次加载、连接协商和断线回退仍会用到它。
 
+点顶部网络图标，打开「WebRTC 诊断」可分别查看近期建连成功次数和建连后的心跳通过次数。连接不稳定时，先看当前使用的线路和最近事件。[了解心跳复核和回退](./docs/OPERATIONS.md#线路质量和超时)
+
 ## Linux 后台运行
 
 建议将网关和 Worker 分开运行。网关负责 Telegram 和工作台连接，Worker 负责执行 Agent 任务。这样单独更新网关时，Worker 可以继续执行当前任务。

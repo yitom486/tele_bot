@@ -5,7 +5,9 @@ const WINDOW_MS = 15 * 60_000;
 const LIMIT = 12;
 const MIN_SAMPLES = 3;
 
-type Sample = { at: number; ms: number | null };
+type Timed = { at: number };
+type Sample = Timed & { ms: number | null };
+type Heartbeat = Timed & { outcome: "passed" | "recovered" | "failed" };
 type Path = "direct" | "relay" | "unknown";
 type Attempt = Sample & { path: Path; timedOut: boolean };
 
@@ -46,16 +48,17 @@ export class RouteHistory {
   private readonly rtts: Record<Route, Sample[]> = { entry: [], lan: [], tailscale: [], webrtc: [] };
   private readonly probes: Record<Exclude<Route, "webrtc">, Sample[]> = { entry: [], lan: [], tailscale: [] };
   private readonly handshakes: Attempt[] = [];
+  private readonly heartbeats: Heartbeat[] = [];
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  private recent<T extends Sample>(samples: T[]): T[] {
+  private recent<T extends Timed>(samples: T[]): T[] {
     const cutoff = this.now() - WINDOW_MS;
     while (samples.length && samples[0].at <= cutoff) samples.shift();
     return samples;
   }
 
-  private add<T extends Sample>(samples: T[], sample: T) {
+  private add<T extends Timed>(samples: T[], sample: T) {
     this.recent(samples).push(sample);
     if (samples.length > LIMIT) samples.shift();
   }
@@ -77,6 +80,11 @@ export class RouteHistory {
     return sample;
   }
 
+  // One completed application check, including its optional timeout confirmation.
+  recordHeartbeat(outcome: Heartbeat["outcome"]) {
+    this.add(this.heartbeats, { at: this.now(), outcome });
+  }
+
   probeMs(route: Exclude<Route, "webrtc">) {
     return deadline(this.recent(this.probes[route]), 2_500, 1_200, 5_000, 3);
   }
@@ -95,7 +103,13 @@ export class RouteHistory {
   summary(turn: boolean) {
     const attempts = this.recent(this.handshakes);
     const successes = attempts.filter(s => s.ms != null);
+    const heartbeats = this.recent(this.heartbeats);
     return {
+      heartbeat: {
+        checks: heartbeats.length,
+        passed: heartbeats.filter(s => s.outcome !== "failed").length,
+        recovered: heartbeats.filter(s => s.outcome === "recovered").length,
+      },
       attempts: attempts.length,
       successes: successes.length,
       direct: successes.filter(s => s.path === "direct").length,

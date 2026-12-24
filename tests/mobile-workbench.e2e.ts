@@ -14,6 +14,7 @@ import { exerciseSessionScroll } from "./mobile-session-scroll";
 import { exerciseOperations } from "./mobile-operations";
 import { exerciseProjectConfig } from "./mobile-project-config";
 import { exerciseThemeToggle } from "./mobile-theme";
+import { exerciseRtcFallback } from "./mobile-webrtc";
 import { exerciseWorkspaceScroll } from "./mobile-workspace-scroll";
 import { exerciseWorkspaceMarkdown } from "./mobile-workspace-markdown";
 
@@ -464,6 +465,9 @@ try {
   const executablePath = process.env.CHROME_PATH || Bun.which("google-chrome") || Bun.which("chromium");
   const browser = await chromium.launch({ executablePath: executablePath ?? undefined });
   try {
+    const rtcPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseRtcFallback(rtcPage, distDir);
+    await rtcPage.close();
     const themePage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseThemeToggle(themePage, distDir);
     await themePage.close();

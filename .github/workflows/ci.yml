@@ -17,6 +17,7 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       webapp: ${{ steps.filter.outputs.webapp }}
       shared: ${{ steps.filter.outputs.shared }}
+      relay: ${{ steps.filter.outputs.relay }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +35,7 @@ jobs:
             echo "backend=true" >> "$GITHUB_OUTPUT"
             echo "webapp=true" >> "$GITHUB_OUTPUT"
             echo "shared=true" >> "$GITHUB_OUTPUT"
+            echo "relay=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -48,19 +50,28 @@ jobs:
             echo "backend=true" >> "$GITHUB_OUTPUT"
             echo "webapp=true" >> "$GITHUB_OUTPUT"
             echo "shared=true" >> "$GITHUB_OUTPUT"
+            echo "relay=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          FILES=$(git diff --name-only "$BASE_REF" HEAD)
+          FILES=$(git diff --no-renames --name-only "$BASE_REF" HEAD)
           echo "Changed files:"
           echo "$FILES"
 
           BACKEND=false
           WEBAPP=false
           SHARED=false
+          RELAY=false
 
           while IFS= read -r f; do
             [ -z "$f" ] && continue
+            case "$f" in
+              sidecars/webrtc-relay/*|.github/workflows/ci.yml|tests/mobile-webrtc.ts|\
+              src/adapters/webrtc-relay.adapter.ts|src/server/app.ts|src/config/schema.ts|src/ports/outbound.ts|src/shared/contracts.ts|\
+              webapp/src/lib/webrtc-transport.ts|webapp/src/lib/ice-exchange.ts|webapp/src/lib/connection.ts)
+                RELAY=true
+                ;;
+            esac
             case "$f" in
               src/shared/*|tests/mobile-*.ts|tests/integration/harness.ts|package.json|bun.lock|.github/workflows/ci.yml)
                 SHARED=true
@@ -79,6 +90,22 @@ jobs:
           echo "backend=$BACKEND" >> "$GITHUB_OUTPUT"
           echo "webapp=$WEBAPP" >> "$GITHUB_OUTPUT"
           echo "shared=$SHARED" >> "$GITHUB_OUTPUT"
+          echo "relay=$RELAY" >> "$GITHUB_OUTPUT"
+
+  relay-verify:
+    needs: changes
+    if: needs.changes.outputs.relay == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecars/webrtc-relay/go.mod
+          cache-dependency-path: sidecars/webrtc-relay/go.sum
+      - name: Test WebRTC relay with race detection
+        working-directory: sidecars/webrtc-relay
+        run: go test -race -count=1 ./...
 
   backend-verify:
     needs: changes
@@ -158,12 +185,12 @@ jobs:
           wait $PID_WTEST
           wait $PID_WBUILD
 
-      - name: Exercise mobile composer and queue in Chrome
-        timeout-minutes: 2
+      - name: Exercise the mobile workbench and WebRTC fallback in Chrome
+        timeout-minutes: 4
         run: bun run test:mobile webapp/dist
 
   verify:
-    needs: [changes, backend-verify, webapp-verify]
+    needs: [changes, backend-verify, webapp-verify, relay-verify]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -171,6 +198,13 @@ jobs:
         run: |
           B="${{ needs.backend-verify.result }}"
           W="${{ needs.webapp-verify.result }}"
-          echo "backend-verify=$B, webapp-verify=$W"
+          R="${{ needs.relay-verify.result }}"
+          echo "backend-verify=$B, webapp-verify=$W, relay-verify=$R"
+          [ "${{ needs.changes.result }}" = "success" ] || exit 1
+          if [ "${{ needs.changes.outputs.relay }}" = "true" ]; then
+            [ "$R" = "success" ] || exit 1
+          elif [ "$R" != "skipped" ]; then
+            exit 1
+          fi
           if [ "$B" != "success" ] && [ "$B" != "skipped" ]; then exit 1; fi
           if [ "$W" != "success" ] && [ "$W" != "skipped" ]; then exit 1; fi

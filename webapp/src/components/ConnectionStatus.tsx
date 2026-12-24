@@ -44,6 +44,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
   const [rtc, setRtc] = useState<IceDiagnostics>();
   const hasRtc = latency.webrtc != null;
   const history = open ? connection.rtcHistory() : undefined;
+  const heartbeatStats = history?.heartbeat;
   useEffect(() => {
     if (!open || !hasRtc) {
       setRtc(undefined);
@@ -194,13 +195,24 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
                 <div className="flex justify-between gap-2">
                   <dt className="text-muted-foreground">重连尝试</dt><dd>{state.rtcRetries} 次</dd>
                 </div>
-                {history && history.attempts > 0 && <>
+                {history && history.attempts > 0 && (
                   <div className="flex justify-between gap-2">
                     <dt className="text-muted-foreground">近期建连成功</dt>
                     <dd>{history.successes} / {history.attempts} 次</dd>
                   </div>
+                )}
+                {heartbeatStats && heartbeatStats.checks > 0 && (
                   <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">成功路径</dt>
+                    <dt className="text-muted-foreground">近期心跳通过</dt>
+                    <dd className="text-right">
+                      {heartbeatStats.passed} / {heartbeatStats.checks} 次
+                      {heartbeatStats.recovered > 0 && <span>（含复核 {heartbeatStats.recovered} 次）</span>}
+                    </dd>
+                  </div>
+                )}
+                {history && history.attempts > 0 && <>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-muted-foreground">建连路径</dt>
                     <dd>直连 {history.direct} · 中继 {history.relay}{history.unknown > 0 && " · 未知 " + history.unknown}</dd>
                   </div>
                   <div className="flex justify-between gap-2">
@@ -209,6 +221,9 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
                   </div>
                 </>}
               </dl>
+              {!hasRtc && rtcRetryAt != null && active !== "webrtc" && (
+                <p className="text-xs font-medium">WebRTC 不可用，当前使用{labels[active]}</p>
+              )}
               {rtc?.turnUnavailable && <p className="text-xs">暂时无法获取本端 TURN 凭据。</p>}
               {state.rtcIssue && <p className="text-xs">最近事件 · {state.rtcIssue}</p>}
             </section>
