@@ -97,6 +97,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
     network?.addEventListener("change", resume);
     window.addEventListener("online", resume);
     window.addEventListener("pageshow", resume);
+    window.addEventListener("tele-bot:activated", resume);
     document.addEventListener("visibilitychange", resume);
     return () => {
       window.clearInterval(timer);
@@ -104,6 +105,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
       network?.removeEventListener("change", resume);
       window.removeEventListener("online", resume);
       window.removeEventListener("pageshow", resume);
+      window.removeEventListener("tele-bot:activated", resume);
       document.removeEventListener("visibilitychange", resume);
     };
   }, [enabled]);

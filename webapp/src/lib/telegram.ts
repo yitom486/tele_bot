@@ -273,6 +273,11 @@ export function initTelegramWebApp(): void {
 
     syncTelegramTheme();
     scheduleTelegramViewportResync();
+    tg.onEvent?.("deactivated", () => window.dispatchEvent(new Event("tele-bot:deactivated")));
+    tg.onEvent?.("activated", () => {
+      scheduleTelegramViewportResync();
+      window.dispatchEvent(new Event("tele-bot:activated"));
+    });
     tg.onEvent?.("themeChanged", syncTelegramTheme);
     tg.onEvent?.("viewportChanged", syncTelegramViewport);
     tg.onEvent?.("safeAreaChanged", syncTelegramSafeAreas);
@@ -366,30 +371,23 @@ export function getDeepLinkParams(): { sessionId?: string; turnId?: string } {
   };
 }
 
-export function getTelegramCacheUserKey(): string {
-  const unsafeId = (
-    window as unknown as { Telegram?: { WebApp?: { initDataUnsafe?: { user?: { id?: number } } } } }
-  ).Telegram?.WebApp?.initDataUnsafe?.user?.id;
-  if (typeof unsafeId === "number" && Number.isFinite(unsafeId)) {
-    return String(unsafeId);
-  }
-  if (typeof window !== "undefined") {
-    const hashInitData = parseTelegramHashInitData(window.location.hash).trim();
-    if (hashInitData) {
-      try {
-        const userRaw = new URLSearchParams(hashInitData).get("user");
-        if (userRaw) {
-          const parsed = JSON.parse(userRaw) as { id?: number };
-          if (typeof parsed.id === "number" && Number.isFinite(parsed.id)) {
-            return String(parsed.id);
-          }
-        }
-      } catch {
-        // ignore malformed hash user JSON
-      }
+// Namespace only. The authenticated bootstrap or socket hello must confirm access
+// before showing cached content. Never derive identity from an unsigned URL parameter.
+export function getTelegramCacheUserKey(): string | null {
+  if (typeof window === "undefined" || isDevBypassEnabled()) return null;
+  try {
+    const params = new URLSearchParams(getTelegramInitData());
+    const raw = params.get("user");
+    if (!raw || !params.has("hash") || params.getAll("user").length !== 1) return null;
+    const user: unknown = JSON.parse(raw);
+    if (user && typeof user === "object" && "id" in user &&
+        typeof user.id === "number" && Number.isSafeInteger(user.id) && user.id > 0) {
+      return String(user.id);
     }
+  } catch {
+    // Malformed or unavailable launch data is never a shared cache key.
   }
-  return isDevBypassEnabled() ? "dev" : "anon";
+  return null;
 }
 
 export function haptic(kind: "light" | "medium" | "success" | "error" = "light"): void {

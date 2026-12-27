@@ -83,7 +83,8 @@ export function TurnReaderView({
   const readerWorkspace = useMemo(() => ({ sessionId, root: workspaceRoot }), [sessionId, workspaceRoot]);
 
   const { sessionPermissions } = useReaderSync(sessionId, isActive);
-  const { allTurns, messages, hasEarlier, onLoadEarlier } = useTurnHistory(sessionId, isActive, liveStream);
+  const { allTurns, messages, hasEarlier, onLoadEarlier, isPreview, retryHistory } =
+    useTurnHistory(sessionId, isActive, liveStream);
   const { attachmentHandle, uploadStatus, resolveServerAttachmentId, handleHydrateAttachment } =
     useComposerAttachments(sessionId, setSendError);
   const { onNew, previewPrompt, handleBusySubmit, handleSubmitPendingQuestion, scrollToBottomSignal } =
@@ -133,27 +134,28 @@ export function TurnReaderView({
 
   const isTurnRunning = Boolean(liveStream);
 
+  // Only a live response can offer a follow-up action from the last turn.
+  const latestTurn = isPreview ? undefined : allTurns[0];
   const pendingQuestion = useMemo(
-    () => (liveStream ? null : extractPendingQuestion(allTurns[0])),
-    [liveStream, allTurns],
+    () => (liveStream ? null : extractPendingQuestion(latestTurn)),
+    [liveStream, latestTurn],
   );
 
   const latestTurnPlan = useMemo(
-    () => (liveStream?.plan?.length ? undefined : extractTurnPlan(allTurns[0])),
-    [liveStream?.plan, allTurns],
+    () => (liveStream?.plan?.length ? undefined : extractTurnPlan(latestTurn)),
+    [liveStream?.plan, latestTurn],
   );
 
   const activeProposedPlan = useMemo(() => {
     if (liveStream?.proposedPlan?.trim()) {
       return { key: `live:${liveStream.turnId ?? "current"}`, text: liveStream.proposedPlan.trim() };
     }
-    const latestTurn = allTurns[0];
     const fromTurn = extractProposedPlan(latestTurn);
     if (fromTurn && latestTurn) {
       return { key: `turn:${latestTurn.id}`, text: fromTurn };
     }
     return null;
-  }, [liveStream?.proposedPlan, liveStream?.turnId, allTurns]);
+  }, [liveStream?.proposedPlan, liveStream?.turnId, latestTurn]);
 
   const contextUsageInfo = useMemo(() => {
     const cu = view?.contextUsage;
@@ -249,7 +251,12 @@ export function TurnReaderView({
               )}
             </>
           )}
-          <span className="text-[11px] text-muted-foreground shrink-0">{allTurns.length} 轮记录</span>
+          <span className="text-[11px] text-muted-foreground shrink-0">
+            {isPreview ? "缓存预览" : `${allTurns.length} 轮记录`}
+          </span>
+          {retryHistory && (
+            <Button variant="outline" size="xs" onClick={() => void retryHistory()}>重试历史</Button>
+          )}
           {contextUsageInfo && (
             <Badge
               variant="outline"

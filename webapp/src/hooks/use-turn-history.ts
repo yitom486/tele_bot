@@ -56,7 +56,8 @@ export function useTurnHistory(
   const head = allTurns[0];
   const hasMatchingStream = liveStream && (!liveStream.turnId || liveStream.turnId === head?.id);
   const unmatchedTurnId =
-    isActive && wsConnected && !hasMatchingStream && isTurnInProgress(head?.phase) ? head.id : null;
+    isActive && wsConnected && !turnsQuery.isPreview && !hasMatchingStream && isTurnInProgress(head?.phase)
+      ? head.id : null;
   const refetchTurns = turnsQuery.refetch;
   useEffect(() => {
     // An in-flight history read may itself predate the handshake.
@@ -139,7 +140,7 @@ export function useTurnHistory(
   const isBootstrapTurnWindow =
     bootstrapData?.initialSessionId === sessionId &&
     typeof bootstrapData.initialHasMoreTurns === "boolean" &&
-    !turnsQuery.isFetchedAfterMount &&
+    !turnsQuery.isPreview &&
     allTurns.length <= 8;
   const hasEarlier =
     !exhaustedEarlier &&
@@ -166,7 +167,8 @@ export function useTurnHistory(
   const hasMessage = useEffectEvent((id: string) => messages.some(message => message.id === id));
   useEffect(() => {
     const saved = readerPosition(sessionId);
-    if (!saved || !isActive || !expandedInitialWindow || turnsQuery.isFetching || hasMessage(saved.messageId)) return;
+    if (!saved || !isActive || !expandedInitialWindow || turnsQuery.isFetching ||
+        turnsQuery.isPreview || !turnsQuery.data || hasMessage(saved.messageId)) return;
     if (!hasEarlier || allTurns.length > saved.loadedTurns) {
       clearReaderPosition(sessionId);
       return;
@@ -174,7 +176,10 @@ export function useTurnHistory(
     void onLoadEarlier().catch(() => {
       if (readerPosition(sessionId) === saved) clearReaderPosition(sessionId);
     });
-  }, [sessionId, isActive, expandedInitialWindow, turnsQuery.isFetching, allTurns.length, hasEarlier, onLoadEarlier]);
+  }, [sessionId, isActive, expandedInitialWindow, turnsQuery.isFetching, turnsQuery.isPreview, turnsQuery.data, allTurns.length, hasEarlier, onLoadEarlier]);
 
-  return { allTurns, messages, onLoadEarlier, hasEarlier };
+  return {
+    allTurns, messages, onLoadEarlier, hasEarlier, isPreview: turnsQuery.isPreview,
+    retryHistory: turnsQuery.error && !turnsQuery.isFetching ? refetchTurns : undefined,
+  };
 }

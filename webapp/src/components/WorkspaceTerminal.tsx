@@ -324,6 +324,7 @@ export function WorkspaceTerminal({
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("online", handleResumeReconnect);
     window.addEventListener("pageshow", handleResumeReconnect);
+    window.addEventListener("tele-bot:activated", handleResumeReconnect);
 
     return () => {
       disposed = true;
@@ -336,6 +337,7 @@ export function WorkspaceTerminal({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("online", handleResumeReconnect);
       window.removeEventListener("pageshow", handleResumeReconnect);
+      window.removeEventListener("tele-bot:activated", handleResumeReconnect);
       window.clearTimeout(linkTimer);
       dataDisp.dispose();
       resizeDisp.dispose();

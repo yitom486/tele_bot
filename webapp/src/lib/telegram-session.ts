@@ -116,6 +116,7 @@ export function watchTelegramSession(onChange: (notice: string | null) => void) 
   document.addEventListener("visibilitychange", check);
   window.addEventListener("online", check);
   window.addEventListener("pageshow", check);
+  window.addEventListener("tele-bot:activated", check);
   void check();
   return () => {
     stopped = true;
@@ -123,5 +124,6 @@ export function watchTelegramSession(onChange: (notice: string | null) => void) 
     document.removeEventListener("visibilitychange", check);
     window.removeEventListener("online", check);
     window.removeEventListener("pageshow", check);
+    window.removeEventListener("tele-bot:activated", check);
   };
 }

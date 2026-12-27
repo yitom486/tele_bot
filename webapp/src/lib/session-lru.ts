@@ -5,7 +5,7 @@ export const DEFAULT_KEEP_ALIVE_SLOTS = 3;
 
 // Only evicted readers need a bookmark. Never keep DOM references or message
 // contents here, or write to the persisted draft store on each scroll event.
-type ReaderPosition = { messageId: string; offsetTop: number; loadedTurns: number };
+export type ReaderPosition = { messageId: string; offsetTop: number; loadedTurns: number };
 const positions = new Map<string, ReaderPosition>();
 const MAX_READER_POSITIONS = 8;
 

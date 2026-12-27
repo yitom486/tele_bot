@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import { persist, type PersistStorage } from "zustand/middleware";
+import { shallow } from "zustand/vanilla/shallow";
 import type {
   AvailableCommandDto,
   LiveStreamDeltaDto,
@@ -16,7 +17,9 @@ import {
   upsertComposerAttachmentList,
 } from "@/lib/composer-drafts";
 import { changedTurn } from "@/lib/realtime-sync";
-import { getDeepLinkParams } from "@/lib/platform";
+import { readView, loadAnchor } from "@/lib/workbench-resume";
+import { rememberReaderPosition } from "@/lib/session-lru";
+import { cacheOwner, getDeepLinkParams, isDevBypassEnabled } from "@/lib/platform";
 import {
   pruneQueuedPromptsMap,
   shouldClearLiveStream,
@@ -27,30 +30,31 @@ import {
 const MAX_PERSISTED_DRAFTS = 50;
 const MAX_SINGLE_DRAFT_CHARS = 100_000;
 
-const safeDraftStorage: StateStorage = {
-  getItem: (name) => {
-    if (typeof window === "undefined") return null;
+const legacyKey = "tele_bot:drafts:v1";
+const draftOwner = cacheOwner ?? (typeof window !== "undefined" && isDevBypassEnabled() ? "dev" : null);
+type DraftState = Pick<WorkbenchStore, "layoutWidth" | "composerDrafts" | "composerAttachments" |
+  "terminalDrafts" | "cachedCommandsByRuntime" | "queuedPrompts">;
+
+let lastSaved: DraftState | undefined;
+const safeDraftStorage: PersistStorage<DraftState> = {
+  getItem(name) {
+    if (!draftOwner) return null;
     try {
-      return window.localStorage.getItem(name);
-    } catch {
-      return null;
-    }
+      return JSON.parse(localStorage.getItem(name) ?? "null");
+    } catch { return null; }
   },
-  setItem: (name, value) => {
-    if (typeof window === "undefined") return;
+  setItem(name, value) {
+    // Zustand invokes persist even on a stream delta. Skip serialization and
+    // synchronous storage entirely when none of the persisted maps changed.
+    if (!draftOwner || shallow(lastSaved, value.state)) return;
     try {
-      window.localStorage.setItem(name, value);
-    } catch {
-      // ignore storage quota / private mode errors
-    }
+      localStorage.setItem(name, JSON.stringify(value));
+      lastSaved = value.state;
+    } catch { /* Keep editing in memory when storage is full. */ }
   },
-  removeItem: (name) => {
-    if (typeof window === "undefined") return;
-    try {
-      window.localStorage.removeItem(name);
-    } catch {
-      // ignore
-    }
+  removeItem(name) {
+    lastSaved = undefined;
+    try { localStorage.removeItem(name); } catch { /* Storage is optional. */ }
   },
 };
 
@@ -231,15 +235,22 @@ interface WorkbenchStore {
 
 const initialDeepLink = typeof window === "undefined" ? {} : getDeepLinkParams();
 
+// A session or turn link is an explicit destination, never reopen a file over it.
+const resume = initialDeepLink.sessionId || initialDeepLink.turnId ? undefined : readView();
+if (resume?.selectedSessionId) {
+  const anchor = loadAnchor(resume.selectedSessionId);
+  if (anchor) rememberReaderPosition(resume.selectedSessionId, anchor);
+}
+
 export const useWorkbenchStore = create<WorkbenchStore>()(
   persist(
     (set) => ({
-      activeTab: "reader",
+      activeTab: resume?.activeTab ?? "reader",
       layoutWidth: "comfortable",
-      selectedSessionId: initialDeepLink.sessionId ?? null,
+      selectedSessionId: initialDeepLink.sessionId ?? resume?.selectedSessionId ?? null,
       selectedTurnId: initialDeepLink.turnId ?? null,
-      currentDir: "",
-      openFilePath: null,
+      currentDir: resume?.currentDir ?? "",
+      openFilePath: resume?.openFilePath ?? null,
       sessionSearch: "",
       wsConnected: false,
       snapshotRevision: 0,
@@ -547,8 +558,8 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
         }),
     }),
     {
-      name: "tele_bot:drafts:v1",
-      storage: createJSONStorage(() => safeDraftStorage),
+      name: legacyKey + ":" + draftOwner,
+      storage: safeDraftStorage,
       partialize: (state) => ({
         layoutWidth: state.layoutWidth,
         composerDrafts: state.composerDrafts,
@@ -561,3 +572,34 @@ export const useWorkbenchStore = create<WorkbenchStore>()(
     },
   ),
 );
+
+// The old key was shared across accounts. Transfer only sessions in the
+// authenticated list and leave other accounts' drafts available for migration.
+export function migrateLegacyDrafts(sessions: readonly { id: string }[]) {
+  if (!draftOwner) return;
+  try {
+    const raw = localStorage.getItem(legacyKey);
+    if (!raw) return;
+    const legacy: { version: number; state: Partial<DraftState> } = JSON.parse(raw);
+    if (legacy.version !== 1 || !legacy.state) return;
+    const current = useWorkbenchStore.getState();
+    const updates: Partial<DraftState> = {};
+    for (const field of ["composerDrafts", "terminalDrafts", "composerAttachments"] as const) {
+      const old = legacy.state[field];
+      if (!old) continue;
+      const owned = Object.fromEntries(sessions.flatMap(({ id }) => {
+        const item = old[id];
+        if (field === "composerAttachments" ? !Array.isArray(item) : typeof item !== "string") return [];
+        delete old[id];
+        return [[id, item]];
+      }));
+      if (Object.keys(owned).length) Object.assign(updates, { [field]: { ...owned, ...current[field] } });
+    }
+    if (!Object.keys(updates).length) return;
+    useWorkbenchStore.setState(updates);
+    // Do not discard the source if the scoped write failed.
+    if (Object.entries(updates).every(([key, value]) => lastSaved?.[key as keyof DraftState] === value)) {
+      localStorage.setItem(legacyKey, JSON.stringify(legacy));
+    }
+  } catch { /* An old or malformed cache must never block startup. */ }
+}

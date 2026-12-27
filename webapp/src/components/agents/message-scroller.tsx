@@ -19,6 +19,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/motion/tooltip";
 import { EASE_OUT } from "@/lib/ease";
 import { useMessages } from "@/lib/i18n";
+import { saveAnchor } from "@/lib/workbench-resume";
 import { clearReaderPosition, readerPosition, rememberReaderPosition } from "@/lib/session-lru";
 import {
   computeAnchorScrollDelta,
@@ -255,7 +256,9 @@ export function MessageScroller({
 
     const anchorIndex = firstPositionAfter(
       messages.length,
-      viewportRect.top + 8,
+      // Avoid pinning the last line of the previous Markdown block when the
+      // next message starts near the top. Its height can change during hydration.
+      viewportRect.top + Math.min(64, viewport.clientHeight * 0.2),
       (index) => messages[index].getBoundingClientRect().bottom,
     );
     const anchorEl = messages[Math.min(anchorIndex, messages.length - 1)];
@@ -282,10 +285,11 @@ export function MessageScroller({
     (next: boolean) => {
       if (followingRef.current === next) return;
       followingRef.current = next;
+      if (next && positionKey) saveAnchor(positionKey);
       setAtLiveEdge(next);
       onFollowChange?.(next);
     },
-    [onFollowChange],
+    [onFollowChange, positionKey],
   );
 
   const updateActiveRailItem = useCallback(() => {
@@ -473,6 +477,45 @@ export function MessageScroller({
     }
     followScrollTopRef.current = undefined;
   }, []);
+
+  useLayoutEffect(() => {
+    if (!positionKey || !active) return;
+    const viewport = viewportRef.current;
+    const content = contentRef.current;
+    if (!viewport || !content) return;
+    let timer: number | undefined;
+    const save = () => {
+      window.clearTimeout(timer);
+      // An outstanding restore can still be waiting for a previous page.
+      if (readerPosition(positionKey)) return;
+      if (followingRef.current) return saveAnchor(positionKey);
+      if (viewport.clientHeight > 0) captureScrollAnchor();
+      const anchor = anchorRef.current;
+      const messageId = anchor?.el.dataset.messageId;
+      if (!anchor || !messageId) return;
+      saveAnchor(positionKey, {
+        messageId, offsetTop: anchor.offsetTop,
+        loadedTurns: content.querySelectorAll('[data-slot="message"][data-from="assistant"]').length,
+      });
+    };
+    const onScroll = () => {
+      if (followingRef.current || programmaticScrollRef.current) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(save, 220);
+    };
+    const onVisibility = () => { if (document.hidden) save(); };
+    viewport.addEventListener("scroll", onScroll, { passive: true });
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", save);
+    window.addEventListener("tele-bot:deactivated", save);
+    return () => {
+      viewport.removeEventListener("scroll", onScroll);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", save);
+      window.removeEventListener("tele-bot:deactivated", save);
+      save();
+    };
+  }, [positionKey, active, captureScrollAnchor]);
 
   useLayoutEffect(() => {
     if (!positionKey) return;

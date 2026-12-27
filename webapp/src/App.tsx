@@ -26,6 +26,7 @@ import { useAppVersion } from "@/hooks/use-app-version";
 import { useRealtimeSocket } from "@/hooks/use-realtime";
 import {
   closePlatformApp,
+  getDeepLinkParams,
   haptic,
   isPlatformFullscreen,
   subscribePlatformFullscreen,
@@ -33,9 +34,12 @@ import {
   supportsPlatformFullscreen,
   togglePlatformFullscreen,
 } from "@/lib/platform";
+import { ApiResponseError } from "@/lib/api";
+import { clearResume, saveView } from "@/lib/workbench-resume";
+import { removeCachedSession, saveSessionList } from "@/lib/session-cache";
 import { watchTelegramSession } from "@/lib/telegram-session";
 import { toggleTheme, useTheme } from "@/lib/theme";
-import { pruneLruSessions, touchLruSession } from "@/lib/session-lru";
+import { pruneLruSessions, readerPosition, touchLruSession } from "@/lib/session-lru";
 import { useWorkbenchStore, type WorkbenchTab } from "@/stores/workbench-store";
 
 const SessionsPanel = lazy(() =>
@@ -45,6 +49,10 @@ const ControlsPanel = lazy(() => import("@/components/ControlsPanel"));
 const WorkspaceExplorer = lazy(() => import("@/components/WorkspaceExplorer"));
 const WorkspaceFilePreviewHost = lazy(() => import("@/components/workspace/WorkspaceFilePreviewHost"));
 const WorkspaceTerminal = lazy(() => import("@/components/WorkspaceTerminal"));
+
+function isAccessDenied(error: unknown): error is ApiResponseError {
+  return error instanceof ApiResponseError && (error.status === 401 || error.status === 403);
+}
 
 const TabLoadingFallback = () => (
   <Card className="h-full p-6 space-y-3">
@@ -57,7 +65,6 @@ const TabLoadingFallback = () => (
 export function App() {
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
   useEffect(() => watchTelegramSession(setLoginNotice), []);
-  useRealtimeSocket(!loginNotice);
   const version = useAppVersion();
   const theme = useTheme();
   const qc = useQueryClient();
@@ -103,84 +110,78 @@ export function App() {
     if (desktop && activeTab === "sessions") setActiveTab("reader");
   }, [desktop, activeTab, setActiveTab]);
 
-  const bootstrap = useBootstrap(selectedSessionId);
-  const sessionsQuery = useSessions({ enabled: bootstrap.isFetchedAfterMount });
-
+  const bootstrap = useBootstrap();
+  const sessionsQuery = useSessions({
+    enabled: !isAccessDenied(bootstrap.error) && (!!bootstrap.data || bootstrap.isError),
+  });
   const sessions = sessionsQuery.data ?? bootstrap.data?.sessions ?? [];
-  const hasExplicitInitialSessionRef = useRef(Boolean(selectedSessionId));
-  const cachedAutoSessionIdRef = useRef<string | null>(null);
+  const hasHello = useWorkbenchStore(s => s.snapshotRevision > 0);
+  const denied = [bootstrap.error, sessionsQuery.error].find(isAccessDenied);
+  useRealtimeSocket(!loginNotice && !denied);
+  const liveList = !!bootstrap.data || sessionsQuery.dataUpdatedAt > 0;
+  const ready = !denied && (liveList || (hasHello && !!sessionsQuery.data && !loginNotice));
+  const initialSelection = useRef(selectedSessionId);
+  useEffect(() => {
+    // Deep links and older bookmarks need more than the compact bootstrap window.
+    const sid = initialSelection.current;
+    if (sid && (getDeepLinkParams().sessionId || readerPosition(sid))) prefetchSession(qc, sid);
+  }, [qc]);
+  const currentSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
+  const lastKnownSession = useRef(initialSelection.current);
+  useEffect(() => {
+    if (currentSession) lastKnownSession.current = currentSession.id;
+  }, [currentSession]);
 
   useEffect(() => {
-    if (activeTab === "terminal" && selectedSessionId) {
-      setTerminalMounted(true);
-    }
-  }, [activeTab, selectedSessionId]);
+    if (!denied) return;
+    clearResume();
+    saveSessionList(undefined);
+    if (selectedSessionId) void removeCachedSession(selectedSessionId);
+  }, [denied, selectedSessionId]);
 
   useEffect(() => {
-    if (
-      !selectedSessionId &&
-      !hasExplicitInitialSessionRef.current &&
-      !bootstrap.isFetchedAfterMount &&
-      sessions.length > 0
-    ) {
-      const def =
-        (bootstrap.data?.initialSessionId
-          ? sessions.find((s) => s.id === bootstrap.data?.initialSessionId)
-          : undefined) ??
-        sessions.find((s) => s.isActiveDefault) ??
-        sessions[0];
-      cachedAutoSessionIdRef.current = def.id;
-      selectSession(def.id);
-    }
-  }, [
-    selectedSessionId,
-    sessions,
-    bootstrap.data?.initialSessionId,
-    bootstrap.isFetchedAfterMount,
-    selectSession,
-  ]);
-
-  useEffect(() => {
-    if (!bootstrap.isFetchedAfterMount || sessions.length === 0) return;
-    if (!selectedSessionId || selectedSessionId === cachedAutoSessionIdRef.current) {
-      const def =
-        (bootstrap.data?.initialSessionId
-          ? sessions.find((s) => s.id === bootstrap.data?.initialSessionId)
-          : undefined) ??
-        sessions.find((s) => s.isActiveDefault) ??
-        sessions[0];
-      cachedAutoSessionIdRef.current = null;
-      if (def && def.id !== selectedSessionId) {
-        selectSession(def.id);
-      }
+    if (!ready) return;
+    if (selectedSessionId && !currentSession) {
+      // Only a live list can retire a bookmark. Don't undo an in-flight create/import.
+      if (!liveList || selectedSessionId !== lastKnownSession.current) return;
+      clearResume();
+      void removeCachedSession(selectedSessionId);
+      setActiveTab("reader");
+    } else if (selectedSessionId) {
       return;
     }
-    cachedAutoSessionIdRef.current = null;
-  }, [
-    selectedSessionId,
-    sessions,
-    bootstrap.data?.initialSessionId,
-    bootstrap.isFetchedAfterMount,
-    selectSession,
-  ]);
+    if (!liveList) return;
+    const fallback = sessions.find(s => s.id === bootstrap.data?.initialSessionId) ??
+      sessions.find(s => s.isActiveDefault) ?? sessions[0];
+    if (selectedSessionId !== (fallback?.id ?? null)) selectSession(fallback?.id ?? null);
+  }, [ready, liveList, sessions, selectedSessionId, currentSession, bootstrap.data?.initialSessionId, selectSession, setActiveTab]);
 
   useEffect(() => {
-    if (selectedSessionId) {
-      setKeepAliveSessionIds((prev) => touchLruSession(prev, selectedSessionId));
-    }
+    if (!ready) return;
+    const store = useWorkbenchStore;
+    if (currentSession) saveView(store.getState());
+    return store.subscribe(saveView);
+  }, [ready, currentSession?.id]);
+
+  useEffect(() => {
+    if (activeTab === "terminal" && currentSession && liveList) setTerminalMounted(true);
+  }, [activeTab, currentSession, liveList]);
+
+  useEffect(() => {
+    if (selectedSessionId) setKeepAliveSessionIds(prev => touchLruSession(prev, selectedSessionId));
   }, [selectedSessionId]);
 
   useEffect(() => {
-    if (!bootstrap.isFetchedAfterMount || sessions.length === 0) return;
+    if (!liveList) return;
     const validIds = new Set(sessions.map((s) => s.id));
     setKeepAliveSessionIds((prev) => pruneLruSessions(prev, validIds));
-  }, [bootstrap.isFetchedAfterMount, sessions]);
+  }, [liveList, sessions]);
 
   // Idle background warmup: prefetch the top 2 other recent sessions after initial paint settles
   // so flipping between your main active tasks is instant without blocking cold open.
   const warmedTopSessionsRef = useRef(false);
   useEffect(() => {
-    if (warmedTopSessionsRef.current || !bootstrap.isFetchedAfterMount || sessions.length <= 1) {
+    if (warmedTopSessionsRef.current || !bootstrap.data || !ready || sessions.length <= 1) {
       return;
     }
     warmedTopSessionsRef.current = true;
@@ -196,20 +197,20 @@ export function App() {
       }
     }, 1200);
     return () => window.clearTimeout(timer);
-  }, [bootstrap.isFetchedAfterMount, sessions, selectedSessionId, qc]);
+  }, [bootstrap.data, ready, sessions, selectedSessionId, qc]);
 
-  const currentSession = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const totalUnreadCount = Object.values(unreadBySession).reduce((acc, n) => acc + n, 0);
   const totalPendingPermissions = Object.keys(pendingPermissions).length;
 
-  if (bootstrap.isError) {
+  if (denied || (bootstrap.isError && !ready)) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
         <Card className="max-w-md w-full p-6 space-y-2 text-center">
           <div className="text-base font-semibold text-destructive">暂时无法打开工作台</div>
-          <div role="alert" className="text-sm text-muted-foreground">{loginNotice ?? bootstrap.error.message}</div>
+          <div role="alert" className="text-sm text-muted-foreground">{loginNotice ?? denied?.message ?? bootstrap.error?.message}</div>
           {!loginNotice && <p className="text-xs text-muted-foreground">请检查网络，或从原来的聊天入口重新打开工作台。</p>}
           {loginNotice && canClose && <Button onClick={closePlatformApp}>关闭工作台</Button>}
+          {!denied && !loginNotice && <Button onClick={() => void bootstrap.refetch()}>重试同步</Button>}
           {!loginNotice && version.update && <Button onClick={() => window.location.reload()}>刷新到新版本</Button>}
         </Card>
       </div>
@@ -242,7 +243,7 @@ export function App() {
         <header className="shrink-0 border-b border-border bg-card/80 px-3 sm:px-4 py-2 flex items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
             <span className="font-bold text-sm tracking-tight shrink-0">tele_bot</span>
-            {currentSession && (
+            {ready && currentSession && (
               <Badge variant="secondary" className="min-w-0 shrink justify-start sm:max-w-xs"
                 title={currentSession.displayTitle}>
                 <span className="truncate">{currentSession.displayTitle}</span>
@@ -336,6 +337,12 @@ export function App() {
             {loginNotice} 关闭前请保存未发送的内容。
           </div>
         )}
+        {!loginNotice && bootstrap.isError && (
+          <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b bg-muted px-3 py-1 text-xs">
+            <span>同步暂时失败，正在显示上次的内容。</span>
+            <Button size="xs" variant="outline" onClick={() => void bootstrap.refetch()}>重试同步</Button>
+          </div>
+        )}
         {!loginNotice && version.showNotice && (
           <div role="status" className="flex shrink-0 items-center gap-2 border-b border-primary/20 bg-primary/10 px-3 py-2 text-xs">
             <div className="min-w-0 flex-1">
@@ -348,10 +355,10 @@ export function App() {
         )}
 
         {/* Floating In-App New Message / Permission Notifications */}
-        <InAppNotificationBanner />
+        {ready && <InAppNotificationBanner />}
 
         {/* In-place workspace file preview modal (renders over any active tab without switching) */}
-        {selectedSessionId && openFilePath && (
+        {ready && currentSession && selectedSessionId && openFilePath && (
           <Suspense fallback={null}>
             <WorkspaceFilePreviewHost sessionId={selectedSessionId} path={openFilePath} />
           </Suspense>
@@ -365,87 +372,94 @@ export function App() {
               : "flex-1 min-h-0 flex w-full"
           }
         >
-          {/* Desktop Persistent Sessions Sidebar */}
-          <aside className="hidden md:flex w-72 lg:w-80 shrink-0 border-r border-border p-3 flex-col bg-card/40">
-            {desktop && (
-              <Suspense fallback={<TabLoadingFallback />}>
-                <SessionsPanel />
-              </Suspense>
-            )}
-          </aside>
+          {/* Never expose cached session data on the strength of a client-supplied ID alone. */}
+          {!ready ? (
+            <main className="flex-1 min-w-0 p-2.5 sm:p-4"><TabLoadingFallback /></main>
+          ) : (
+            <>
+              {/* Desktop Persistent Sessions Sidebar */}
+              <aside className="hidden md:flex w-72 lg:w-80 shrink-0 border-r border-border p-3 flex-col bg-card/40">
+                {desktop && (
+                  <Suspense fallback={<TabLoadingFallback />}>
+                    <SessionsPanel />
+                  </Suspense>
+                )}
+              </aside>
 
-          {/* Main View */}
-          <main className="flex-1 min-w-0 min-h-0 p-2.5 sm:p-4">
-            {!desktop && activeTab === "sessions" && (
-              <div className="h-full md:hidden animate-in fade-in-0 duration-150 motion-reduce:animate-none">
-                <Suspense fallback={<TabLoadingFallback />}>
-                  <SessionsPanel onSessionChosen={() => setActiveTab("reader")} />
-                </Suspense>
-              </div>
-            )}
-            {keepAliveSessionIds.length === 0 ? (
-              <div
-                className={
-                  activeTab === "reader"
-                    ? "h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none"
-                    : "hidden"
-                }
-              >
-                <TurnReaderView sessionId={null} isActive={activeTab === "reader"} />
-              </div>
-            ) : (
-              // LRU order changes on every switch. Moving a keyed reader in the DOM
-              // can reset its native scroll position even though React keeps its state.
-              [...keepAliveSessionIds].sort().map((sid) => {
-                const isVisible = activeTab === "reader" && sid === selectedSessionId;
-                return (
+              {/* Main View */}
+              <main className="flex-1 min-w-0 min-h-0 p-2.5 sm:p-4">
+                {!desktop && activeTab === "sessions" && (
+                  <div className="h-full md:hidden animate-in fade-in-0 duration-150 motion-reduce:animate-none">
+                    <Suspense fallback={<TabLoadingFallback />}>
+                      <SessionsPanel onSessionChosen={() => setActiveTab("reader")} />
+                    </Suspense>
+                  </div>
+                )}
+                {keepAliveSessionIds.length === 0 ? (
                   <div
-                    key={sid}
                     className={
-                      isVisible
+                      activeTab === "reader"
                         ? "h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none"
                         : "hidden"
                     }
                   >
-                    <TurnReaderView sessionId={sid} isActive={isVisible} />
+                    <TurnReaderView sessionId={null} isActive={activeTab === "reader"} />
                   </div>
-                );
-              })
-            )}
-            {terminalMounted && selectedSessionId && !loginNotice && (
-              <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
-                <Suspense fallback={<TabLoadingFallback />}>
-                  <WorkspaceTerminal
-                    key={selectedSessionId}
-                    sessionId={selectedSessionId}
-                    isActive={activeTab === "terminal"}
-                  />
-                </Suspense>
-              </div>
-            )}
-            {activeTab === "terminal" && !selectedSessionId && (
-              <Card className="h-full flex items-center justify-center p-8 text-center text-sm text-muted-foreground">
-                请先选择一个会话以开启对应工作区的交互式终端。
-              </Card>
-            )}
-            {activeTab === "controls" && (
-              <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
-                <Suspense fallback={<TabLoadingFallback />}>
-                  <ControlsPanel
-                    sessionId={selectedSessionId}
-                    canViewOperations={bootstrap.isFetchedAfterMount && bootstrap.data?.canViewOperations === true}
-                  />
-                </Suspense>
-              </div>
-            )}
-            {activeTab === "files" && (
-              <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
-                <Suspense fallback={<TabLoadingFallback />}>
-                  <WorkspaceExplorer sessionId={selectedSessionId} />
-                </Suspense>
-              </div>
-            )}
-          </main>
+                ) : (
+                  // LRU order changes on every switch. Moving a keyed reader in the DOM
+                  // can reset its native scroll position even though React keeps its state.
+                  keepAliveSessionIds.filter(id => sessions.some(session => session.id === id)).sort().map((sid) => {
+                    const isVisible = activeTab === "reader" && sid === selectedSessionId;
+                    return (
+                      <div
+                        key={sid}
+                        className={
+                          isVisible
+                            ? "h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+                            : "hidden"
+                        }
+                      >
+                        <TurnReaderView sessionId={sid} isActive={isVisible} />
+                      </div>
+                    );
+                  })
+                )}
+                {terminalMounted && selectedSessionId && !loginNotice && (
+                  <div className={activeTab === "terminal" ? "h-full" : "hidden"}>
+                    <Suspense fallback={<TabLoadingFallback />}>
+                      <WorkspaceTerminal
+                        key={selectedSessionId}
+                        sessionId={selectedSessionId}
+                        isActive={activeTab === "terminal"}
+                      />
+                    </Suspense>
+                  </div>
+                )}
+                {activeTab === "terminal" && !selectedSessionId && (
+                  <Card className="h-full flex items-center justify-center p-8 text-center text-sm text-muted-foreground">
+                    请先选择一个会话以开启对应工作区的交互式终端。
+                  </Card>
+                )}
+                {activeTab === "controls" && (
+                  <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
+                    <Suspense fallback={<TabLoadingFallback />}>
+                      <ControlsPanel
+                        sessionId={selectedSessionId}
+                        canViewOperations={bootstrap.isFetchedAfterMount && bootstrap.data?.canViewOperations === true}
+                      />
+                    </Suspense>
+                  </div>
+                )}
+                {activeTab === "files" && (
+                  <div className="h-full animate-in fade-in-0 duration-150 motion-reduce:animate-none">
+                    <Suspense fallback={<TabLoadingFallback />}>
+                      <WorkspaceExplorer sessionId={selectedSessionId} />
+                    </Suspense>
+                  </div>
+                )}
+              </main>
+            </>
+          )}
         </div>
 
         {/* Mobile Bottom Tab Bar */}

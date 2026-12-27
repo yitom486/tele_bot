@@ -1,71 +1,60 @@
-import type { SessionRuntimeViewDto, TurnRecordDto } from "../../../src/shared/contracts";
-import { getPlatformCacheUserKey } from "./platform";
+import type { SessionSummaryDto, TurnRecordDto } from "../../../src/shared/contracts";
+import { cacheOwner } from "./platform";
 
-const SESSION_CACHE_PREFIX = "tele_bot:session-lru:v1:";
 const MAX_CACHED_SESSIONS = 8;
 const MAX_CACHED_TURNS_PER_SESSION = 10;
 const MAX_CACHED_TEXT_CHARS = 8_000;
+const MAX_ENTRY_BYTES = 512 * 1024;
+const MAX_AGE_MS = 24 * 60 * 60_000;
+const STORE = "history";
 
-export interface CachedSessionEntry {
-  sessionId: string;
-  updatedAt: number;
-  turns?: TurnRecordDto[];
-  state?: SessionRuntimeViewDto;
-}
+const summaryKey = "tele_bot:sessions:v2:" + cacheOwner;
 
-interface SessionCacheStore {
-  order: string[];
-  entries: Record<string, CachedSessionEntry>;
-}
-
-function getCacheKey(): string {
-  return `${SESSION_CACHE_PREFIX}${getPlatformCacheUserKey()}`;
-}
-
-function readStore(): SessionCacheStore {
-  if (typeof window === "undefined") return { order: [], entries: {} };
+// Keep just the lightweight list for the first authenticated frame. No bootstrap,
+// auth flow, network configuration or file contents are read from disk.
+export function readSessionList(): SessionSummaryDto[] | undefined {
+  if (!cacheOwner) return;
   try {
-    const raw = window.localStorage.getItem(getCacheKey());
-    if (!raw) return { order: [], entries: {} };
-    const parsed = JSON.parse(raw) as SessionCacheStore;
-    if (!parsed || !Array.isArray(parsed.order) || !parsed.entries || typeof parsed.entries !== "object") {
-      return { order: [], entries: {} };
-    }
-    return parsed;
-  } catch {
-    return { order: [], entries: {} };
-  }
+    const snapshot = JSON.parse(localStorage.getItem(summaryKey) ?? "null");
+    const age = Date.now() - snapshot?.savedAt;
+    if (age >= 0 && age < MAX_AGE_MS && Array.isArray(snapshot?.sessions) &&
+        snapshot.sessions.every((s: SessionSummaryDto) => typeof s?.id === "string" &&
+          typeof s.displayTitle === "string" && typeof s.runtimeName === "string" &&
+          typeof s.workspaceRoot === "string")) return snapshot.sessions;
+    localStorage.removeItem(summaryKey);
+  } catch { /* Optional storage. */ }
 }
 
-function writeStore(store: SessionCacheStore): void {
-  if (typeof window === "undefined") return;
-  // Prune to LRU budget before persisting
-  const keptIds = store.order.slice(0, MAX_CACHED_SESSIONS);
-  const prunedEntries: Record<string, CachedSessionEntry> = {};
-  for (const id of keptIds) {
-    if (store.entries[id]) {
-      prunedEntries[id] = store.entries[id];
-    }
-  }
-  const next: SessionCacheStore = { order: keptIds, entries: prunedEntries };
+export function saveSessionList(sessions: SessionSummaryDto[] | undefined) {
+  if (!cacheOwner) return;
   try {
-    window.localStorage.setItem(getCacheKey(), JSON.stringify(next));
-  } catch {
-    // Quota exceeded: drop oldest half and retry once
-    const smallerIds = keptIds.slice(0, Math.max(2, Math.floor(keptIds.length / 2)));
-    const smallerEntries: Record<string, CachedSessionEntry> = {};
-    for (const id of smallerIds) {
-      if (prunedEntries[id]) smallerEntries[id] = prunedEntries[id];
-    }
-    try {
-      window.localStorage.setItem(
-        getCacheKey(),
-        JSON.stringify({ order: smallerIds, entries: smallerEntries }),
-      );
-    } catch {
-      // ignore storage restrictions
-    }
-  }
+    // The previous version duplicated history across two unbounded synchronous writes.
+    localStorage.removeItem("tele_bot:boot:v1:" + cacheOwner);
+    localStorage.removeItem("tele_bot:session-lru:v1:" + cacheOwner);
+    if (sessions) localStorage.setItem(summaryKey, JSON.stringify({ savedAt: Date.now(), sessions }));
+    else localStorage.removeItem(summaryKey);
+  } catch { /* Quota errors leave the network-backed query intact. */ }
+}
+
+let opening: Promise<IDBDatabase | undefined> | undefined;
+
+// Only cache recent display records. Live routing, runtime capabilities, queues
+// and approvals must come from the current authenticated connection.
+function database() {
+  if (!cacheOwner) return Promise.resolve(undefined);
+  return opening ??= new Promise<IDBDatabase | undefined>(resolve => {
+    const request = indexedDB.open("tele_bot:reader", 1);
+    request.onupgradeneeded = () => {
+      const store = request.result.createObjectStore(STORE, { keyPath: ["owner", "sessionId"] });
+      store.createIndex("recent", ["owner", "updatedAt", "sessionId"]);
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => { db.close(); opening = undefined; };
+      resolve(db);
+    };
+    request.onerror = request.onblocked = () => resolve(undefined);
+  }).catch(() => undefined);
 }
 
 export function compactTurnsForCache(turns: TurnRecordDto[]): TurnRecordDto[] {
@@ -86,57 +75,61 @@ export function compactTurnsForCache(turns: TurnRecordDto[]): TurnRecordDto[] {
   }));
 }
 
-export function readCachedSessionTurns(
-  sessionId: string | null | undefined,
-): { turns: TurnRecordDto[]; updatedAt: number } | undefined {
-  if (!sessionId) return undefined;
-  const entry = readStore().entries[sessionId];
-  if (!entry || !Array.isArray(entry.turns)) return undefined;
-  return { turns: entry.turns, updatedAt: entry.updatedAt };
+export async function readCachedSessionTurns(sessionId: string): Promise<TurnRecordDto[] | undefined> {
+  const db = await database();
+  if (!db || !cacheOwner) return;
+  try {
+    const request = db.transaction(STORE).objectStore(STORE).get([cacheOwner, sessionId]);
+    return await new Promise<TurnRecordDto[] | undefined>(resolve => {
+      request.onerror = () => resolve(undefined);
+      request.onsuccess = () => {
+        const data = request.result;
+        const age = Date.now() - data?.updatedAt;
+        const valid = age >= 0 && age < MAX_AGE_MS && Array.isArray(data?.turns) &&
+          data.turns.length <= MAX_CACHED_TURNS_PER_SESSION && data.turns.every((t: TurnRecordDto) =>
+            t?.sessionId === sessionId && typeof t.id === "string" && typeof t.answerMarkdown === "string" &&
+            typeof t.userPrompt === "string" && typeof t.thoughtText === "string" && typeof t.toolsJson === "string");
+        resolve(valid ? data.turns : undefined);
+      };
+    });
+  } catch { return undefined; }
 }
 
-export function readCachedSessionState(
-  sessionId: string | null | undefined,
-): { state: SessionRuntimeViewDto; updatedAt: number } | undefined {
-  if (!sessionId) return undefined;
-  const entry = readStore().entries[sessionId];
-  if (!entry?.state) return undefined;
-  return { state: entry.state, updatedAt: entry.updatedAt };
+export async function writeCachedSessionTurns(sessionId: string, records: TurnRecordDto[]) {
+  const db = await database();
+  if (!db || !cacheOwner) return;
+  try {
+    const turns: TurnRecordDto[] = [];
+    const encoder = new TextEncoder();
+    let bytes = 0;
+    for (const turn of compactTurnsForCache(records)) {
+      if (turn.sessionId !== sessionId) break;
+      bytes += encoder.encode(JSON.stringify(turn)).length;
+      if (bytes > MAX_ENTRY_BYTES) break;
+      turns.push(turn);
+    }
+    const store = db.transaction(STORE, "readwrite").objectStore(STORE);
+    const updatedAt = Date.now();
+    if (turns.length) store.put({ owner: cacheOwner, sessionId, updatedAt, turns });
+    else store.delete([cacheOwner, sessionId]);
+    // Walk index keys only, never deserialize other sessions on the hot path.
+    const range = IDBKeyRange.bound([cacheOwner], [cacheOwner, []]);
+    const cursor = store.index("recent").openKeyCursor(range, "prev");
+    let count = 0;
+    cursor.onsuccess = () => {
+      const row = cursor.result;
+      if (!row) return;
+      const time = Array.isArray(row.key) ? Number(row.key[1]) : 0;
+      if (updatedAt - time >= MAX_AGE_MS || ++count > MAX_CACHED_SESSIONS) store.delete(row.primaryKey);
+      row.continue();
+    };
+  } catch { /* Private browsing or quota limits must never block live history. */ }
 }
 
-export function writeCachedSessionTurns(sessionId: string, turns: TurnRecordDto[]): void {
-  if (!sessionId) return;
-  const store = readStore();
-  const prev = store.entries[sessionId];
-  store.entries[sessionId] = {
-    ...prev,
-    sessionId,
-    turns: compactTurnsForCache(turns),
-    updatedAt: Date.now(),
-  };
-  store.order = [sessionId, ...store.order.filter((id) => id !== sessionId)];
-  writeStore(store);
-}
-
-export function writeCachedSessionState(sessionId: string, state: SessionRuntimeViewDto): void {
-  if (!sessionId) return;
-  const store = readStore();
-  const prev = store.entries[sessionId];
-  store.entries[sessionId] = {
-    ...prev,
-    sessionId,
-    state,
-    updatedAt: Date.now(),
-  };
-  store.order = [sessionId, ...store.order.filter((id) => id !== sessionId)];
-  writeStore(store);
-}
-
-export function removeCachedSession(sessionId: string): void {
-  if (!sessionId) return;
-  const store = readStore();
-  if (!store.entries[sessionId]) return;
-  delete store.entries[sessionId];
-  store.order = store.order.filter((id) => id !== sessionId);
-  writeStore(store);
+export async function removeCachedSession(sessionId: string) {
+  const db = await database();
+  if (!db || !cacheOwner) return;
+  try {
+    db.transaction(STORE, "readwrite").objectStore(STORE).delete([cacheOwner, sessionId]);
+  } catch { /* Optional cache. */ }
 }

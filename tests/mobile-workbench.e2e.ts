@@ -10,6 +10,7 @@ import { exerciseLargeUpload } from "./mobile-large-upload";
 import { exerciseLoginRenewal } from "./mobile-login-renewal";
 import { exerciseSteering } from "./mobile-steering";
 import { exerciseStreamScroll } from "./mobile-stream-scroll";
+import { exerciseWorkbenchResume } from "./mobile-workbench-resume";
 import { exerciseSessionScroll } from "./mobile-session-scroll";
 import { exerciseOperations } from "./mobile-operations";
 import { exerciseProjectConfig } from "./mobile-project-config";
@@ -490,6 +491,9 @@ try {
     const usagePage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseTokenUsage(usagePage, distDir);
     await usagePage.close();
+    const resumePage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseWorkbenchResume(resumePage, distDir);
+    await resumePage.close();
     const switchPage = await browser.newPage({ viewport: { width: 1440, height: 880 } });
     await exerciseSessionScroll(switchPage, distDir);
     await switchPage.close();

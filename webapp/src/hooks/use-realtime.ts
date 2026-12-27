@@ -428,19 +428,30 @@ export function useRealtimeSocket(enabled = true): void {
     };
 
     const handleResumeFromBackground = () => {
-      if (closed) return;
-      const hiddenDurationMs = hiddenAt ? Date.now() - hiddenAt : 0;
+      if (closed || document.hidden || hiddenAt === null) return;
+      const hiddenSince = hiddenAt;
       hiddenAt = null;
+      broadcastPresence(true);
       sendPing(FOREGROUND_PONG_TIMEOUT_MS);
+      // A reconnect already reconciles queue, sessions and history on hello.
+      if (!useWorkbenchStore.getState().wsConnected) return;
       refreshSelectedSessionQueue();
 
       // If the Mini App was backgrounded for a while, proactively refresh the visible session
-      if (hiddenDurationMs >= HIDDEN_REFETCH_THRESHOLD_MS) {
+      if (qc.getQueryState(["bootstrap"])?.status === "error") {
+        void qc.invalidateQueries({ queryKey: ["bootstrap"] }, { cancelRefetch: false });
+      }
+      if (Date.now() - hiddenSince >= HIDDEN_REFETCH_THRESHOLD_MS) {
         const sid = useWorkbenchStore.getState().selectedSessionId;
-        void qc.invalidateQueries({ queryKey: ["sessions"] });
+        const refresh = (queryKey: string[]) => {
+          const state = qc.getQueryState(queryKey);
+          if (!state || state.dataUpdatedAt >= hiddenSince) return;
+          void qc.invalidateQueries({ queryKey }, { cancelRefetch: false });
+        };
+        refresh(["sessions"]);
         if (sid) {
-          void qc.invalidateQueries({ queryKey: ["session-turns", sid] });
-          void qc.invalidateQueries({ queryKey: ["session-state", sid] });
+          refresh(["session-turns", sid]);
+          refresh(["session-state", sid]);
         }
       }
 
@@ -478,18 +489,15 @@ export function useRealtimeSocket(enabled = true): void {
       }
     };
 
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        hiddenAt = Date.now();
-        broadcastPresence(false);
-      } else if (document.visibilityState === "visible") {
-        broadcastPresence(true);
-        handleResumeFromBackground();
-      }
+    const onPageHide = () => {
+      if (hiddenAt !== null) return;
+      hiddenAt = Date.now();
+      broadcastPresence(false);
     };
 
-    const onPageHide = () => {
-      broadcastPresence(false);
+    const onVisibilityChange = () => {
+      if (document.hidden) onPageHide();
+      else handleResumeFromBackground();
     };
 
     const onOnline = () => {
@@ -521,6 +529,8 @@ export function useRealtimeSocket(enabled = true): void {
     window.addEventListener("online", onOnline);
     window.addEventListener("pageshow", handleResumeFromBackground);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("tele-bot:deactivated", onPageHide);
+    window.addEventListener("tele-bot:activated", handleResumeFromBackground);
 
     connect();
     return () => {
@@ -538,6 +548,8 @@ export function useRealtimeSocket(enabled = true): void {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("pageshow", handleResumeFromBackground);
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("tele-bot:deactivated", onPageHide);
+      window.removeEventListener("tele-bot:activated", handleResumeFromBackground);
       ws?.close();
       ws = null;
     };

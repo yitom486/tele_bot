@@ -97,13 +97,8 @@ export function appendAuthQueryParams(params: URLSearchParams): void {
   if (isDevBypassEnabled()) params.set("devBypass", "1");
 }
 
-export function getPlatformCacheUserKey(): string {
-  const host = getHostPlatformName();
-  if (host === "telegram") {
-    return getTelegramCacheUserKey();
-  }
-  return host;
-}
+// A document owns one cache partition. No anonymous or shared browser fallback.
+export const cacheOwner = getTelegramCacheUserKey();
 
 export function getDeepLinkParams(): { sessionId?: string; turnId?: string } {
   return getTelegramDeepLinkParams();
