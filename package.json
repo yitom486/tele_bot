@@ -25,6 +25,8 @@
     "web:build": "bun src/scripts/build-webapp.ts",
     "web:publish": "bun src/scripts/publish-webapp.ts",
     "web:typecheck": "cd webapp && bun run typecheck",
+    "easytier:install": "bun src/scripts/easytier.ts",
+    "easytier:status": "bun src/scripts/easytier.ts --status",
     "webrtc:build": "cd sidecars/webrtc-relay && go build -o bin/tele-bot-webrtc-relay .",
     "deploy:reload": "bun src/scripts/reload-service.ts",
     "deploy:smart": "bun src/scripts/deploy-smart.ts",

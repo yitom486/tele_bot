@@ -1,6 +1,17 @@
 import type { TurnCredentials } from "@shared/contracts";
 import { IceExchange, type IceAnswer } from "./ice-exchange";
 
+export type IceScope = "lan" | "public" | "relay" | "direct" | "unknown";
+export interface IcePong { ms: number; scope: IceScope }
+
+// A browser-side TURN allocation may appear peer-reflexive to the other end.
+// A candidate type alone cannot establish whether a direct path is on the LAN.
+export function resolveIceScope(hint: unknown, local?: string | null, remote?: string | null): IceScope {
+  if (local === "relay" || remote === "relay" || hint === "relay") return "relay";
+  if (hint === "lan" || hint === "public") return hint;
+  return hint === "direct" || (local && remote) ? "direct" : "unknown";
+}
+
 export interface IceDiagnostics {
   state: RTCIceConnectionState;
   handshakeMs?: number;
@@ -38,8 +49,8 @@ export interface WebRtcTransportLike {
     connectTimeoutMs?: number,
   ): Promise<void>;
   diagnostics?(): Promise<IceDiagnostics>;
-  restartIce?(): Promise<number>;
-  ping(instance: string, timeoutMs?: number): Promise<number>;
+  restartIce?(): Promise<IcePong>;
+  ping(instance: string, timeoutMs?: number): Promise<IcePong>;
   fetchApi(path: string, init?: RequestInit): Promise<Response>;
   openSocket(path: "/ws" | "/ws/terminal", params: URLSearchParams): SocketLike;
   close(): void;
@@ -107,6 +118,7 @@ interface RelayEnvelope {
   id?: string;
   ts?: number;
   instance?: string;
+  scope?: unknown;
   status?: number;
   headers?: Record<string, string>;
   b64?: string;
@@ -267,7 +279,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
   private dropped = false;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private onDropCb: ((reason?: string) => void) | null = null;
-  private renegotiate?: () => Promise<number>;
+  private renegotiate?: () => Promise<IcePong>;
 
   // Read on demand. Never expose raw RTC reports, IPs, credentials or SDP.
   async diagnostics(): Promise<IceDiagnostics> {
@@ -654,7 +666,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     }
   }
 
-  async ping(instance: string, timeoutMs = 2_500): Promise<number> {
+  async ping(instance: string, timeoutMs = 2_500): Promise<IcePong> {
     if (!this.isOpen()) throw new Error("WebRTC DataChannel closed");
     const id = makeReqId("ping", ++this.seq);
     const start = performance.now();
@@ -675,7 +687,14 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     if (pong.instance && pong.instance !== instance) {
       throw new Error("WebRTC instance mismatch");
     }
-    return Math.round(performance.now() - start);
+    const ms = Math.round(performance.now() - start);
+    let pair: RTCIceCandidatePair | null | undefined;
+    try {
+      pair = this.pc?.sctp?.transport?.iceTransport?.getSelectedCandidatePair?.();
+    } catch {
+      // Missing diagnostics must never make a successful heartbeat fail.
+    }
+    return { ms, scope: resolveIceScope(pong.scope, pair?.local?.type, pair?.remote?.type) };
   }
 
   async fetchApi(path: string, init: RequestInit = {}): Promise<Response> {

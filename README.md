@@ -186,7 +186,9 @@ curl -fsS https://agent.example.com/version.json
 
 如果远程访问延迟较高，可以再配置局域网、Tailscale 或 WebRTC 直连。保留公网 HTTPS 入口，首次加载、连接协商和断线回退仍会用到它。
 
-点顶部网络图标查看当前线路和最近事件。需要排查连接时，点「WebRTC 诊断」旁的「展开详情」查看握手耗时、建连和心跳统计。面板右上角的 × 只关闭网络面板。工作台右上角保留全屏和还原切换，收起或关闭工作台可用 Telegram 顶栏。[了解心跳复核和回退](./docs/OPERATIONS.md#线路质量和超时)
+**选装 EasyTier**。Linux x64 和 ARM64 可运行 `bun run easytier:install` 安装核心程序和 CLI，`bun run easytier:status` 检查安装。默认不下载、不启动。已有 EasyTier 网络可跳过安装，按[组网与接入指南](./docs/OPERATIONS.md#easytier)配置 `webapp.directOrigins.easytier`。手机须能访问该网络的 HTTPS 入口。
+
+顶部延迟旁显示当前线路。使用 WebRTC 时，可以看到局域网、公网 P2P 或 TURN 等标记。仅显示 P2P 时，直连的网络范围尚未确认。点网络图标查看当前线路和最近事件。需要排查连接时，点「WebRTC 诊断」旁的「展开详情」查看握手耗时、建连和心跳统计。面板右上角的 × 只关闭网络面板。工作台右上角保留全屏和还原切换，收起或关闭工作台可用 Telegram 顶栏。[了解心跳复核和回退](./docs/OPERATIONS.md#线路质量和超时)
 
 ## Linux 后台运行
 

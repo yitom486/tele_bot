@@ -9,18 +9,21 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
-import type { IceDiagnostics } from "@/lib/webrtc-transport";
+import { resolveIceScope, type IceDiagnostics } from "@/lib/webrtc-transport";
 import type { AppVersion } from "@/hooks/use-app-version";
 import { connection, type Preference } from "@/lib/connection";
 
-const labels = {
-  auto: "自动优选",
-  lan: "局域网",
-  webrtc: "WebRTC",
-  tailscale: "Tailscale",
-  entry: "公网入口",
+import { overlays, routeLabels } from "@/lib/routes";
+
+const labels = { auto: "自动优选", ...routeLabels };
+const options: Preference[] = ["auto", "lan", "webrtc", ...overlays, "entry"];
+const paths = {
+  lan: { short: "局域网", label: "局域网直连", hint: "对端地址与主机物理网卡在同一网段。" },
+  public: { short: "公网 P2P", label: "公网 P2P", hint: "对端使用公网地址，实际经过的网络仍可能受 VPN 或路由器影响。" },
+  relay: { short: "TURN", label: "TURN 中继", hint: "数据经过 TURN 服务器转发。" },
+  direct: { short: "P2P", label: "P2P 直连", hint: "已确认直连，暂时无法区分局域网和公网。" },
+  unknown: { short: "RTC", label: "路径待确认", hint: "暂无足够的连接信息，等待下一次心跳。" },
 };
-const options: Preference[] = ["auto", "lan", "webrtc", "tailscale", "entry"];
 
 function traffic(bytes?: number) {
   if (bytes == null) return "—";
@@ -71,8 +74,8 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
       window.clearTimeout(timer);
     };
   }, [open, detailsOpen, hasRtc, state.recoveringIce, state.rtcRetries]);
-  const relayed = rtc?.localType === "relay" || rtc?.remoteType === "relay";
-  const path = relayed ? "TURN 中继" : rtc?.localType && rtc.remoteType ? "P2P 直连" : "路径待确认";
+  const scope = state.recoveringIce ? "unknown" : resolveIceScope(state.rtcScope, rtc?.localType, rtc?.remoteType);
+  const path = paths[scope];
   const autoRetry = preference === "auto" || preference === "webrtc";
   const enabled = "entry" in latency;
   useEffect(() => {
@@ -128,7 +131,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger render={<Button variant="outline" size="xs" className={style} aria-label="网络连接与选路" />}>
         {icon}
-        <span className="hidden sm:inline">{connected ? labels[active] : "重连中"}</span>
+        <span>{!connected ? "重连中" : active === "webrtc" ? path.short : labels[active]}</span>
         <span className="tabular-nums">{connected ? (ms != null ? `${ms} ms` : "实时") : "…"}</span>
       </PopoverTrigger>
       <PopoverContent align="end" className="max-h-(--available-height) w-80 max-w-[calc(100vw-2rem)] gap-3 overflow-y-auto overscroll-contain p-4 motion-reduce:animate-none motion-reduce:duration-0">
@@ -176,13 +179,14 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
                   aria-label={detailsOpen ? "收起详情" : "展开详情"}
                 >
                   <span className="font-medium">WebRTC 诊断</span>
-                  {rtc && hasRtc && <Badge variant="secondary">{path}</Badge>}
+                  {hasRtc && <Badge variant="secondary">{path.label}</Badge>}
                   <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-primary">
                     {detailsOpen ? "收起详情" : "展开详情"}
                     <ChevronDown className={detailsOpen ? "size-3.5 rotate-180" : "size-3.5"} />
                   </span>
                 </CollapsibleTrigger>
                 <CollapsibleContent className="space-y-2 pt-2">
+                  {hasRtc && <p className="text-xs text-muted-foreground">{path.hint}</p>}
                   {rtc && hasRtc && (
                     <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs tabular-nums">
                       {[
@@ -258,7 +262,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
         )}
         {enabled && <p className="text-xs leading-relaxed text-muted-foreground">
           优先局域网，其余线路结合延迟和稳定性优选。
-          {active === "tailscale" && "Tailscale 可能使用中继。"}
+          {(active === "tailscale" || active === "easytier") && labels[active] + " 可能使用中继。"}
         </p>}
         {version.current && (
           <div className="flex items-center justify-between gap-2 border-t pt-2 text-xs">

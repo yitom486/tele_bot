@@ -1,6 +1,4 @@
-import type { Route } from "./connection";
-
-const labels = { lan: "局域网", webrtc: "WebRTC", tailscale: "Tailscale", entry: "公网入口" };
+import { routeLabels as labels, type Route } from "./routes";
 export interface MediaRead {
   blob: Blob;
   route: Route;

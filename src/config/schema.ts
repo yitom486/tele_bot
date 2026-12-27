@@ -227,6 +227,7 @@ export const WebAppConfigSchema = z.object({
   directOrigins: z.object({
     lan: HttpsOrigin.optional(),
     tailscale: HttpsOrigin.optional(),
+    easytier: HttpsOrigin.optional(),
   }).strict().optional(),
   webrtc: WebRtcConfigSchema.default({}),
   setMenuButton: z.boolean().default(true),

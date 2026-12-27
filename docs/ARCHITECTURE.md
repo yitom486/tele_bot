@@ -517,11 +517,15 @@ erDiagram
 
 ### 可选的直连选路
 
+Go 中继在每次 ICE 协商时记录物理网卡的地址和前缀，响应心跳时读取实际选中的候选对。DataChannel 的 `pong.scope` 只携带 `lan`、`public`、`relay` 或 `unknown`。浏览器检查候选类型并优先识别 TURN，仅将有效心跳的分类用于当前线路展示。诊断字段不包含地址、网卡名和子网掩码。
+
 `RouteHistory` 分开保存建连、应用心跳和线路延迟。一次共享心跳的首次尝试与超时复核只产生一个最终结果。关闭连接、网络切换和 ICE 重启会让旧心跳失效，避免迟到的结果覆盖恢复后的延迟或触发错误回退。诊断统计只保存在页面内存中。
 
 浏览器始终从公网入口获取页面和带鉴权的 `/api/bootstrap`。启用 `webapp.directOrigins` 或 `webapp.webrtc` 后，HTTP 层在响应中加入 `routing`（含进程实例标识 `instanceId`、运维配置的 HTTPS 源以及可选的 `webrtc` ICE 配置）。前端只信任新鲜的同源响应，启动缓存不参与选路。每个端点必须反代同一进程。实例标识只用来发现错误回源，身份验证依赖 HTTPS / DTLS、Telegram 签名和既有的会话归属检查。
 
 开启 `webapp.webrtc.enabled: true` 后，`WebRtcRelayAdapter` 会在本机回环拉起 `sidecars/webrtc-relay`（Go `pion/webrtc`），前端通过已鉴权的 `POST /api/rtc/offer` 与 `POST /api/rtc/candidate` 完成 SDP/ICE 交换（网关侧使用每进程随机 `RTC_INTERNAL_SECRET` 与 `principalId` 归属隔离保护回环控制面），并在建立加密 DataChannel 后多路复用 HTTP API 与 `/ws` / `/ws/terminal` WebSocket 隧道。Sidecar 严格限制转发路径白名单为 `/api/*`、`/health`、`/ws` 与 `/ws/terminal`（拒绝 `/webhook` 及路径穿越），并注入 `Origin` 与保留全部鉴权头回源至本机 `127.0.0.1:8788`。
+
+EasyTier 是独立的可选主机服务。选装命令只安装经校验的程序，网关和 Worker 不启动该进程，不读取组网密钥。工作台从已认证的实时引导响应读取 `origins.easytier`，使用与 Tailscale 相同的 HTTPS 同实例探测。两条线路分别统计延迟、失败与吞吐，自动模式先选两者中得分较好的线路，再与 WebRTC 和公网入口比较。启用 EasyTier 不改变局域网优先规则。
 
 [`webapp/src/lib/connection.ts`](../webapp/src/lib/connection.ts)（配合 [`webapp/src/lib/webrtc-transport.ts`](../webapp/src/lib/webrtc-transport.ts)）统一管理探测、线路偏好、切换阈值和故障冷却，局域网优先，其余线路按延迟和切换阈值选择。当 `lan` 可达时在自动模式下直接命中并跳过 WebRTC 建连。常规 API 和两个 WebSocket 可以使用 WebRTC。附件上传和直接下载使用 HTTP。网关通过 `WebRtcRelayPort.createAnswer` 将可选的 `pcId` 传给 Go 服务，校验账号归属后串行重启原连接的 ICE。首次加载、引导和信令保留同源入口。连接切换时事件流重新接收 `hello` 快照，终端重新附着原会话的 PTY。只读 `GET` 请求可经公网入口重试一次，写操作、触发连接的请求、上传和终端输入均不重放。Tailscale 的 UDP 直连与中继由 Tailscale 管理，架构图中的公网入口始终保留作为最终兜底。
 

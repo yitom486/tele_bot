@@ -5,11 +5,14 @@ import { getAuthHeaders } from "./platform";
 import {
   BrowserWebRtcTransport,
   handshakeIssue,
+  type IcePong,
+  type IceScope,
   type SocketLike,
   type WebRtcTransportLike,
 } from "./webrtc-transport";
 
-export type Route = "entry" | "lan" | "webrtc" | "tailscale";
+import { directRoutes, overlays, routeLabels, type Route } from "./routes";
+export type { Route } from "./routes";
 export type Preference = Route | "auto";
 export type Latencies = Partial<Record<Route, number | null>>;
 type RequestFn = (path: string, init?: RequestInit) => Promise<Response>;
@@ -22,10 +25,20 @@ interface ConnectionState {
   rtcRetryAt?: number;
   lastPongAt?: number;
   lastRtcMs?: number;
+  rtcScope?: IceScope;
   rtcIssue?: string;
   rtcRetries: number;
   recoveringIce: boolean;
   confirmingTimeout: boolean;
+}
+
+function fastestOverlay(latency: Latencies) {
+  let best: typeof overlays[number] | undefined;
+  for (const key of overlays) {
+    const ms = latency[key];
+    if (ms != null && (!best || ms < latency[best]!)) best = key;
+  }
+  return best;
 }
 
 export function selectRoute(latency: Latencies, current: Route, preference: Preference): Route {
@@ -42,11 +55,11 @@ export function selectRoute(latency: Latencies, current: Route, preference: Pref
   if (latency.webrtc != null && latency.webrtc < entryRtt) {
     best = "webrtc";
   }
-  if (latency.tailscale != null && latency.tailscale < entryRtt) {
-    if (best !== "webrtc") {
-      best = "tailscale";
-    } else if (latency.webrtc! - latency.tailscale > Math.max(15, latency.tailscale * 0.35)) {
-      best = "tailscale";
+  const overlay = fastestOverlay(latency);
+  if (overlay) {
+    const ms = latency[overlay]!;
+    if (ms < entryRtt && (best !== "webrtc" || latency.webrtc! - ms > Math.max(15, ms * 0.35))) {
+      best = overlay;
     }
   }
 
@@ -62,7 +75,7 @@ function initialState(): ConnectionState {
   return {
     active: "entry", preference: "auto", latency: {}, probing: false,
     rtcRetries: 0, recoveringIce: false, confirmingTimeout: false,
-    lastPongAt: undefined, lastRtcMs: undefined, rtcIssue: undefined,
+    lastPongAt: undefined, lastRtcMs: undefined, rtcScope: undefined, rtcIssue: undefined,
   };
 }
 
@@ -100,16 +113,10 @@ export class ConnectionManager {
   }
 
   origin = (): string => {
-    const active = this.state.active;
-    if (active === "lan" || active === "tailscale") {
-      return this.originFor(active);
-    }
-    if (active === "webrtc") {
-      if (this.state.latency.lan != null) return this.originFor("lan");
-      if (this.state.latency.tailscale != null) return this.originFor("tailscale");
-      return "";
-    }
-    return "";
+    const { active, latency } = this.state;
+    if (active !== "webrtc") return this.originFor(active);
+    if (latency.lan != null) return this.originFor("lan");
+    return this.originFor(fastestOverlay(latency) ?? "entry");
   };
 
   routeKey = (): string => {
@@ -124,7 +131,11 @@ export class ConnectionManager {
   };
 
   private originFor(route: Route): string {
-    return route === "lan" || route === "tailscale" ? this.config?.origins[route] ?? "" : "";
+    return route === "webrtc" || route === "entry" ? "" : this.config?.origins[route] ?? "";
+  }
+
+  private originLabel(origin: string) {
+    return routeLabels[directRoutes.find(key => origin && this.originFor(key) === origin) ?? "entry"];
   }
 
   private update(change: Partial<ConnectionState>) {
@@ -152,7 +163,9 @@ export class ConnectionManager {
   // Only accept fresh, authenticated same-origin bootstrap data. Never use localStorage or URL params.
   configure(config?: WebRoutingDto) {
     // A late sidecar health check can enable WebRTC without a gateway restart.
-    if (this.config?.instance === config?.instance && this.config?.webrtc?.enabled === config?.webrtc?.enabled &&
+    if (this.config?.instance === config?.instance &&
+        directRoutes.every(key => this.config?.origins[key] === config?.origins[key]) &&
+        this.config?.webrtc?.enabled === config?.webrtc?.enabled &&
         this.config?.webrtc?.turnEnabled === config?.webrtc?.turnEnabled) return;
     this.generation++;
     this.cooldown.clear();
@@ -166,7 +179,7 @@ export class ConnectionManager {
     const latency: Latencies = {};
     if (config) {
       latency.entry = null;
-      for (const key of ["lan", "tailscale"] as const) {
+      for (const key of directRoutes) {
         const origin = config.origins[key];
         if (!origin) continue;
         try {
@@ -223,10 +236,10 @@ export class ConnectionManager {
     }
   }
 
-  private recordPong(ms: number) {
+  private recordPong({ ms, scope }: IcePong) {
     this.history.record("webrtc", ms);
     this.update({
-      lastPongAt: Date.now(), lastRtcMs: ms, confirmingTimeout: false,
+      lastPongAt: Date.now(), lastRtcMs: ms, rtcScope: scope, confirmingTimeout: false,
       ...(this.state.confirmingTimeout ? { rtcIssue: "心跳复核正常，已保留 WebRTC 连接" } : {}),
       latency: { ...this.state.latency, webrtc: ms },
     });
@@ -244,11 +257,11 @@ export class ConnectionManager {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const timeout = this.history.heartbeatMs();
-          const ms = await rtc.ping(instance, attempt ? Math.max(2_500, timeout) : timeout);
+          const pong = await rtc.ping(instance, attempt ? Math.max(2_500, timeout) : timeout);
           if (stale()) return null;
           this.history.recordHeartbeat(attempt ? "recovered" : "passed");
-          this.recordPong(ms);
-          return ms;
+          this.recordPong(pong);
+          return pong.ms;
         } catch (error) {
           if (stale()) return null;
           if (!rtc.isOpen() || !(error instanceof Error && error.message === "WebRTC ping timeout")) {
@@ -279,11 +292,11 @@ export class ConnectionManager {
     this.generation++;
     // ICE restart reuses the transport. A pre-restart ping may finish after recovery.
     this.invalidateHeartbeat();
-    this.update({ recoveringIce: true, confirmingTimeout: false, probing: false, rtcIssue: "ICE 连接中断" });
+    this.update({ recoveringIce: true, rtcScope: undefined, confirmingTimeout: false, probing: false, rtcIssue: "ICE 连接中断" });
     try {
-      const ms = await rtc.restartIce();
+      const pong = await rtc.restartIce();
       if (rtc !== this.webrtcTransport) return;
-      this.recordPong(ms);
+      this.recordPong(pong);
       this.update({ recoveringIce: false, rtcIssue: "ICE 已恢复" });
     } catch {
       if (rtc === this.webrtcTransport) this.failed("webrtc", "ICE 重启失败");
@@ -301,7 +314,7 @@ export class ConnectionManager {
       this.generation++;
       this.update({
         probing: false, rtcRetryAt: undefined, confirmingTimeout: false,
-        lastPongAt: undefined, lastRtcMs: undefined, rtcIssue: undefined, rtcRetries: 0,
+        lastPongAt: undefined, lastRtcMs: undefined, rtcScope: undefined, rtcIssue: undefined, rtcRetries: 0,
       });
     }
     if (this.state.preference === "entry") return;
@@ -316,7 +329,7 @@ export class ConnectionManager {
     this.update({ probing: true });
 
     await Promise.all(
-      (["entry", "lan", "tailscale"] as const).map(async (route) => {
+      (["entry", ...directRoutes] as const).map(async (route) => {
         if (!(route in this.state.latency)) return;
         latency[route] =
           !manual && (this.cooldown.get(route) ?? 0) > Date.now()
@@ -414,6 +427,7 @@ export class ConnectionManager {
       latency,
       probing: false,
       active: nextActive,
+      rtcScope: latency.webrtc == null ? undefined : this.state.rtcScope,
     });
   }
 
@@ -430,12 +444,12 @@ export class ConnectionManager {
         : this.state.active;
       this.update({
         active: fallback, probing: false, latency: nextLatency, rtcRetryAt: this.retryRtcAt(),
-        rtcIssue: reason, confirmingTimeout: false, recoveringIce: false,
+        rtcScope: undefined, rtcIssue: reason, confirmingTimeout: false, recoveringIce: false,
       });
       return;
     }
 
-    const failedHttpRoute = (["lan", "tailscale"] as const).find(
+    const failedHttpRoute = directRoutes.find(
       (route) => this.originFor(route) === routeKeyOrOrigin,
     );
     if (!failedHttpRoute) return;
@@ -476,7 +490,7 @@ export class ConnectionManager {
       if (signal.aborted) throw signal.reason;
       if ([401, 403].includes(res.status)) throw new Error("下载权限不足");
       if (res.ok && res.headers.get("x-download-size") === String(size) && origin === this.origin()) {
-        return { url: origin + path, route: origin === this.originFor("lan") ? "局域网" : "Tailscale" };
+        return { url: origin + path, route: this.originLabel(origin) };
       }
     } catch (error) {
       if (signal.aborted) throw signal.reason;
@@ -493,7 +507,7 @@ export class ConnectionManager {
       throw new Error("无效的媒体路径");
     }
     const { active, preference, latency } = this.state;
-    const pool: Route[] = [active, "lan", "webrtc", "tailscale", "entry"];
+    const pool: Route[] = [active, "lan", "webrtc", ...overlays, "entry"];
     const routes = [...new Set(pool)].filter((route) => route === "entry" ||
       (preference !== "entry" && latency[route] != null &&
         (route === "webrtc" ? this.webrtcTransport?.isOpen() : !!this.originFor(route))));
@@ -532,7 +546,7 @@ export class ConnectionManager {
     const target = resumable ? this.uploadTarget() : this.uploadOrigin();
     if (target === "webrtc") return "WebRTC";
     if (!target) return "公网";
-    return target === this.originFor("lan") ? "局域网" : "Tailscale";
+    return this.originLabel(target);
   }
 
   // A stalled upload must not close a working chat. Only the uploader can

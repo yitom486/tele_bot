@@ -18,6 +18,7 @@ type dcEnvelope struct {
 	ID       string            `json:"id,omitempty"`
 	Ts       int64             `json:"ts,omitempty"`
 	Instance string            `json:"instance,omitempty"`
+	Scope    string            `json:"scope,omitempty"`
 	Status   int               `json:"status,omitempty"`
 	Method   string            `json:"method,omitempty"`
 	Path     string            `json:"path,omitempty"`
@@ -122,6 +123,7 @@ func (s *dcSession) handleMessage(msg webrtc.DataChannelMessage) {
 			"id":       env.ID,
 			"ts":       env.Ts,
 			"instance": s.instanceID,
+			"scope":    s.peer.pathScope(),
 		})
 	case "http_req":
 		s.handleHTTPStart(env)

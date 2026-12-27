@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ type managedPeer struct {
 	principalID string
 	pc          *webrtc.PeerConnection
 	mu          sync.Mutex
+	links       []netip.Prefix // immutable per negotiation, guarded by mu
 	lastActive  time.Time
 	cleanupFn   func()
 }

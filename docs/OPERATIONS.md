@@ -403,26 +403,77 @@ WantedBy=default.target
 
 ---
 
+<a id="easytier"></a>
+
+### 选装 EasyTier
+
+适用于 Linux x64、ARM64。普通安装、启动、部署和 CI 均不下载 EasyTier。已有网络直接从第 3 步开始。新建网络先参考[官方组网说明](https://easytier.rs/guide/network/decentralized-networking.html)准备一个可访问的可信对等节点。
+
+**1. 按需安装程序**
+
+```bash
+bun run easytier:install --dry-run
+bun run easytier:install
+bun run easytier:status
+```
+
+安装工具用 curl 和 unzip 提取[官方 v2.7.2](https://github.com/EasyTier/EasyTier/releases/tag/v2.7.2) 的 `easytier-core` 和 `easytier-cli`，校验压缩包及两个程序的 SHA-256，再原子发布到 `~/.local/share/tele_bot/easytier/v2.7.2`。重复运行会先校验已有版本。离线安装可加 `--archive /path/to/release.zip`。自定义安装目录可加 `--dir /absolute/path`，检查时传相同目录。安装不会启动进程、修改系统路由或读取 VPN 密钥。
+
+**2. 可选的 Linux 独立服务**
+
+每台主机运行一份即可，同一 R1 上的两个工作台可共用一个 EasyTier 节点。以下是首次配置示例。先检查是否有已运行的 EasyTier 服务、已占用的端口或重叠网段。模板需要 `/dev/net/tun` 和创建虚拟网卡所需的 `CAP_NET_ADMIN`，只授予独立服务。把网络密钥保存在专用文件，勿写入项目的 .env、config.yaml 或浏览器。
+
+```bash
+bin="$HOME/.local/share/tele_bot/easytier/v2.7.2"
+sudo install -d -m 755 /opt/tele-bot/easytier
+sudo install -m 755 "$bin/easytier-core" "$bin/easytier-cli" /opt/tele-bot/easytier/
+sudo test -d /etc/tele-bot || sudo install -d -m 700 /etc/tele-bot
+sudo test -e /etc/tele-bot/easytier.env || sudo install -m 600 deploy/easytier.env.example /etc/tele-bot/easytier.env
+sudoedit /etc/tele-bot/easytier.env
+sudo install -m 644 deploy/tele-bot-easytier.service.example /etc/systemd/system/tele-bot-easytier.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now tele-bot-easytier.service
+/opt/tele-bot/easytier/easytier-cli peer
+```
+
+在编辑器内填写私有网络名、网络密钥、节点独有的虚拟 IPv4 和可信对等节点地址。模板主动连接已知节点，不开放入站组网监听，管理端口仅绑定本机。按需限制虚拟网卡访问范围，不向整个虚拟网开放无关服务。手机也要加入同一网络或已有可达路由。Android 同一用户配置通常只能启用一个 VPN 服务，留意与 Tailscale 的切换。
+
+**3. 开放独立 HTTPS 入口**
+
+复用 [Caddy 模板](../deploy/Caddyfile.lan.example)，把 bind 地址换为本机 EasyTier 虚拟 IP，域名通过内网 DNS 解析到该地址。使用手机信任的证书。反代到对应工作台的回环端口，保留 API、两个 WebSocket 和下载路径。多个实例使用各自的域名或端口。不要把 HTTP、EasyTier 管理端口或组网节点的 TCP 地址填入工作台。
+
+```yaml
+webapp:
+  publicUrl: "https://agent.example.com"
+  directOrigins:
+    easytier: "https://workbench-mesh.example.com:18443"
+```
+
+将这项合并进原有配置，保留其他线路。也可按配置模板引用 `TELE_BOT_EASYTIER_ORIGIN`。重载网关后重新打开工作台，点网络菜单检查 EasyTier 的延迟，手动选择后检查「当前」标记。未配置时不展示、不探测。探测失败或实例不匹配时不向该线路发送登录凭证。工作台显示所选 HTTPS 线路，底层是否经过中继用 EasyTier CLI 确认。
+
+**停用**。先在工作台选公网入口，删除单独的 `easytier` 配置项，若 `directOrigins` 为空则删除整个映射，然后重载网关。仅对独占的示例服务执行 `sudo systemctl disable --now tele-bot-easytier.service`。已有的共享网络不需要停机。
+
 <a id="direct-routes"></a>
 
 ### 可选直连与自动回退
 
-保留当前 Telegram 菜单、FRP 和 `webapp.publicUrl`。页面和 `/api/bootstrap` 仍需公网入口可用。先配置一条直连即可。不要将 Bun 监听地址改为 `0.0.0.0`，不要启用开发旁路。
+保留当前 Telegram 菜单、FRP 和 `webapp.publicUrl`。页面和 `/api/bootstrap` 仍需公网入口可用。先配置一条直连即可。EasyTier 的安装和服务配置见[选装指南](#easytier)。不要将 Bun 监听地址改为 `0.0.0.0`，不要启用开发旁路。
 
 1. **Tailscale**。检查 `tailscale serve status` 及端口占用，使用 `tailscale serve --bg --https=443 http://127.0.0.1:8788`，仅限 Tailnet。首次可能需要管理员启用 [Serve 和 HTTPS](https://tailscale.com/docs/features/tailscale-serve)。证书透明度日志会公开完整节点域名。不要启用 Funnel。限制 Tailnet 中允许访问此服务的设备。复制 Serve 输出的 HTTPS 源，去掉路径。手机须能经 Tailscale 访问该源，未接入的手机仍可用原入口。
 2. **局域网**。可按 [Caddy 模板](../deploy/Caddyfile.lan.example) 替换局域网 IP、域名和可信证书。将域名在内网解析到主机 LAN 地址，限制端口仅供内网访问。确保手机代理对该域名走本地解析和直连。WebView 可能要求本地网络权限，拒绝则保留公网。不要使用裸 HTTP、自签且未受信任的证书，或把凭据发往第三方代理。
-3. 在原有 `config.yaml` 的 `webapp` 中加入以下子项，删除未使用的线路。也可按示例文件通过 YAML 占位符引用 `TELE_BOT_TAILSCALE_ORIGIN`、`TELE_BOT_LAN_ORIGIN`，单独设置变量不会生效。
+3. 在原有 `config.yaml` 的 `webapp` 中加入以下子项，删除未使用的线路。也可按示例文件通过 YAML 占位符引用 `TELE_BOT_TAILSCALE_ORIGIN`、`TELE_BOT_EASYTIER_ORIGIN`、`TELE_BOT_LAN_ORIGIN`，单独设置变量不会生效。
 
    ```yaml
    webapp:
      publicUrl: "https://agent.example.com"
      directOrigins:
        tailscale: "https://host.tailnet-name.ts.net"
+       easytier: "https://workbench-mesh.example.com:18443"
        lan: "https://workbench-lan.example.com:18443"
    ```
 
 4. 按下节流程同步前后端。所有源均须使用互不相同、无路径的规范 HTTPS 地址，直连源必须由你控制，保留原始 Origin、OPTIONS 和 WebSocket 升级，代理日志避免记录含 `initData` 的查询串。只有 `publicUrl` 的 Origin 获准访问跨域 API。浏览器对两个 WebSocket 也执行来源检查。业务请求仍由后端执行原来的身份和所有权校验。
-5. 在访问设备确认公网和直连源的 `/api/route-probe` 返回相同 `instance`。打开工作台，点顶部网络按钮测速或指定首选线路。显示值是预热后的一次 HTTP 往返耗时。用 `tailscale ping <设备名>` 区分点对点和中继。切换 Wi-Fi 或断开 Tailscale，确认回退和实时事件恢复。Telegram 系统下载只能使用 HTTPS。若要使用局域网或 Tailscale 下载，请同时转发 `/dl/*` 并保留 HEAD 响应中的 `X-Download-Size`。客户端只在已确认同实例的 HTTPS 路线上检查，检查不可用时采用公网入口。下载回执只表示用户接受，并不证明文件已保存。
+5. 在访问设备确认公网和直连源的 `/api/route-probe` 返回相同 `instance`。打开工作台，点顶部网络按钮测速或指定首选线路。显示值是预热后的一次 HTTP 往返耗时。用 `tailscale ping <设备名>` 区分点对点和中继。切换 Wi-Fi 或断开 Tailscale，确认回退和实时事件恢复。Telegram 系统下载只能使用 HTTPS。若要使用局域网、Tailscale 或 EasyTier 下载，请同时转发 `/dl/*` 并保留 HEAD 响应中的 `X-Download-Size`。客户端只在已确认同实例的 HTTPS 路线上检查，检查不可用时采用公网入口。下载回执只表示用户接受，并不证明文件已保存。
 
 媒体传输独立统计过去一分钟的最近有效吞吐样本和失败记录。自动模式优先使用健康的局域网。若两条非局域网线路均有样本，速度相差超过 35% 时优先较快线路。中断、网关 502/503/504 或分块不完整时只重试读取。取消、权限错误和其他业务错误不会跨线路重放。若 Tailscale 显示在线但不可达，先核对系统 DNS 返回值与 MagicDNS 节点地址、证书域名、Serve 监听和反向代理目标。
 
@@ -469,6 +520,15 @@ webapp:
 
 3. 先更新 Go Sidecar 和网关，再更新工作台。网关为浏览器和 Go 分别签发临时凭据，默认有效期 1 小时，可配置 300 到 86400 秒。重新建连时获取新凭据。凭据即将过期时，ICE 重启会走回退和重新建连流程。移除 `turn` 配置即可停用。
 4. 打开顶部「网络连接」，查看「WebRTC 诊断」。所选候选对中任意一端为 `relay` 就会显示「TURN 中继」。是否正在使用 WebRTC 以线路列表的「当前」标记为准。点「展开详情」查看候选对和流量，每 3 秒刷新一次。收发字节属于当前候选对，切换后可能重新计数。收起详情后停止定时刷新诊断数据，线路心跳照常运行。重新打开网络面板时详情默认收起。
+
+#### 如何判断 WebRTC 路径
+
+顶部显示当前选中的线路。局域网 HTTPS 入口由 `webapp.directOrigins.lan` 配置，WebRTC 的「局域网直连」无需配置该入口。即使当前选了其他线路，也可能存在备用的 WebRTC 连接，诊断徽标只描述该连接。
+
+- 「局域网直连」表示当前选中的对端地址落在网关物理网卡的同一网段内。匹配使用真实 IPv4 或 IPv6 掩码，不按延迟判断。
+- 「公网 P2P」表示同网段以外的公网对端地址。地址不能证明完整路由，VPN、代理和路由器的 NAT 回环都可能影响实际路径。
+- 「TURN 中继」优先于直连判断。跨网段私有地址、虚拟接口、无法确认物理网卡或旧版中继的连接，仅能确认直连时显示「P2P 直连」，缺少证据时显示「路径待确认」。
+- 先更新 Go 中继再发布前端。新旧心跳兼容，分类不参与选路。当前仅 Linux 通过系统设备信息识别物理网卡。
 
 #### 线路质量和超时
 

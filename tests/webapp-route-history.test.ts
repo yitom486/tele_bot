@@ -10,7 +10,7 @@ function connectionWith(ping: WebRtcTransportLike["ping"]) {
   const manager = new ConnectionManager(async () => Response.json({ instance: "one" }), () => ({
     async connect(_ice, _id, _auth, _drop, onDisconnect) { disconnect = onDisconnect; },
     ping,
-    restartIce: async () => 54,
+    restartIce: async () => ({ ms: 54, scope: "public" }),
     isOpen: () => true,
     close() {},
     fetchApi: async () => Response.json({}),
@@ -40,18 +40,21 @@ test("shared heartbeat retries count once, and late results cannot undo ICE reco
   const { manager, interrupt } = connectionWith(async () => {
     pings++;
     if (pings === 2 || pings === 5) throw new Error("WebRTC ping timeout");
-    return pings === 4 ? delayed.promise : 20;
+    return { ms: pings === 4 ? await delayed.promise : 20, scope: "lan" };
   });
   await manager.probe();
   const check = manager.keepAlive();
   expect(manager.keepAlive()).toBe(check);
   expect(await check).toBe(20);
+  expect(manager.snapshot().rtcScope).toBe("lan");
   const previous = manager.keepAlive();
   interrupt();
   await Promise.resolve();
   expect(manager.snapshot().lastRtcMs).toBe(54);
+  expect(manager.snapshot().rtcScope).toBe("public");
   delayed.resolve(900);
   expect(await previous).toBeNull();
+  expect(manager.snapshot().rtcScope).toBe("public");
   expect(manager.snapshot().lastRtcMs).toBe(54);
   expect(manager.rtcHistory().heartbeat).toEqual({ checks: 2, passed: 2, recovered: 1 });
   await manager.resume(true);
@@ -129,7 +132,7 @@ test("a timeout widens the next connection attempt, online recovery starts fresh
       if (deadlines.length === 1) throw new Error("WebRTC connect timeout");
     },
     diagnostics: async () => ({ state: "connected", signalingFailures: 0, localType: "host", remoteType: "srflx" }),
-    ping: async () => 20,
+    ping: async () => ({ ms: 20, scope: "unknown" }),
     isOpen: () => true,
     close() {},
     fetchApi: async () => Response.json({}),

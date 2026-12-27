@@ -4,12 +4,16 @@ import { type AppConfig, WebAppConfigSchema } from "../src/config/schema";
 import { createIntegrationHarness } from "./integration/harness";
 
 const publicUrl = "https://agent.example.com";
-const directOrigins = { lan: "https://home.example.com:18443", tailscale: "https://host.example.ts.net" };
+const directOrigins = { lan: "https://home.example.com:18443", tailscale: "https://host.example.ts.net", easytier: "https://mesh.example.com" };
 
 test("direct origins require explicit HTTPS origins and production auth", () => {
   for (const lan of ["http://lan", "https://user@lan", "https://lan/path", "https://lan?secret", "https://lan/#x", publicUrl]) {
     expect(WebAppConfigSchema.safeParse({ publicUrl, directOrigins: { lan } }).success).toBe(false);
   }
+  for (const easytier of ["http://mesh", "https://mesh/text", directOrigins.tailscale, publicUrl]) {
+    expect(WebAppConfigSchema.safeParse({ publicUrl, directOrigins: { ...directOrigins, easytier } }).success).toBe(false);
+  }
+  expect(WebAppConfigSchema.safeParse({ publicUrl, directOrigins: { easytier: directOrigins.easytier }, devBypassPrincipalId: "dev" }).success).toBe(false);
   expect(WebAppConfigSchema.safeParse({ directOrigins }).success).toBe(false);
   expect(WebAppConfigSchema.safeParse({ publicUrl, directOrigins, devBypassUserId: 1 }).success).toBe(false);
   expect(WebAppConfigSchema.parse({ publicUrl, directOrigins }).directOrigins).toEqual(directOrigins);

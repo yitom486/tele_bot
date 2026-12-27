@@ -45,8 +45,8 @@ function deadline(samples: Sample[], initial: number, floor: number, ceiling: nu
 
 /** One gateway and one network epoch. No URLs, credentials, IPs or persistent storage. */
 export class RouteHistory {
-  private readonly rtts: Record<Route, Sample[]> = { entry: [], lan: [], tailscale: [], webrtc: [] };
-  private readonly probes: Record<Exclude<Route, "webrtc">, Sample[]> = { entry: [], lan: [], tailscale: [] };
+  private readonly rtts: Record<Route, Sample[]> = { entry: [], lan: [], tailscale: [], easytier: [], webrtc: [] };
+  private readonly probes: Record<Exclude<Route, "webrtc">, Sample[]> = { entry: [], lan: [], tailscale: [], easytier: [] };
   private readonly handshakes: Attempt[] = [];
   private readonly heartbeats: Heartbeat[] = [];
 
@@ -123,7 +123,7 @@ export class RouteHistory {
   // always shows measured RTT. Limit the influence of old failures and jitter.
   scores(live: Latencies): Latencies {
     const result = { ...live };
-    for (const route of ["entry", "tailscale", "webrtc"] as const) {
+    for (const route of ["entry", "tailscale", "easytier", "webrtc"] as const) {
       const ms = live[route];
       if (ms == null) continue;
       const samples = this.recent(this.rtts[route]);

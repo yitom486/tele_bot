@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BrowserWebRtcTransport, handshakeIssue } from "../src/lib/webrtc-transport";
+import { BrowserWebRtcTransport, handshakeIssue, resolveIceScope } from "../src/lib/webrtc-transport";
 
 class Channel extends EventTarget {
   readyState = "open";
@@ -90,4 +90,15 @@ test("handshake diagnostics disclose status codes without raw signaling messages
   expect(handshakeIssue(new Error("WebRTC /api/rtc/offer HTTP 502"))).toBe("直连信令失败（HTTP 502）");
   expect(handshakeIssue(new Error("ICE failed"))).toContain("ICE");
   expect(handshakeIssue(new Error("sensitive details"))).toBe("直连握手失败");
+});
+
+test("ICE scopes require positive evidence and TURN overrides apparent LAN or public paths", () => {
+  expect(resolveIceScope("lan", "prflx", "host")).toBe("lan");
+  expect(resolveIceScope("public", "srflx", "host")).toBe("public");
+  expect(resolveIceScope("lan", "relay", "host")).toBe("relay");
+  expect(resolveIceScope("public", "host", "relay")).toBe("relay");
+  expect(resolveIceScope("relay")).toBe("relay");
+  expect(resolveIceScope(undefined, "prflx", "host")).toBe("direct");
+  expect(resolveIceScope("untrusted address")).toBe("unknown");
+  expect(resolveIceScope(undefined)).toBe("unknown");
 });

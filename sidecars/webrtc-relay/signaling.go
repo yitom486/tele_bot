@@ -198,6 +198,10 @@ func buildRelayHandler(cfg relayConfig, registry *peerRegistry, disableFilters b
 
 		}
 		defer peer.negotiation.Unlock()
+		links := physicalLinks()
+		peer.mu.Lock()
+		peer.links = links
+		peer.mu.Unlock()
 		pc := peer.pc
 		if err := pc.SetRemoteDescription(webrtc.SessionDescription{
 			Type: webrtc.SDPTypeOffer,

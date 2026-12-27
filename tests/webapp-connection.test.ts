@@ -203,7 +203,7 @@ test("ConnectionManager routes HTTP & sockets over WebRTC, skips write replay, a
         missedPongs--;
         throw new Error("WebRTC ping timeout");
       }
-      return 22;
+      return { ms: 22, scope: "lan" };
     },
     fetchApi: async (path, init) => {
       rtcFetchCalls.push(`${init?.method ?? "GET"} ${path}`);
@@ -395,4 +395,56 @@ test("only a timed-out upload cools its direct route, user cancellation keeps it
   await expect(request("TimeoutError")).rejects.toThrow();
   expect(manager.uploadOrigin()).toBe("");
   expect(manager.origin()).toBe(lan);
+});
+
+test("EasyTier competes with Tailscale while respecting LAN priority and WebRTC hysteresis", () => {
+  const routes = { entry: 350, webrtc: 45, tailscale: 30, easytier: 12 };
+  expect(selectRoute(routes, "entry", "auto")).toBe("easytier");
+  expect(selectRoute({ ...routes, lan: 50 }, "entry", "auto")).toBe("lan");
+  expect(selectRoute({ ...routes, webrtc: 20 }, "webrtc", "auto")).toBe("webrtc");
+  expect(selectRoute({ ...routes, tailscale: 5 }, "entry", "auto")).toBe("tailscale");
+  expect(selectRoute({ ...routes, easytier: null }, "easytier", "easytier")).toBe("entry");
+});
+
+test("EasyTier is opt-in, probes the same instance and never replays a failed write", async () => {
+  const easytier = "https://mesh.example.com";
+  const calls: string[] = [];
+  let instance = "wrong";
+  const manager = new ConnectionManager(async (url, init) => {
+    if (url.endsWith("route-probe")) {
+      expect(init?.headers).toBeUndefined();
+      return Response.json({ instance: url.startsWith(easytier) ? instance : config.instance });
+    }
+    calls.push(url);
+    if (init?.method === "POST") return new Response(null, {status: 503});
+    if (init?.method === "HEAD") return new Response(null, {headers: {"x-download-size": "3"}});
+    return new Response("abc");
+  }, undefined, () => ({}));
+  manager.configure({ ...config, origins: {} });
+  expect(manager.snapshot().latency).not.toHaveProperty("easytier");
+  manager.configure({ ...config, origins: { easytier } });
+  await manager.prefer("easytier");
+  expect(manager.snapshot().latency.easytier).toBeNull();
+  expect(manager.origin()).toBe("");
+  instance = config.instance;
+  await manager.probe(true);
+  expect(manager.origin()).toBe(easytier);
+  expect(manager.uploadRoute(false)).toBe("EasyTier");
+  expect(manager.uploadRoute(true)).toBe("EasyTier");
+  expect(manager.socketUrl(manager.origin(), "/ws", new URLSearchParams())).toBe("wss://mesh.example.com/ws");
+  const signal = new AbortController().signal;
+  expect((await manager.readMedia("/api/downloads/example?part=1", signal)).route).toBe("easytier");
+  const path = "/dl/" + "b".repeat(48) + "/a.txt";
+  expect(await manager.nativeDownload(path, 3, signal)).toEqual({url: easytier + path, route: "EasyTier"});
+  calls.length = 0;
+  expect((await manager.fetchApi("/api/prompt", {method:"POST"})).status).toBe(503);
+  expect(calls).toEqual([easytier + "/api/prompt"]);
+  expect(manager.origin()).toBe("");
+  await manager.probe();
+  expect(manager.origin()).toBe("");
+  await manager.probe(true);
+  expect(manager.origin()).toBe(easytier);
+  manager.configure({ ...config, origins: {} });
+  expect(manager.origin()).toBe("");
+  expect(manager.snapshot().latency).not.toHaveProperty("easytier");
 });

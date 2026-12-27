@@ -488,7 +488,7 @@ export interface TurnCredentials {
 
 export interface WebRoutingDto {
   instance: string;
-  origins: { lan?: string; tailscale?: string };
+  origins: { lan?: string; tailscale?: string; easytier?: string };
   webrtc?: {
     enabled: boolean;
     iceServers: Array<{ urls: string[] }>;

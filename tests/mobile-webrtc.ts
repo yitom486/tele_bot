@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import type { Page } from "playwright-core";
 import { createIntegrationHarness } from "./integration/harness";
 
-// Use a second local Chrome peer. Acknowledge the handshake only, then
-// drop both application heartbeats without closing the data channel.
+// Acknowledge the handshake and one LAN heartbeat, then drop the next
+// check and its confirmation without closing the data channel.
 export async function exerciseRtcFallback(page: Page, distDir: string) {
   const h = await createIntegrationHarness({
     distDir, webrtc: true,
@@ -18,8 +18,12 @@ export async function exerciseRtcFallback(page: Page, distDir: string) {
             if (channel.protocol) return;
             channel.onmessage = ({ data }) => {
               const msg = JSON.parse(data);
-              if (msg.t === "ping" && ++pings === 1) {
-                channel.send(JSON.stringify({ t: "pong", id: msg.id, instance }));
+              if (msg.t === "ping" && ++pings <= 2) {
+                channel.send(JSON.stringify({ t: "pong", id: msg.id, instance, scope: "lan" }));
+              }
+              if (msg.t === "ws_open") {
+                channel.send(JSON.stringify({ t: "ws_opened", id: msg.id }));
+                channel.send(JSON.stringify({ t: "ws_msg", id: msg.id, data: JSON.stringify({ type: "hello", ok: true }) }));
               }
             };
             channel.onclose = () => peer.close();
@@ -63,18 +67,24 @@ export async function exerciseRtcFallback(page: Page, distDir: string) {
     await header.getByRole("button", { name: "还原窗口" }).tap({ timeout: 3000 });
     await network.tap();
     const panel = page.getByRole("region", { name: "WebRTC 诊断" });
+    assert.equal(await page.getByRole("button", {name: /^EasyTier/}).count(), 0);
     const expand = panel.getByRole("button", { name: "展开详情" });
     const collapse = panel.getByRole("button", { name: "收起详情" });
     const close = page.getByRole("button", { name: "关闭网络面板" });
     await expand.waitFor({ timeout: 3000 });
     assert.equal(await expand.getAttribute("aria-expanded"), "false");
     assert(await panel.getByText("最近心跳").isHidden());
+    await panel.getByText("局域网直连").waitFor({ timeout: 6000 });
+    await page.getByRole("button", { name: /^WebRTC\s/ }).tap();
+    await network.getByText("局域网").waitFor({ timeout: 4000 });
+    assert(await header.evaluate(el => el.scrollWidth <= el.clientWidth));
     await panel.getByText("连续两次心跳超时", { exact: false }).waitFor({ timeout: 12000 });
+    await network.getByText("公网入口").waitFor({ timeout: 4000 });
     assert.match(await panel.innerText(), /当前使用公网入口/);
     await expand.tap();
     assert.equal(await collapse.getAttribute("aria-expanded"), "true");
     assert.match(await panel.innerText(), /近期建连成功\s+1 \/ 1 次/);
-    assert.match(await panel.innerText(), /近期心跳通过\s+0 \/ 1 次/);
+    assert.match(await panel.innerText(), /近期心跳通过\s+1 \/ 2 次/);
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
     await collapse.tap();
     await panel.getByText("最近心跳").waitFor({ state: "hidden" });

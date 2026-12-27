@@ -1,0 +1,27 @@
+# Optional system service. Install a root-owned binary before enabling.
+[Unit]
+Description=EasyTier private network for tele_bot
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/dev/net/tun
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=tele-bot-easytier
+WorkingDirectory=/var/lib/tele-bot-easytier
+EnvironmentFile=/etc/tele-bot/easytier.env
+ExecStartPre=/bin/sh -ec 'test -n "$$ET_NETWORK_NAME" && test -n "$$ET_NETWORK_SECRET" && test -n "$$ET_IPV4" && test -n "$$ET_PEERS"'
+ExecStart=/opt/tele-bot/easytier/easytier-core --dev-name tun-telebot --no-listener --private-mode true --accept-dns false --rpc-portal 127.0.0.1:15888
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+UMask=0077
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -325,6 +325,11 @@ func testRelay(t *testing.T, trickle bool) {
 	// 1. Ping/pong + instance check
 	sendEnv(map[string]any{"t": "ping", "id": "p1", "ts": 1234})
 	pong := waitMatching(func(e dcEnvelope) bool { return e.T == "pong" && e.ID == "p1" })
+	switch pong.Scope {
+	case "lan", "public", "relay", "unknown":
+	default:
+		t.Fatal("expected a bounded ICE scope on the pong")
+	}
 	if pong.Ts != 1234 || pong.Instance != "inst-abc" {
 		t.Fatalf("expected ts=1234 & instance=inst-abc, got ts=%d instance=%q", pong.Ts, pong.Instance)
 	}
