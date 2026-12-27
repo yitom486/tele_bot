@@ -256,15 +256,24 @@ export function MessageScroller({
 
     const anchorIndex = firstPositionAfter(
       messages.length,
-      // Avoid pinning the last line of the previous Markdown block when the
-      // next message starts near the top. Its height can change during hydration.
-      viewportRect.top + Math.min(64, viewport.clientHeight * 0.2),
+      viewportRect.top + 8,
       (index) => messages[index].getBoundingClientRect().bottom,
     );
-    const anchorEl = messages[Math.min(anchorIndex, messages.length - 1)];
+    let anchorEl = messages[Math.min(anchorIndex, messages.length - 1)];
+    let offsetTop = anchorEl.getBoundingClientRect().top - viewportRect.top;
+    // Prefer the next row over the tail of a long Markdown block, but never
+    // skip a short question whose start is closer to the viewport edge.
+    const next = messages[anchorIndex + 1];
+    if (offsetTop < 0 && next) {
+      const nextTop = next.getBoundingClientRect().top - viewportRect.top;
+      if (nextTop <= Math.min(64, viewport.clientHeight * 0.2) && Math.abs(nextTop) < -offsetTop) {
+        anchorEl = next;
+        offsetTop = nextTop;
+      }
+    }
     anchorRef.current = {
       el: anchorEl,
-      offsetTop: anchorEl.getBoundingClientRect().top - viewportRect.top,
+      offsetTop,
       scrollTop: viewport.scrollTop,
     };
   }, []);
@@ -544,6 +553,11 @@ export function MessageScroller({
     clearReaderPosition(positionKey);
     cancelFollowAnimation();
     setFollowing(false);
+    // A remounted bookmark is already visible history. Measure its final
+    // position so the entrance translation cannot accumulate on each return.
+    for (const animation of target.getAnimations?.() ?? []) {
+      if ("animationName" in animation && animation.animationName === "enter") animation.finish();
+    }
     programmaticScrollRef.current = true;
     const align = () => {
       if (!viewport.clientHeight || !target.isConnected) return;

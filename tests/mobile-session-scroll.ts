@@ -39,7 +39,9 @@ export async function exerciseSessionScroll(page: Page, distDir: string) {
       await settle(title);
     };
     const gap = () => view.evaluate(v => v.scrollHeight - v.clientHeight - v.scrollTop);
-    const row = (i: number) => view.locator('[data-from="user"]').filter({ hasText: new RegExp(`阅读甲问题${i}$`) });
+    const row = (i: number) => view.locator('[data-from="user"]').filter({
+      has: page.getByText(`阅读甲问题${i}`, { exact: true }),
+    });
     const offset = (i: number) => row(i).evaluate(el =>
       el.getBoundingClientRect().top - el.closest("section")!.getBoundingClientRect().top);
     const read = async (i: number) => {
@@ -57,8 +59,12 @@ export async function exerciseSessionScroll(page: Page, distDir: string) {
       const y = await offset(i);
       assert(Math.abs(y - saved) <= 5, `Question ${i} moved from ${saved}px to ${y}px`);
     };
-    const evictAndReturn = async () => {
-      for (const title of ["阅读乙", "阅读丙", "阅读丁", "阅读甲"]) await go(title);
+    const evictAndReturn = async (reflowQuestions = false) => {
+      for (const title of ["阅读乙", "阅读丙", "阅读丁"]) await go(title);
+      // Simulate a different line box after the reader remounts. The partially
+      // visible question should stay in place even if its answer moves down.
+      if (reflowQuestions) await page.addStyleTag({ content: '[data-from="user"] { padding-bottom: 8px }' });
+      await go("阅读甲");
     };
     await settle("阅读甲");
     await go("阅读乙");
@@ -93,6 +99,9 @@ export async function exerciseSessionScroll(page: Page, distDir: string) {
     assert(await gap() < 2, "A different session should retain its own position");
     await go("阅读甲");
     await checkPosition(17, saved);
+    await evictAndReturn(true);
+    await checkPosition(17, saved);
+    // Repeated restores must not accumulate the row's temporary entrance translation.
     await evictAndReturn();
     await checkPosition(17, saved);
     await view.locator('[data-slot="aui_thread-load-earlier"]').click();
