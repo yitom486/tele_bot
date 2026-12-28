@@ -105,6 +105,7 @@ export class TurnRecovery {
       });
 
       const coordinator = new TurnStreamCoordinator({
+        requestId: turn.channelMeta?.requestId ?? undefined,
         turnId: turn.turnId,
         startedAt: turn.startedAt,
         view,

@@ -129,6 +129,7 @@ export class TurnExecutor {
       initial: true,
       payload: {
         sessionId: params.sessionId,
+        ...(cleanReqId ? { requestId: cleanReqId } : {}),
         userPrompt: bootstrapDisplayPrompt,
         attachments: params.attachments && params.attachments.length > 0 ? params.attachments : undefined,
         startedAt,
@@ -261,6 +262,7 @@ export class TurnExecutor {
       const coordinator = new TurnStreamCoordinator({
         trace,
         turnId: claim?.turnId,
+        requestId: cleanReqId,
         startedAt,
         view,
         userPrompt: cleanDisplayPrompt,

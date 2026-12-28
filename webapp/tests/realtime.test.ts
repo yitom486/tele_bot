@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { confirmPromptReceipt } from "../src/lib/prompt-receipt";
+import { WebRtcInterruptedError } from "../src/lib/webrtc-transport";
 import { computeReconnectInvalidations, reconnectDelay } from "../src/lib/realtime-sync";
 import { useWorkbenchStore as store, type LiveStreamState } from "../src/stores/workbench-store";
 
@@ -60,4 +62,55 @@ test("repeated handshake failures back off with jitter and a bounded delay", () 
   expect(reconnectDelay(1, 500, 0.5)).toBe(1000);
   expect(reconnectDelay(2, 2500, 0)).toBeLessThan(reconnectDelay(2, 2500, 1));
   expect(reconnectDelay(100, 2500, 1)).toBeLessThanOrEqual(30_000);
+});
+
+test("an interrupted prompt can be confirmed before or after the HTTP failure without replay", async () => {
+  for (const early of [true, false]) {
+    let calls = 0;
+    const accept = () => store.getState().applyRealtimeSnapshot({
+      type: "hello", ok: true, activeStreams: [{ ...stream("new"), requestId: "req" }],
+    });
+    const result = await confirmPromptReceipt("background", "req", async () => {
+      calls++;
+      if (early) {
+        accept();
+        store.getState().clearLiveStream("background");
+      } else {
+        setTimeout(accept, 5);
+      }
+      throw new WebRtcInterruptedError();
+    }, 100);
+    expect(result).toMatchObject({ accepted: true, queued: false });
+    expect(calls).toBe(1);
+  }
+});
+
+test("other sessions, duplicate text and real server errors cannot confirm a lost receipt", async () => {
+  await expect(confirmPromptReceipt("background", "req", async () => {
+    store.getState().applyRealtimeSnapshot({
+      type: "hello", ok: true, activeStreams: [
+        { ...stream("other"), requestId: "different" },
+        { ...stream("same"), sessionId: "elsewhere", requestId: "req" },
+      ],
+    });
+    throw new WebRtcInterruptedError();
+  }, 10)).rejects.toThrow("请先核对");
+  await expect(confirmPromptReceipt("background", "req", async () => {
+    store.getState().upsertLiveStream({ ...stream("new"), requestId: "req" });
+    throw new Error("拒绝访问");
+  }, 10)).rejects.toThrow("拒绝访问");
+});
+
+test("a confirmed queue receipt does not resurrect an item that already started", async () => {
+  const receipt = await confirmPromptReceipt("background", "queued-request", async () => {
+    const state = store.getState();
+    state.setSessionQueuedPrompts("background", [{
+      sessionId: "background", requestId: "queued-request", id: "queue-item", mode: "follow_up",
+      promptText: "one", displayPrompt: "one", attachmentCount: 0, priority: 0, createdAt: 1,
+    }]);
+    state.setSessionQueuedPrompts("background", []);
+    throw new WebRtcInterruptedError();
+  }, 50);
+  expect(receipt).toEqual({ ok: true, accepted: true, queued: true, status: "queued" });
+  expect(store.getState().queuedPrompts.background ?? []).toEqual([]);
 });

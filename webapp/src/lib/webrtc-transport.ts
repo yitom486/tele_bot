@@ -1,4 +1,6 @@
 import type { TurnCredentials } from "@shared/contracts";
+import type { RtcReporter } from "./rtc-journal";
+import { ROUTE_PROBE_PATH } from "./routes";
 import { IceExchange, type IceAnswer } from "./ice-exchange";
 
 export type IceScope = "lan" | "public" | "relay" | "direct" | "unknown";
@@ -36,6 +38,13 @@ export interface SocketLike {
   close(code?: number, reason?: string): void;
 }
 
+/** The peer may already have executed this request. Never automatically replay it. */
+export class WebRtcInterruptedError extends Error {
+  constructor() {
+    super("直连中断，请先核对操作结果，避免重复提交");
+  }
+}
+
 export interface WebRtcTransportLike {
   isOpen(): boolean;
   canUpload?(): boolean;
@@ -47,6 +56,7 @@ export interface WebRtcTransportLike {
     onDisconnected?: () => void,
     turnEnabled?: boolean,
     connectTimeoutMs?: number,
+    report?: RtcReporter,
   ): Promise<void>;
   diagnostics?(): Promise<IceDiagnostics>;
   restartIce?(): Promise<IcePong>;
@@ -97,7 +107,26 @@ async function sendBody(channel: RTCDataChannel, id: string, bytes: Uint8Array, 
   if (binary) channel.send(JSON.stringify({t: "http_req_chunk", id, done: true}));
 }
 
+class HandshakeTimeout extends Error {
+  constructor(readonly stage: IceExchange["pendingStage"] | "等待数据通道打开") {
+    super("WebRTC connect timeout");
+  }
+}
+
+export function handshakeFailureKind(error: unknown) {
+  if (error instanceof HandshakeTimeout) {
+    switch (error.stage) {
+      case "等待信令应答": return "waitAnswer";
+      case "等待对端地址": return "waitAddress";
+      case "等待直连路径连通": return "waitPath";
+      case "等待数据通道打开": return "waitChannel";
+    }
+  }
+  return error instanceof Error && error.message === "WebRTC connect timeout" ? "timeout" : "failed";
+}
+
 export function handshakeIssue(error: unknown) {
+  if (error instanceof HandshakeTimeout) return "直连握手超时（" + error.stage + "）";
   const message = error instanceof Error ? error.message : "";
   const status = /^WebRTC \/api\/rtc\/offer HTTP (\d{3})$/.exec(message)?.[1];
   if (status) return "直连信令失败（HTTP " + status + "）";
@@ -387,7 +416,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     for (const [, h] of this.pendingHttp) {
       clearTimeout(h.timer);
       h.cleanupAbort?.();
-      h.reject(new Error(reason));
+      h.reject(new WebRtcInterruptedError());
     }
     this.pendingHttp.clear();
 
@@ -504,6 +533,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     onDisconnected?: () => void,
     turnEnabled = false,
     connectTimeoutMs = 12_000,
+    report?: RtcReporter,
   ): Promise<void> {
     this.close();
     if (typeof RTCPeerConnection === "undefined") {
@@ -607,7 +637,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
     const negotiate = async (signal: AbortSignal, restart: boolean) => {
       const previousId = serverPcId;
       this.exchange?.close();
-      const exchange = new IceExchange(pc, authHeaders, undefined, budget(restart));
+      const exchange = new IceExchange(pc, authHeaders, undefined, budget(restart), report);
       this.exchange = exchange;
       const gatherPromise = new Promise<void>((resolve) => { resolveGather = resolve; });
       const offer = await pc.createOffer({ iceRestart: restart });
@@ -620,12 +650,16 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       // Earlier candidates are in the SDP. Retain the rest while the offer
       // is in flight, including during an ICE restart on the same peer.
       const localDesc = pc.localDescription ?? offer;
+      const offerStart = performance.now();
       const offerRes = await fetch("/api/rtc/offer", {
         signal,
         method: "POST",
         headers: { "content-type": "application/json", ...authHeaders() },
         redirect: "error",
         body: JSON.stringify({ trickle: true, sdp: localDesc.sdp, type: localDesc.type, pcId: previousId ?? undefined }),
+      });
+      if (!signal.aborted && this.pc === pc) report?.("offer", {
+        status: offerRes.status, ms: performance.now() - offerStart,
       });
       if (!offerRes.ok) {
         throw new Error(`WebRTC /api/rtc/offer HTTP ${offerRes.status}`);
@@ -646,7 +680,10 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
         await Promise.race([
           Promise.all([openPromise, negotiate(abort.signal, restart)]),
           new Promise<never>((_, reject) => {
-            deadline = setTimeout(() => reject(new Error("WebRTC connect timeout")), budget(restart));
+            deadline = setTimeout(() => {
+              const connected = pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed";
+              reject(new HandshakeTimeout(connected ? "等待数据通道打开" : this.exchange?.pendingStage ?? "等待信令应答"));
+            }, budget(restart));
           }),
         ]);
         const rtt = await this.ping(instance, restart ? 5_000 : 2_500);
@@ -698,20 +735,19 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
   }
 
   async fetchApi(path: string, init: RequestInit = {}): Promise<Response> {
-    if (!this.isOpen()) throw new Error("WebRTC DataChannel closed");
+    if (!this.isOpen()) throw new Error("直连已断开，请求未发出");
     if (init.signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
     }
 
     const id = makeReqId("http", ++this.seq);
     const method = (init.method ?? "GET").toUpperCase();
-    const headers = {
-      ...this.authHeaders(),
-      ...normalizeHeaders(init.headers),
-    };
+    const headers = method === "GET" && path === ROUTE_PROBE_PATH
+      ? {}
+      : { ...this.authHeaders(), ...normalizeHeaders(init.headers) };
     const upload = method === "POST" && /^\/api\/sessions\/[^/?]+\/uploads\//.test(path);
     const channel = upload ? this.uploadDc : this.dc;
-    if (!channel || channel.readyState !== "open") throw new Error("WebRTC DataChannel closed");
+    if (!channel || channel.readyState !== "open") throw new Error("直连已断开，请求未发出");
     const bodyBytes = await serializeRequestBody(init.body);
     init.signal?.throwIfAborted();
 
@@ -732,7 +768,7 @@ export class BrowserWebRtcTransport implements WebRtcTransportLike {
       };
       const onAbort = () => fail(new DOMException("Aborted", "AbortError"));
       const timeoutMs = upload ? 55_000 : method === "GET" ? 15_000 : 30_000;
-      const timer = setTimeout(() => fail(new Error("WebRTC HTTP request timeout")), timeoutMs);
+      const timer = setTimeout(() => fail(new WebRtcInterruptedError()), timeoutMs);
       init.signal?.addEventListener("abort", onAbort, { once: true });
       this.pendingHttp.set(id, { channel, chunks: [], resolve, reject, timer, cleanupAbort: cleanup });
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { WebRtcRelayAdapter } from "../src/adapters/webrtc-relay.adapter";
 import { type AppConfig, WebAppConfigSchema } from "../src/config/schema";
 import { createIntegrationHarness } from "./integration/harness";
@@ -143,6 +143,35 @@ test("webrtc config works standalone or alongside directOrigins and gates signal
       candidate: { candidate: "candidate:1" },
     });
   } finally {
+    await h.dispose();
+  }
+});
+
+test("RTC gateway logs authenticated offers and errors without identifiers or signaling payloads", async () => {
+  const h = await createIntegrationHarness({
+    webrtc: true,
+    webrtcRelay: {
+      isReady: () => true, getClientIceServers: () => [],
+      createAnswer: async () => ({ pcId: "private-id", sdp: "private-answer", type: "answer" }),
+      readCandidates: async () => ({ candidates: [], complete: true }),
+      addCandidate: async () => { throw new Error("private-error"); },
+    },
+  });
+  const log = spyOn(console, "info").mockImplementation(() => {});
+  try {
+    const init = { method: "POST", body: JSON.stringify({ sdp: "private-sdp", type: "offer" }) };
+    expect((await fetch(h.baseUrl + "/api/rtc/offer", init)).status).toBe(401);
+    expect((await h.apiFetch("/api/rtc/offer?extra=private", init)).status).toBe(200);
+    expect((await h.apiFetch("/api/rtc/candidate", {
+      method: "POST", body: JSON.stringify({ pcId: "private-id", candidate: { candidate: "private-address" } }),
+    })).status).toBe(400);
+    const rows = log.mock.calls.filter(([tag]) => tag === "[rtc.signal]");
+    expect(rows.map(([, line]) => JSON.parse(line))).toEqual([
+      { stage: "offer", status: 200, ms: expect.any(Number) },
+      { stage: "candidate", status: 400, ms: expect.any(Number) },
+    ]);
+  } finally {
+    log.mockRestore();
     await h.dispose();
   }
 });

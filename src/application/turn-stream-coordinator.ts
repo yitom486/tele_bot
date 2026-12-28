@@ -20,6 +20,7 @@ import type {
 export interface TurnStreamCoordinatorDeps {
   trace?: import("../ports/telemetry").TurnTracePort;
   turnId?: string;
+  requestId?: string;
   startedAt?: number;
   view: SessionRuntimeSnapshot;
   userPrompt?: string;
@@ -580,6 +581,7 @@ export class TurnStreamCoordinator {
     if (this.finished || this.broadcastSuppressed || !this.deps.onLiveDelta) return;
     const elapsedSec = Math.max(0, Math.round((Date.now() - this.startedAt) / 1000));
     this.deps.onLiveDelta({
+      ...(this.deps.requestId ? { requestId: this.deps.requestId } : {}),
       turnId: this.turnId,
       sessionId: this.deps.view.record.id,
       userPrompt: this.deps.userPrompt ?? "",

@@ -678,6 +678,8 @@ export interface ToolTraceItemDto {
 }
 
 export interface LiveStreamDeltaDto {
+  /** Server acknowledgement for a specific prompt, never set on client previews. */
+  requestId?: string;
   turnId?: string;
   sessionId: string;
   userPrompt: string;

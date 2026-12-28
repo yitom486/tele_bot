@@ -1,17 +1,19 @@
 import { icePath, networkKind, RouteHistory } from "./route-history";
+import { RtcJournal } from "./rtc-journal";
 import { MediaTransport } from "./media-transport";
 import type { WebRoutingDto } from "@shared/contracts";
 import { getAuthHeaders } from "./platform";
 import {
   BrowserWebRtcTransport,
   handshakeIssue,
+  handshakeFailureKind,
   type IcePong,
   type IceScope,
   type SocketLike,
   type WebRtcTransportLike,
 } from "./webrtc-transport";
 
-import { directRoutes, overlays, routeLabels, type Route } from "./routes";
+import { directRoutes, overlays, ROUTE_PROBE_PATH, routeLabels, type Route } from "./routes";
 export type { Route } from "./routes";
 export type Preference = Route | "auto";
 export type Latencies = Partial<Record<Route, number | null>>;
@@ -23,6 +25,7 @@ interface ConnectionState {
   latency: Latencies;
   probing: boolean;
   rtcRetryAt?: number;
+  rtcVerifyAt?: number;
   lastPongAt?: number;
   lastRtcMs?: number;
   rtcScope?: IceScope;
@@ -80,6 +83,7 @@ function initialState(): ConnectionState {
 }
 
 export class ConnectionManager {
+  readonly rtcLog = new RtcJournal();
   private state = initialState();
   private media = new MediaTransport();
   private history = new RouteHistory();
@@ -87,6 +91,8 @@ export class ConnectionManager {
   private config?: WebRoutingDto;
   private generation = 0;
   private rtcFailures = 0;
+  private rtcHealthySince?: number;
+  private lastWarmup = -Infinity;
   private uploadCooldown = new Map<string, number>();
   private heartbeat?: Promise<number | null>;
   private heartbeatEpoch = 0;
@@ -155,9 +161,38 @@ export class ConnectionManager {
     previous?.close();
   }
 
+  private noteRtcInterruption() {
+    // Briefly opening a channel must not reset the backoff on a flapping link.
+    if (this.rtcHealthySince != null && Date.now() - this.rtcHealthySince >= 30_000) this.rtcFailures = 0;
+    this.rtcHealthySince = undefined;
+    this.rtcFailures = Math.min(5, this.rtcFailures + 1);
+  }
+
   private retryRtcAt() {
-    const delay = Math.min(30_000, 2_000 * 2 ** Math.min(this.rtcFailures++, 4));
+    this.noteRtcInterruption();
+    const delay = Math.min(30_000, 2_000 * 2 ** (this.rtcFailures - 1));
+    this.rtcLog.record("retry", { ms: delay });
     return Date.now() + delay;
+  }
+
+  // Keep the candidate out of all route pools until a separate heartbeat
+  // and gateway check START after the observation window.
+  private verifyRtcAt(latency: Latencies, startedAt: number) {
+    const { preference, rtcVerifyAt } = this.state;
+    const fallback = latency.entry != null || fastestOverlay(latency) != null;
+    if (preference === "auto" && fallback && latency.lan == null &&
+        this.rtcHealthySince == null && this.rtcFailures > 0) {
+      if (rtcVerifyAt == null) {
+        const ms = this.rtcFailures === 1 ? 1_500 : this.rtcFailures === 2 ? 4_000 : 8_000;
+        this.rtcLog.record("observing", { ms });
+        return Date.now() + ms;
+      }
+      if (startedAt < rtcVerifyAt) return rtcVerifyAt;
+      this.rtcLog.record("verified");
+    }
+    this.rtcHealthySince ??= Date.now();
+    if (preference === "webrtc") this.rtcFailures = 0;
+    return undefined;
   }
 
   // Only accept fresh, authenticated same-origin bootstrap data. Never use localStorage or URL params.
@@ -168,9 +203,12 @@ export class ConnectionManager {
         this.config?.webrtc?.enabled === config?.webrtc?.enabled &&
         this.config?.webrtc?.turnEnabled === config?.webrtc?.turnEnabled) return;
     this.generation++;
+    this.rtcLog.clear();
     this.cooldown.clear();
     this.uploadCooldown.clear();
     this.rtcFailures = 0;
+    this.rtcHealthySince = undefined;
+    this.lastWarmup = -Infinity;
     this.closeRtc();
     this.history = new RouteHistory();
     this.network = networkKind();
@@ -193,56 +231,110 @@ export class ConnectionManager {
         latency.webrtc = null;
       }
     }
-    this.update({ ...initialState(), latency, rtcRetryAt: undefined });
+    this.update({ ...initialState(), latency, rtcRetryAt: undefined, rtcVerifyAt: undefined });
   }
 
   prefer(preference: Preference) {
     if (preference !== "auto" && !(preference in this.state.latency)) return;
-    this.update({ preference, active: selectRoute(this.state.latency, this.state.active, preference) });
+    this.update({
+      preference, active: selectRoute(this.state.latency, this.state.active, preference),
+      rtcVerifyAt: preference === "auto" ? this.state.rtcVerifyAt : undefined,
+    });
     if (preference !== "entry") return this.probe(true);
   }
 
-  private async measure(route: Exclude<Route, "webrtc">, instance: string, generation: number, manual: boolean) {
+  private async measure(route: Route, instance: string, generation: number, manual: boolean) {
+    const first = await this.measureOnce(route, instance, generation, manual);
+    if (route !== "webrtc" || first.rtt != null || !first.transient ||
+        generation !== this.generation || !this.webrtcTransport?.isOpen()) return first.rtt;
+    // Only the idempotent gateway probe is repeated, never an application request.
+    this.rtcLog.record("confirmProbe");
+    return (await this.measureOnce(route, instance, generation, true)).rtt;
+  }
+
+  private async measureOnce(route: Route, instance: string, generation: number, manual: boolean) {
     const started = performance.now();
     let rtt: number | null = null;
+    let probeStatus: number | undefined;
+    let mismatch = false;
     const timeout = this.history.probeMs(route);
     const abort = new AbortController();
     const deadline = setTimeout(() => abort.abort(), manual ? Math.max(2_500, timeout) : timeout);
-    const url = this.originFor(route) + "/api/route-probe";
+    // Pin both requests to the route under test. Normal API fallback would
+    // incorrectly credit a successful entry request to a broken direct route.
+    const rtc = this.webrtcTransport;
+    const request = route === "webrtc" ? rtc?.fetchApi.bind(rtc) : this.request;
+    const url = this.originFor(route) + ROUTE_PROBE_PATH;
     try {
       // Discard DNS, TLS and tunnel setup time. Measure only a warm round trip.
       let elapsed = 0;
       for (let i = 0; i < 2; i++) {
+        if (!request || generation !== this.generation || abort.signal.aborted) return { rtt: null, transient: false };
         const start = performance.now();
-        const response = await this.request(url, {
+        const response = await request(url, {
           cache: "no-store",
           credentials: "omit",
           redirect: "error",
           signal: abort.signal,
           referrerPolicy: "no-referrer",
         });
-        if (!response.ok || (await response.json()).instance !== instance) return null;
+        if (!response.ok) {
+          probeStatus = response.status;
+          return { rtt: null, transient: [408, 502, 503, 504].includes(probeStatus) };
+        }
+        if ((await response.json()).instance !== instance) {
+          mismatch = true;
+          return { rtt: null, transient: false };
+        }
+        if (generation !== this.generation || abort.signal.aborted) return { rtt: null, transient: false };
         elapsed = Math.round(performance.now() - start);
       }
       rtt = elapsed;
-      return rtt;
+      return { rtt, transient: false };
     } catch {
-      return null;
+      return { rtt: null, transient: true };
     } finally {
       clearTimeout(deadline);
       if (generation === this.generation) {
-        this.history.recordProbe(route, rtt, performance.now() - started, abort.signal.aborted);
+        const total = performance.now() - started;
+        this.history.recordProbe(route, rtt, total, abort.signal.aborted);
+        if (route === "webrtc") {
+          this.rtcLog.record(mismatch ? "mismatch" : "probe", {
+            ms: rtt ?? total, status: probeStatus,
+            outcome: rtt != null || mismatch ? undefined : abort.signal.aborted ? "timeout" : "error",
+          });
+        }
       }
     }
   }
 
   private recordPong({ ms, scope }: IcePong) {
-    this.history.record("webrtc", ms);
     this.update({
       lastPongAt: Date.now(), lastRtcMs: ms, rtcScope: scope, confirmingTimeout: false,
       ...(this.state.confirmingTimeout ? { rtcIssue: "心跳复核正常，已保留 WebRTC 连接" } : {}),
-      latency: { ...this.state.latency, webrtc: ms },
     });
+  }
+
+  // Start DNS/TLS while confirming a missed heartbeat. This is not a latency
+  // measurement, and no application data or credentials go over the standby path.
+  private async warmEntry() {
+    const now = performance.now();
+    if (this.state.active !== "webrtc" || this.state.probing || now - this.lastWarmup < 15_000) return;
+    this.lastWarmup = now;
+    this.rtcLog.record("warmEntry");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3_000);
+    try {
+      const response = await this.request(ROUTE_PROBE_PATH, {
+        cache: "no-store", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+        signal: controller.signal,
+      });
+      await response.arrayBuffer();
+    } catch {
+      // A failed warmup must never take down the current route.
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // Share one check between foreground events, route measurements and the idle timer.
@@ -259,7 +351,8 @@ export class ConnectionManager {
           const timeout = this.history.heartbeatMs();
           const pong = await rtc.ping(instance, attempt ? Math.max(2_500, timeout) : timeout);
           if (stale()) return null;
-          this.history.recordHeartbeat(attempt ? "recovered" : "passed");
+          this.history.recordHeartbeat(attempt ? "recovered" : "passed", pong.ms);
+          if (attempt) this.rtcLog.record("recovered", { ms: pong.ms });
           this.recordPong(pong);
           return pong.ms;
         } catch (error) {
@@ -269,7 +362,11 @@ export class ConnectionManager {
             this.failed("webrtc", "WebRTC 通道不可用");
             return null;
           }
-          if (!attempt) this.update({ confirmingTimeout: true });
+          this.rtcLog.record("heartbeatTimeout", { attempt: attempt + 1 });
+          if (!attempt) {
+            void this.warmEntry();
+            this.update({ confirmingTimeout: true });
+          }
         }
       }
       this.history.recordHeartbeat("failed");
@@ -289,15 +386,27 @@ export class ConnectionManager {
       this.failed("webrtc", "ICE 连接中断");
       return;
     }
-    this.generation++;
+    const generation = ++this.generation;
+    this.rtcLog.record("restarting");
     // ICE restart reuses the transport. A pre-restart ping may finish after recovery.
     this.invalidateHeartbeat();
-    this.update({ recoveringIce: true, rtcScope: undefined, confirmingTimeout: false, probing: false, rtcIssue: "ICE 连接中断" });
+    const latency = { ...this.state.latency, webrtc: null };
+    this.update({
+      active: this.state.active === "webrtc" ? selectRoute(latency, "entry", this.state.preference) : this.state.active,
+      latency, recoveringIce: true, rtcScope: undefined, rtcVerifyAt: undefined,
+      confirmingTimeout: false, probing: false, rtcIssue: "ICE 连接中断",
+    });
     try {
       const pong = await rtc.restartIce();
       if (rtc !== this.webrtcTransport) return;
-      this.recordPong(pong);
-      this.update({ recoveringIce: false, rtcIssue: "ICE 已恢复" });
+      const current = generation === this.generation;
+      if (current) {
+        this.noteRtcInterruption();
+        this.rtcLog.record("restarted", { ms: pong.ms });
+        this.recordPong(pong);
+      }
+      this.update({ recoveringIce: false, rtcIssue: current ? "ICE 已恢复" : undefined });
+      void this.probeRoutes(false, true, current);
     } catch {
       if (rtc === this.webrtcTransport) this.failed("webrtc", "ICE 重启失败");
     }
@@ -306,14 +415,17 @@ export class ConnectionManager {
   resume(reconnected = false) {
     const network = networkKind();
     if (network !== this.network || reconnected) {
+      this.rtcLog.record("network");
       this.network = network;
       this.invalidateHeartbeat();
       this.history = new RouteHistory();
       this.cooldown.clear();
       this.rtcFailures = 0;
+      this.rtcHealthySince = undefined;
+      this.lastWarmup = -Infinity;
       this.generation++;
       this.update({
-        probing: false, rtcRetryAt: undefined, confirmingTimeout: false,
+        probing: false, rtcRetryAt: undefined, rtcVerifyAt: undefined, confirmingTimeout: false,
         lastPongAt: undefined, lastRtcMs: undefined, rtcScope: undefined, rtcIssue: undefined, rtcRetries: 0,
       });
     }
@@ -321,13 +433,28 @@ export class ConnectionManager {
     return this.probe(false, true);
   }
 
-  async probe(manual = false, resumed = false) {
+  probe(manual = false, resumed = false) {
+    return this.probeRoutes(manual, resumed, false);
+  }
+
+  private async probeRoutes(manual: boolean, resumed: boolean, iceJustConfirmed: boolean) {
     if (!this.config || this.state.probing || this.state.recoveringIce || (!manual && this.state.preference === "entry")) return;
     const generation = ++this.generation;
     const { instance } = this.config;
     const latency: Latencies = {};
     this.update({ probing: true });
 
+    let rtcRetryAt = this.state.rtcRetryAt;
+    const startedAt = Date.now();
+    let rtcVerifyAt = this.state.rtcVerifyAt;
+    const inCooldown = !manual && (!resumed || this.rtcFailures >= 2) && (rtcRetryAt ?? 0) > startedAt;
+    const measureRtc = async () => {
+      if (!iceJustConfirmed && await this.keepAlive() == null) return null;
+      if (generation !== this.generation) return null;
+      return this.measure("webrtc", instance, generation, manual);
+    };
+    // Test an established channel alongside HTTPS. Only new handshakes wait for LAN.
+    const warmRtc = !inCooldown && this.webrtcTransport?.isOpen() ? measureRtc() : undefined;
     await Promise.all(
       (["entry", ...directRoutes] as const).map(async (route) => {
         if (!(route in this.state.latency)) return;
@@ -339,9 +466,13 @@ export class ConnectionManager {
     );
     if (generation !== this.generation) return;
 
-    let rtcRetryAt = this.state.rtcRetryAt;
     if ("webrtc" in this.state.latency) {
-      const inCooldown = !manual && !resumed && (rtcRetryAt ?? 0) > Date.now();
+      // readyState can change before onclose. A new peer must never inherit
+      // the old peer's warm probe or the end of its observation window.
+      if (this.webrtcTransport && !this.webrtcTransport.isOpen()) {
+        this.failed("webrtc", "数据通道关闭");
+        return;
+      }
       // When LAN is already reachable in auto mode, avoid unnecessary ICE setup.
       const skipNewWebRtcForLan =
         latency.lan != null &&
@@ -353,8 +484,9 @@ export class ConnectionManager {
         latency.webrtc = null;
       } else {
         let candidate: WebRtcTransportLike | undefined;
+        let handshakeStart = 0;
         try {
-          if (!this.webrtcTransport || !this.webrtcTransport.isOpen()) {
+          if (!this.webrtcTransport) {
             const intermediateLatency = { ...this.state.latency, ...latency };
             this.update({
               rtcRetries: this.state.rtcRetries + (rtcRetryAt ? 1 : 0),
@@ -363,7 +495,8 @@ export class ConnectionManager {
             });
             const transport = this.createWebRtcTransport();
             candidate = transport;
-            const started = performance.now();
+            handshakeStart = performance.now();
+            this.rtcLog.record("start");
             const budget = this.history.handshakeMs(!!this.config.webrtc!.turnEnabled);
             await transport.connect(
               this.config.webrtc!.iceServers,
@@ -376,24 +509,45 @@ export class ConnectionManager {
               () => void this.recoverIce(transport),
               this.config.webrtc!.turnEnabled,
               manual || resumed ? Math.max(12_000, budget) : budget,
+              (kind, data) => {
+                if (generation === this.generation || this.webrtcTransport === transport) this.rtcLog.record(kind, data);
+              },
             );
             if (generation !== this.generation) {
               transport.close();
               return;
             }
             this.closeRtc();
+            this.rtcHealthySince = undefined;
             this.webrtcTransport = transport;
-            const sample = this.history.recordHandshake(Math.round(performance.now() - started));
+            const ms = Math.round(performance.now() - handshakeStart);
+            this.rtcLog.record("connected", { ms });
+            const sample = this.history.recordHandshake(ms);
             // Keep path identification off the critical path. Missing stats
             // count as unknown and never as a direct connection.
-            void this.rtcDiagnostics().then(stats => { sample.path = icePath(stats); }).catch(() => undefined);
+            void this.rtcDiagnostics().then(stats => {
+              sample.path = icePath(stats);
+              if (sample.path !== "unknown" && this.webrtcTransport === transport) this.rtcLog.record(sample.path);
+            }).catch(() => undefined);
             this.uploadCooldown.delete("webrtc");
             this.update({ rtcIssue: undefined });
           }
-          latency.webrtc = await this.keepAlive();
+          latency.webrtc = await (warmRtc ?? measureRtc());
           if (generation !== this.generation) return;
-          this.rtcFailures = 0;
-          rtcRetryAt = undefined;
+          if (!this.webrtcTransport.isOpen()) {
+            this.failed("webrtc", "数据通道关闭");
+            return;
+          }
+          if (latency.webrtc == null) {
+            rtcVerifyAt = undefined;
+            this.closeRtc();
+            rtcRetryAt = this.retryRtcAt();
+            this.update({ rtcIssue: "WebRTC 网关测速失败", confirmingTimeout: false });
+          } else {
+            rtcRetryAt = undefined;
+            rtcVerifyAt = this.verifyRtcAt(latency, startedAt);
+            if (rtcVerifyAt != null) latency.webrtc = null;
+          }
         } catch (error) {
           if (generation !== this.generation) {
             if (candidate !== this.webrtcTransport) candidate?.close();
@@ -401,10 +555,12 @@ export class ConnectionManager {
           }
           if (candidate !== this.webrtcTransport) candidate?.close();
           if (candidate && candidate !== this.webrtcTransport) {
+            this.rtcLog.record(handshakeFailureKind(error), { ms: performance.now() - handshakeStart });
             this.history.recordHandshake(null, error instanceof Error && error.message === "WebRTC connect timeout");
             this.history.record("webrtc", null);
           }
           this.closeRtc();
+          rtcVerifyAt = undefined;
           rtcRetryAt = this.retryRtcAt();
           this.update({ rtcIssue: handshakeIssue(error), confirmingTimeout: false });
           latency.webrtc = null;
@@ -419,11 +575,14 @@ export class ConnectionManager {
     const nextActive = selectRoute(scores, this.state.active, this.state.preference);
     if (nextActive === "lan" && this.state.preference === "auto") {
       this.closeRtc();
+      this.rtcHealthySince = undefined;
+      rtcVerifyAt = undefined;
       rtcRetryAt = undefined;
       if ("webrtc" in latency) latency.webrtc = null;
     }
     this.update({
       rtcRetryAt,
+      rtcVerifyAt,
       latency,
       probing: false,
       active: nextActive,
@@ -435,6 +594,9 @@ export class ConnectionManager {
     if (!routeKeyOrOrigin) return;
     if (routeKeyOrOrigin === "webrtc") {
       if (!this.webrtcTransport) return;
+      this.rtcLog.record(reason.startsWith("ICE") ? "iceLost"
+        : reason === "直连接口请求失败" ? "requestFailed"
+        : reason === "实时连接中断" ? "socketLost" : "closed");
       this.history.record("webrtc", null);
       this.generation++;
       this.closeRtc();
@@ -444,7 +606,7 @@ export class ConnectionManager {
         : this.state.active;
       this.update({
         active: fallback, probing: false, latency: nextLatency, rtcRetryAt: this.retryRtcAt(),
-        rtcScope: undefined, rtcIssue: reason, confirmingTimeout: false, recoveringIce: false,
+        rtcScope: undefined, rtcVerifyAt: undefined, rtcIssue: reason, confirmingTimeout: false, recoveringIce: false,
       });
       return;
     }

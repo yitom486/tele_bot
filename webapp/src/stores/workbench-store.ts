@@ -114,6 +114,7 @@ function mergeLiveStreamEntry(
     }
     return {
       turnId: payload.turnId ?? prev?.turnId,
+      requestId: payload.requestId ?? prev?.requestId,
       sessionId: payload.sessionId,
       userPrompt: payload.userPrompt || prev?.userPrompt || "",
       attachments: payload.attachments ?? prev?.attachments,

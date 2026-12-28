@@ -7,7 +7,7 @@ const MIN_SAMPLES = 3;
 
 type Timed = { at: number };
 type Sample = Timed & { ms: number | null };
-type Heartbeat = Timed & { outcome: "passed" | "recovered" | "failed" };
+type Heartbeat = Sample & { outcome: "passed" | "recovered" | "failed" };
 type Path = "direct" | "relay" | "unknown";
 type Attempt = Sample & { path: Path; timedOut: boolean };
 
@@ -46,7 +46,7 @@ function deadline(samples: Sample[], initial: number, floor: number, ceiling: nu
 /** One gateway and one network epoch. No URLs, credentials, IPs or persistent storage. */
 export class RouteHistory {
   private readonly rtts: Record<Route, Sample[]> = { entry: [], lan: [], tailscale: [], easytier: [], webrtc: [] };
-  private readonly probes: Record<Exclude<Route, "webrtc">, Sample[]> = { entry: [], lan: [], tailscale: [], easytier: [] };
+  private readonly probes: Record<Route, Sample[]> = { entry: [], lan: [], tailscale: [], easytier: [], webrtc: [] };
   private readonly handshakes: Attempt[] = [];
   private readonly heartbeats: Heartbeat[] = [];
 
@@ -67,7 +67,7 @@ export class RouteHistory {
     this.add(this.rtts[route], { at: this.now(), ms });
   }
 
-  recordProbe(route: Exclude<Route, "webrtc">, rtt: number | null, totalMs: number, timedOut: boolean) {
+  recordProbe(route: Route, rtt: number | null, totalMs: number, timedOut: boolean) {
     this.record(route, rtt);
     if (rtt != null || timedOut) {
       this.add(this.probes[route], { at: this.now(), ms: timedOut ? null : totalMs });
@@ -81,16 +81,16 @@ export class RouteHistory {
   }
 
   // One completed application check, including its optional timeout confirmation.
-  recordHeartbeat(outcome: Heartbeat["outcome"]) {
-    this.add(this.heartbeats, { at: this.now(), outcome });
+  recordHeartbeat(outcome: Heartbeat["outcome"], ms: number | null = null) {
+    this.add(this.heartbeats, { at: this.now(), outcome, ms });
   }
 
-  probeMs(route: Exclude<Route, "webrtc">) {
+  probeMs(route: Route) {
     return deadline(this.recent(this.probes[route]), 2_500, 1_200, 5_000, 3);
   }
 
   heartbeatMs() {
-    return deadline(this.recent(this.rtts.webrtc), 2_500, 1_500, 5_000, 5);
+    return deadline(this.recent(this.heartbeats), 2_500, 1_500, 5_000, 5);
   }
 
   handshakeMs(turn: boolean) {

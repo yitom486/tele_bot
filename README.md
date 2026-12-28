@@ -188,7 +188,9 @@ curl -fsS https://agent.example.com/version.json
 
 **选装 EasyTier**。Linux x64 和 ARM64 可运行 `bun run easytier:install` 安装核心程序和 CLI，`bun run easytier:status` 检查安装。默认不下载、不启动。已有 EasyTier 网络可跳过安装，按[组网与接入指南](./docs/OPERATIONS.md#easytier)配置 `webapp.directOrigins.easytier`。手机须能访问该网络的 HTTPS 入口。
 
-顶部延迟旁显示当前线路。使用 WebRTC 时，可以看到局域网、公网 P2P 或 TURN 等标记。仅显示 P2P 时，直连的网络范围尚未确认。点网络图标查看当前线路和最近事件。需要排查连接时，点「WebRTC 诊断」旁的「展开详情」查看握手耗时、建连和心跳统计。面板右上角的 × 只关闭网络面板。工作台右上角保留全屏和还原切换，收起或关闭工作台可用 Telegram 顶栏。[了解心跳复核和回退](./docs/OPERATIONS.md#线路质量和超时)
+在地铁或高铁上建议保留「自动优选」。WebRTC 中断后，工作台会先使用备用线路。看到「稳定性复测中」时仍可继续聊天，直连通过复测后再参与选路。
+
+顶部显示当前线路和预热后的网关往返耗时。各线路用同一个接口测速，WebRTC 心跳单独显示在诊断详情里。使用 WebRTC 时，可以看到局域网、公网 P2P 或 TURN 等标记。仅显示 P2P 时，直连的网络范围尚未确认。点网络图标查看当前线路和最近事件。需要排查连接时，点「WebRTC 诊断」旁的「展开详情」查看握手耗时、建连和心跳统计。遇到断连，可在刷新页面前点「复制诊断」保留近 15 分钟的连接记录。面板右上角的 × 只关闭网络面板。工作台右上角保留全屏和还原切换，收起或关闭工作台可用 Telegram 顶栏。[了解心跳复核和回退](./docs/OPERATIONS.md#线路质量和超时)
 
 ## Linux 后台运行
 

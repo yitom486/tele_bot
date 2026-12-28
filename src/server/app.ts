@@ -362,6 +362,18 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
     if (!renewal) return c.json({ ok: false, error: "请从 Telegram 机器人菜单打开工作台。" }, 403);
     return c.json(renewal);
   });
+  // After authentication, log only fixed stages and numeric outcomes. Avoid
+  // logging fast candidate polls, raw request paths, bodies or exception text.
+  app.use("/api/rtc/*", async (c, next) => {
+    const stage = c.req.path.slice("/api/rtc/".length);
+    if (c.req.method !== "POST" || !["offer", "candidate", "candidates", "turn"].includes(stage)) return next();
+    const start = performance.now();
+    await next();
+    const ms = Math.round(performance.now() - start);
+    if (stage === "offer" || ms >= 1000 || !c.res.ok) {
+      console.info("[rtc.signal]", JSON.stringify({ stage, status: c.res.status, ms }));
+    }
+  });
   app.post("/api/rtc/turn", (c) => {
     c.header("Cache-Control", "private, no-store");
     if (!webrtc.enabled || !webrtc.turn || !deps.webrtcRelay?.isReady()) {

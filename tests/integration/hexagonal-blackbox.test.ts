@@ -709,6 +709,17 @@ describe("Hexagonal black-box end-to-end integration tests", () => {
       expect(r1.status).toBe(202);
       await h.acp.waitUntilGateEntered();
 
+      const firstDelta = await ws.waitForEvent(e => e.type === "turn_delta");
+      expect(firstDelta).toMatchObject({ payload: { requestId: "req-turn-1" } });
+      const recovered = await h.connectWs();
+      try {
+        expect(recovered.events[0]).toMatchObject({
+          type: "hello", activeStreams: [expect.objectContaining({ sessionId: session.id, requestId: "req-turn-1" })],
+        });
+      } finally {
+        recovered.close();
+      }
+
       // Retry same running requestId -> idempotent deduplication, NOT queued
       const r1Dup = await h.apiFetch(`/api/sessions/${session.id}/prompt`, {
         method: "POST",

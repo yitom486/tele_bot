@@ -1,5 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { Check, ChevronDown, RefreshCw, Wifi, WifiOff, X } from "lucide-react";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import { Check, ChevronDown, Copy, RefreshCw, Wifi, WifiOff, X } from "lucide-react";
 import {
   CollapsibleContent,
   CollapsibleRoot,
@@ -13,6 +13,8 @@ import { resolveIceScope, type IceDiagnostics } from "@/lib/webrtc-transport";
 import type { AppVersion } from "@/hooks/use-app-version";
 import { connection, type Preference } from "@/lib/connection";
 
+import { copyTextToClipboard } from "@/lib/markdown-to-plain";
+import { formatRtcEvent } from "@/lib/rtc-journal";
 import { overlays, routeLabels } from "@/lib/routes";
 
 const labels = { auto: "自动优选", ...routeLabels };
@@ -42,12 +44,61 @@ function RetryTime({ at }: { at: number }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  return <span>{Math.max(0, Math.ceil((at - now) / 1000))} 秒后重试</span>;
+  if (now >= at) return <span>{navigator.onLine === false ? "等待网络恢复" : "等待重试"}</span>;
+  return <span>{Math.ceil((at - now) / 1000)} 秒后重试</span>;
+}
+
+function RtcTimeline({ version }: { version: string | null }) {
+  const [rows, setRows] = useState(() => connection.rtcLog.entries());
+  const [feedback, setFeedback] = useState("");
+  useEffect(() => {
+    const timer = window.setInterval(() => setRows(connection.rtcLog.entries()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(""), 2000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  async function copy() {
+    const { active, latency } = connection.snapshot();
+    const history = connection.rtcHistory();
+    const lines = [
+      "WebRTC 诊断 · " + (version ?? "开发版") + " · " + labels[active],
+      options.flatMap(key => key === "auto" || !(key in latency) ? [] :
+        [labels[key] + " " + (latency[key] == null ? "无测量值" : latency[key] + " ms")]).join(" · "),
+      "建连 " + history.successes + "/" + history.attempts + " · 心跳 " + history.heartbeat.passed + "/" + history.heartbeat.checks,
+      ...connection.rtcLog.entries().map(row => new Date(row.at).toISOString() + " " + formatRtcEvent(row)),
+    ];
+    const ok = await copyTextToClipboard(lines.join("\n"));
+    setFeedback(ok ? "已复制" : "复制失败");
+  }
+
+  return (
+    <div className="space-y-1 border-t pt-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium">连接记录 · 近 15 分钟</span>
+        <Button size="xs" variant="outline" onClick={copy} disabled={!rows.length}>
+          <Copy className="size-3" />{feedback || "复制诊断"}
+        </Button>
+      </div>
+      <ol className="max-h-32 space-y-1 overflow-y-auto tabular-nums">
+        {rows.slice().reverse().map((row, i) => (
+          <li className="flex gap-2" key={i}>
+            <time className="shrink-0 text-muted-foreground">{new Date(row.at).toTimeString().slice(0, 8)}</time>
+            <span>{formatRtcEvent(row)}</span>
+          </li>
+        ))}
+      </ol>
+      <p className="text-muted-foreground">{rows.length ? "仅保留在当前页面，最多 64 条。" : "暂无连接记录"}</p>
+    </div>
+  );
 }
 
 export function ConnectionStatus({ connected, version }: { connected: boolean; version: AppVersion }) {
   const state = useSyncExternalStore(connection.subscribe, connection.snapshot);
-  const { active, preference, probing, latency, rtcRetryAt } = state;
+  const { active, preference, probing, latency, rtcRetryAt, rtcVerifyAt } = state;
   const [open, setOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [rtc, setRtc] = useState<IceDiagnostics>();
@@ -78,21 +129,23 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
   const path = paths[scope];
   const autoRetry = preference === "auto" || preference === "webrtc";
   const enabled = "entry" in latency;
+  // A WebView may keep reporting offline after the chat socket reconnects.
+  const canProbe = useEffectEvent(() =>
+    document.visibilityState === "visible" && (navigator.onLine !== false || connected));
   useEffect(() => {
     if (!enabled) return;
     const probe = () => {
-      if (document.visibilityState === "visible" && navigator.onLine !== false) void connection.probe();
+      if (canProbe()) void connection.probe();
     };
     const resume = (event: Event) => {
-      if (document.visibilityState === "visible" && navigator.onLine !== false) void connection.resume(event.type === "online");
+      if (canProbe()) void connection.resume(event.type === "online");
     };
     const network = "connection" in navigator && navigator.connection instanceof EventTarget
       ? navigator.connection : null;
     probe();
     const timer = window.setInterval(probe, 60_000);
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState === "visible" && navigator.onLine !== false &&
-          connection.snapshot().active === "webrtc") void connection.keepAlive();
+      if (canProbe() && connection.snapshot().active === "webrtc") void connection.keepAlive();
     }, 10_000);
     network?.addEventListener("change", resume);
     window.addEventListener("online", resume);
@@ -111,12 +164,17 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
   }, [enabled]);
 
   useEffect(() => {
-    if (!rtcRetryAt || probing || !autoRetry) return;
+    const at = rtcVerifyAt ?? rtcRetryAt;
+    if (!at || probing || !autoRetry || state.recoveringIce) return;
+    // The entry socket may already be live while the WebView still reports offline.
     const timer = window.setTimeout(() => {
-      if (document.visibilityState === "visible" && navigator.onLine !== false) void connection.probe();
-    }, Math.max(0, rtcRetryAt - Date.now()));
+      if (document.visibilityState !== "visible") return connection.rtcLog.record("deferred");
+      if (!connected && navigator.onLine === false) return connection.rtcLog.record("offline");
+      if (!rtcVerifyAt) connection.rtcLog.record(navigator.onLine === false ? "socketOnline" : "retrying");
+      void connection.probe();
+    }, Math.max(0, at - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [rtcRetryAt, probing, autoRetry]);
+  }, [rtcRetryAt, rtcVerifyAt, probing, autoRetry, connected, state.recoveringIce]);
 
   function changeOpen(next: boolean) {
     setOpen(next);
@@ -164,6 +222,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
                 <span className="ml-auto tabular-nums text-xs text-muted-foreground">
                   {key === "webrtc" && state.recoveringIce ? "正在重启 ICE"
                     : key === "webrtc" && state.confirmingTimeout ? "心跳复核中"
+                    : key === "webrtc" && rtcVerifyAt ? "稳定性复测中"
                     : time != null ? `${time} ms` : key === "auto" ? "" : probing ? "检测中"
                     : key === "webrtc" && rtcRetryAt && autoRetry ? <RetryTime at={rtcRetryAt} /> : "不可达"}
                 </span>
@@ -193,7 +252,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
                     <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-xs tabular-nums">
                       {[
                         ["握手耗时", rtc.handshakeMs == null ? "—" : rtc.handshakeMs + " ms"],
-                        ["往返延迟", rtc.rttMs == null ? "—" : rtc.rttMs + " ms"],
+                        ["ICE 往返延迟", rtc.rttMs == null ? "—" : rtc.rttMs + " ms"],
                         ["已发送", traffic(rtc.bytesSent)],
                         ["已接收", traffic(rtc.bytesReceived)],
                       ].map(([label, value]) => (
@@ -252,8 +311,10 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
                       </div>
                     </>}
                   </dl>
+                  {open && detailsOpen && <RtcTimeline version={version.current} />}
                 </CollapsibleContent>
               </CollapsibleRoot>
+              {rtcVerifyAt != null && <p className="text-xs">WebRTC 已连通，复测期间继续使用{labels[active]}</p>}
               {!hasRtc && rtcRetryAt != null && active !== "webrtc" && (
                 <p className="text-xs font-medium">WebRTC 不可用，当前使用{labels[active]}</p>
               )}
@@ -263,7 +324,7 @@ export function ConnectionStatus({ connected, version }: { connected: boolean; v
           </>
         )}
         {enabled && <p className="text-xs leading-relaxed text-muted-foreground">
-          优先局域网，其余线路结合延迟和稳定性优选。
+          列表显示预热后的网关往返耗时。优先局域网，其余线路按响应速度和稳定性选择。
           {(active === "tailscale" || active === "easytier") && labels[active] + " 可能使用中继。"}
         </p>}
         {version.current && (

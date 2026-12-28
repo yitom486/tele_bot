@@ -9,6 +9,7 @@ import {
 import type { BootstrapResponse, SessionSummary } from "@/lib/api";
 import { api, ApiResponseError } from "@/lib/api";
 import { connection } from "@/lib/connection";
+import { confirmPromptReceipt } from "@/lib/prompt-receipt";
 import { getDeepLinkParams } from "@/lib/platform";
 import { upsertQueuedPromptList } from "@/lib/queue-state";
 import { mergeBootstrapTurns } from "@/lib/realtime-sync";
@@ -410,7 +411,7 @@ export function useSessionMutations(sessionId: string | null) {
       requestId: string;
       whenBusy: "follow_up" | "steer" | "reject";
       busyTurn?: { turnId?: string; startedAt?: number };
-    }) => api.sendPrompt(sessionId!, payload),
+    }) => confirmPromptReceipt(sessionId!, payload.requestId, () => api.sendPrompt(sessionId!, payload)),
     retry: false,
     ...queueMutation,
   });
