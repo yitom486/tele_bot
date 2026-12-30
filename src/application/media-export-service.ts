@@ -1,3 +1,4 @@
+import { sessionReferencesOutput } from "./session-output";
 import { isSessionOwnedByUser, sessionToChannelTarget } from "../domain/rules";
 import type {
   ExportMermaidInput,
@@ -158,11 +159,11 @@ export class MediaExportService implements MediaExportUseCases {
   }
 
   async deliverWorkspaceFileToChat(input: Omit<ExportWorkspaceFileInput, "deliverToChat">) {
-    const result = await this.prepareWorkspaceFile({ ...input, deliverToChat: true });
+    const result = await this.prepareWorkspaceFile({ ...input, deliverToChat: true }, true);
     return result.ok ? { ok: true as const } : { ok: false as const, error: result.error };
   }
 
-  private async prepareWorkspaceFile(input: ExportWorkspaceFileInput): Promise<
+  private async prepareWorkspaceFile(input: ExportWorkspaceFileInput, fromSessionMcp = false): Promise<
     | {
         ok: true;
         data: Buffer;
@@ -201,6 +202,8 @@ export class MediaExportService implements MediaExportUseCases {
         session.workspaceRoot,
         relPath,
         MAX_WORKSPACE_FILE_BYTES,
+        // Only the authenticated session MCP can deliver before an answer has been saved.
+        path => fromSessionMcp || sessionReferencesOutput(this.deps.repo, session, path),
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

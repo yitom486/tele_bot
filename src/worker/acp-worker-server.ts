@@ -128,6 +128,7 @@ export class AcpWorkerServer {
     this.mcpProviders = [
       new CodemodeMcpProvider(config, { traceMcp: this.telemetry.traceMcp }),
       new FileDeliveryMcpProvider({
+        config,
         supportsSession: (session) => session.channel === "telegram",
         deliverFile: (req) => this.handleFileDeliveryRequest(req),
       }),

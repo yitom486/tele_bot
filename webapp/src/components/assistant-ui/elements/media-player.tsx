@@ -66,6 +66,18 @@ function useDeferredSource(
   const armed = preload || armedSrc === src;
   const wasArmed = useRef(armed);
 
+  useEffect(() => {
+    const media = mediaRef.current;
+    return () => {
+      // Removing a playing element alone may leave its audio and network request active.
+      if (!media || media.isConnected) return;
+      media.pause();
+      media.removeAttribute("src");
+      media.load();
+    };
+  }, [mediaRef]);
+
+
   // `arm` sets the attribute outside React, and removing `src` leaves the
   // element playing what it loaded, so reset it when the source is held.
   useEffect(() => {

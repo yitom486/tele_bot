@@ -51,7 +51,7 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
       "## 四、验收报告",
       cite(join(h.wsA, folder, pdf)), cite(join(h.wsA, folder, zip)),
       "补充 " + cite("./" + folder + "/" + pdf), "[同一份报告](./" + folder + "/" + pdf + ")",
-      cite("./README.md"), cite("./report.html"), cite(join(h.wsB, "private.pdf")), cite("./missing.pdf"), cite("./" + folder + "/outside.pdf"),
+      cite("./README.md"), cite("./report.html"), cite("../private.pdf"), cite("./missing.pdf"), cite("./" + folder + "/outside.pdf"),
       "参考源码 [snippet.ts](./snippet.ts) 与入口 [spa-index.html](./spa-index.html)",
       "[网页](https://example.org/docs)",
     ].join("\n\n");
@@ -67,7 +67,7 @@ export async function exerciseFileCitations(page: Page, distDir: string) {
     assert.equal(await page.locator('[data-slot="tele-file-citation"]').count(), 6);
     assert.equal(await download(pdf).count(), 1);
     assert.equal(await download("private.pdf").count(), 0);
-    await page.getByText(/工作区外或路径无效/).waitFor();
+    await page.getByText(/不支持的文件或路径无效/).waitFor();
     // Streamdown uses a button here so the safety dialog mediates external navigation.
     const external = page.getByRole("button", { name: "网页", exact: true });
     assert.equal(await external.getAttribute("data-streamdown"), "link");

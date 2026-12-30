@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe("extractWorkspaceFileLinks", () => {
-  test("includes all seven workspace screenshots and the archive, but no outside paths or examples", () => {
+  test("includes workspace and external screenshots but skips traversal and code examples", () => {
     const images = Array.from({ length: 7 }, (_, n) => `shots/${n}.png`);
     const md = [
       ...images.map((path) => `![页面](/home/me/repo/${path})`),
@@ -57,7 +57,8 @@ describe("extractWorkspaceFileLinks", () => {
       "`![代码](./example.png)`", "~~~", "![代码](./example2.png)", "~~~",
     ].join("\n");
     expect(extractWorkspaceFileLinks(md, "/home/me/repo").map((f) => f.relPath))
-      .toEqual([...images, "all.zip", "one two.jpg", "assets/result.webp"]);
+      .toEqual([...images, "all.zip", "one two.jpg", "assets/result.webp",
+        "/home/me/Downloads/shot.png", "/home/me/repo2/b.png"]);
   });
 
   test("extracts workspace-scoped file:// and relative links while skipping external paths and code blocks", () => {
@@ -89,6 +90,115 @@ describe("extractWorkspaceFileLinks", () => {
         lineRange: null,
       },
     ]);
+  });
+});
+
+describe("reader session gallery", () => {
+  test("lists only completed images of the owned session in reading order, without filesystem discovery", async () => {
+    const ws = makeTempWorkspace();
+    const config = AppConfigSchema.parse({ telegram: { botToken: "t", allowedUserIds: [42, 99] } });
+    const { repo, db } = createSqliteRepository(":memory:");
+    const create = (threadId: number) => repo.createSessionRecord({
+      channel: "telegram", chatId: 1001, ownerUserId: 42, ownerPrincipalId: "telegram:42",
+      threadId, runtimeId: "codex-native", workspaceRoot: ws, title: "Gallery",
+    }).id;
+    const first = create(1);
+    const second = create(2);
+    const save = (sessionId: string, answerMarkdown: string, phase = "done") => repo.saveTurnRecord({
+      sessionId, userPrompt: "![prompt](./prompt.png)", answerMarkdown, thoughtText: "", tools: [],
+      plan: [], modelLabel: "mock", thinkingLabel: "", modeLabel: "", phase, elapsedSec: 1,
+    });
+    const app = new Hono<AppHonoEnv>();
+    let principal = "telegram:42";
+    app.use("*", async (c, next) => {
+      c.set("user", { principalId: principal, channel: "telegram", externalUserId: principal.slice(9), id: Number(principal.slice(9)) });
+      await next();
+    });
+    app.onError((error, c) => c.json({ error: error.message }, error instanceof SessionAccessDeniedError ? 403 : 404));
+    app.route("/api", createWorkspaceRoutes(new WorkspaceService({ repo, workspace: new LocalWorkspaceFsAdapter(config) })));
+    const url = "/api/sessions/" + first + "/images";
+    try {
+      writeFileSync(join(ws, "unrelated.png"), "not referenced");
+      save(first, '![首页](./a.png) :codex-file-citation{path="./chart.jpg" purpose="output"} [图](./b.webp)');
+      save(second, "![其他会话](./other.png)");
+      save(first, "[主题](file:///tmp/gallery/a.png) ![重复](" + ws + "/a.png) [报告](./report.pdf) " +
+        "![网络](https://example.org/a.png) `![示例](./sample.png)`");
+      save(first, "![生成中](./pending.png)", "answering");
+      const response = await app.request(url);
+      expect(response.status).toBe(200);
+      const result = await response.json() as { files: Array<{ relPath: string }> };
+      expect(result.files.map(file => file.relPath)).toEqual(["a.png", "chart.jpg", "b.webp", "/tmp/gallery/a.png"]);
+      principal = "telegram:99";
+      expect((await app.request(url)).status).toBe(403);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("session outputs outside the workspace", () => {
+  test("only the owner's recorded answer can supply external previews and downloads", async () => {
+    const ws = makeTempWorkspace();
+    const out = makeTempWorkspace();
+    const png = join(out, "实拍 1.png");
+    const html = join(out, "report.html");
+    const hidden = join(out, "not-shared.png");
+    const link = join(out, "linked.png");
+    const blocked = join(makeTempWorkspace(), "blocked.png");
+    for (const path of [png, html, hidden, blocked]) writeFileSync(path, "delivered");
+    symlinkSync(hidden, link);
+    const config = AppConfigSchema.parse({
+      telegram: { botToken: "t", allowedUserIds: [42, 99] },
+      workspaces: { defaultWorkspace: ws, allowedRoots: [ws, out] },
+    });
+    const { repo, db } = createSqliteRepository(":memory:");
+    const session = repo.createSessionRecord({
+      channel: "telegram", chatId: 1001, ownerUserId: 42, ownerPrincipalId: "telegram:42",
+      threadId: 7, runtimeId: "codex-native", workspaceRoot: ws, title: "External outputs",
+    });
+    const workspace = new LocalWorkspaceFsAdapter(config);
+    const reader = new WorkspaceService({ repo, workspace });
+    const exports = new MediaExportService({ repo, workspace });
+    const read = (path: string) => reader.readSessionFileRaw(session.id, path, "telegram:42");
+    const download = (relPath: string) => exports.exportWorkspaceFile({
+      sessionId: session.id, userId: "telegram:42", relPath, deliverToChat: false,
+    });
+    try {
+      const other = repo.createSessionRecord({
+        channel: "telegram", chatId: 1001, ownerUserId: 42, ownerPrincipalId: "telegram:42",
+        threadId: 8, runtimeId: "codex-native", workspaceRoot: ws, title: "Other thread",
+      });
+      const unfinished = {
+        sessionId: session.id, userPrompt: "preview", answerMarkdown: "![图](" + encodeURI(png) + ")",
+        thoughtText: "", tools: [], plan: [], modelLabel: "mock", thinkingLabel: "", modeLabel: "", phase: "answering", elapsedSec: 1,
+      };
+      repo.saveTurnRecord(unfinished);
+      await expect(read(png)).rejects.toThrow();
+      repo.saveTurnRecord({
+        sessionId: session.id, userPrompt: "![input](" + hidden + ")",
+        answerMarkdown: [
+          "![图](file://" + encodeURI(png) + ")", ':codex-file-citation{path="' + html + '" purpose="output"}',
+          "![link](" + link + ")", "![blocked](" + blocked + ")", "`[example](" + hidden + ")`",
+        ].join("\n"),
+        thoughtText: "", tools: [], plan: [], modelLabel: "mock", thinkingLabel: "", modeLabel: "", phase: "done", elapsedSec: 1,
+      });
+      expect((await read(png)).data.toString()).toBe("delivered");
+      await expect(reader.readSessionFileRaw(other.id, png, "telegram:42")).rejects.toThrow();
+      await expect(reader.readSessionFileRaw(session.id, png, "telegram:42", 2)).rejects.toThrow(/exceeds/);
+      expect((await reader.readSessionFile(session.id, html, "telegram:42")).content).toBe("delivered");
+      expect(await download(html)).toMatchObject({ ok: true, fileName: "report.html" });
+      await expect(reader.readSessionFileRaw(session.id, png, "telegram:99")).rejects.toThrow(SessionAccessDeniedError);
+      config.workspaces.allowCustomPaths = false;
+      await expect(read(png)).rejects.toThrow();
+      config.workspaces.allowCustomPaths = true;
+      for (const path of [hidden, link, blocked, "../report.html"]) {
+        await expect(read(path)).rejects.toThrow();
+        expect((await download(path)).ok).toBe(false);
+      }
+    } finally {
+      exports.dispose();
+      db.close();
+    }
   });
 });
 
@@ -214,6 +324,22 @@ describe("Workspace file export & download routes", () => {
     expect(dlRes.headers.get("content-security-policy")).toBe("sandbox");
     expect(await dlRes.text()).toBe(htmlContent);
 
+    // The public POST must not impersonate the pre-answer session MCP, even with deliverToChat.
+    const out = makeTempWorkspace();
+    config.workspaces.allowedRoots.push(out);
+    const report = join(out, "external.html");
+    writeFileSync(report, htmlContent);
+    const refused = await app.request("/api/export/workspace-file", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: session.id, path: report, deliverToChat: true, fromSessionMcp: true }),
+    });
+    expect(refused.ok).toBe(false);
+    expect(sentDocs).toHaveLength(1);
+    expect(await mediaExport.deliverWorkspaceFileToChat({
+      userId: "telegram:42", sessionId: session.id, relPath: report,
+    })).toEqual({ ok: true });
+    expect(sentDocs.at(-1)?.fileName).toBe("external.html");
+
     // 3. Path traversal rejected
     const escapeRes = await app.request("/api/export/workspace-file", {
       method: "POST",
@@ -246,7 +372,7 @@ describe("Workspace file export & download routes", () => {
       userId: "telegram:42", sessionId: session.id, relPath: ".tele_bot_uploads/数学科普-优化版.html",
     });
     expect(direct).toEqual({ ok: true });
-    expect(sentDocs).toHaveLength(2);
+    expect(sentDocs).toHaveLength(3);
     expect(await (await app.request(expJson.downloadUrl)).text()).toBe(htmlContent);
     mediaExport.dispose();
     expect((await app.request(expJson.downloadUrl)).status).toBe(404);
@@ -337,7 +463,11 @@ describe("Built-in tele_send_file MCP server & provider", () => {
     writeFileSync(join(ws, "result.html"), "<html>ok</html>", "utf8");
 
     const delivered: Array<{ sessionId: string; relPath: string; fileName: string; caption?: string }> = [];
+    const out = makeTempWorkspace();
+    const artifact = join(out, "report #1.html");
+    writeFileSync(artifact, "external");
     const handle = await startFileDeliveryMcpServer({
+      allowsOutput: path => path === artifact,
       sessionId: "sess-mcp-1",
       workspaceRoot: ws,
       onDeliverFile: async (input) => {
@@ -383,6 +513,13 @@ describe("Built-in tele_send_file MCP server & provider", () => {
           caption: "这是最终版",
         },
       ]);
+
+      const external = await client.callTool({
+        name: TELE_SEND_FILE_TOOL_NAME,
+        arguments: { path: "file://" + encodeURI(artifact).replace("#", "%23") },
+      });
+      expect(external.isError).toBeFalsy();
+      expect(delivered[1]).toMatchObject({ relPath: artifact, fileName: "report #1.html" });
 
       const escapeRes = await client.callTool({
         name: TELE_SEND_FILE_TOOL_NAME,

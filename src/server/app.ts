@@ -48,6 +48,7 @@ import { createStaticRoutes } from "./routes/static";
 import { createTurnRoutes } from "./routes/turns";
 import { createWebhookRoutes } from "./routes/webhook";
 import { createWorkspaceRoutes } from "./routes/workspace";
+import { createPreviewRoutes } from "./routes/preview";
 import { HttpRequestError, parseJsonBody } from "./validation";
 
 type WsClientData = (
@@ -338,7 +339,11 @@ export function createHttpApp(deps: AppHttpServerDeps, instanceId = randomUUID()
   });
   const canViewOperations = (principal: string, bypass: boolean) =>
     Boolean(!bypass && deps.operations && deps.config.operations?.principals.includes(principal));
+  const preview = createPreviewRoutes(deps.workspaceUseCases, publicUrl?.startsWith("https:") ?? false);
+  app.route("/api/preview", preview.playback);
+  app.route("/api/video", preview.playback);
   app.use("/api/*", createWebAuthMiddleware(webAuth));
+  app.route("/api", preview.authorized);
   app.get("/api/operations/diagnosis", (c) => {
     c.header("Cache-Control", "private, no-store");
     if (!deps.operations || !canViewOperations(c.get("user").principalId, c.get("isDevBypass"))) {

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -8,6 +9,24 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    {
+      name: "pdf-preview-assets",
+      apply: "build",
+      generateBundle() {
+        const root = resolve(__dirname, "node_modules/pdfjs-dist");
+        const { version } = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
+        for (const dir of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
+          for (const entry of readdirSync(resolve(root, dir), { withFileTypes: true })) {
+            if (!entry.isFile() || entry.name.startsWith("quickjs-")) continue;
+            this.emitFile({
+              type: "asset",
+              fileName: `assets/pdfjs-${version}/${dir}/${entry.name}`,
+              source: readFileSync(resolve(root, dir, entry.name)),
+            });
+          }
+        }
+      },
+    },
     {
       name: "tele-bot-release",
       apply: "build",

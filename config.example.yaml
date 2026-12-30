@@ -50,6 +50,7 @@ workspaces:
   presets:
     tele_bot: "/path/to/projects/tele_bot"
     my_app: "/path/to/projects/my_app"
+  # This directory policy also applies to absolute output files outside the active workspace.
   allowCustomPaths: true
   # Empty list permits browsing the user's $HOME (~) while the Mini App opens
   # at the detected projects directory (e.g. ~/projects) by default.

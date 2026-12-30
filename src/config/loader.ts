@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import {
   isPathInsideRoot,
@@ -271,6 +271,13 @@ export function validateWorkspacePath(
   }
 
   return { ok: true, path: realPath };
+}
+
+/** Apply the same administrator policy as an explicit directory selection. */
+export function permitsOutputDirectory(path: string, config: AppConfig): boolean {
+  const directory = dirname(path);
+  const check = validateWorkspacePath(directory, config);
+  return check.ok && check.path === directory;
 }
 
 /** Redacted config summary safe to display in channel status messages. */

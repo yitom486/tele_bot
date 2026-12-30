@@ -1,3 +1,5 @@
+import { permitsOutputDirectory } from "../config/loader";
+import type { AppConfig } from "../config/schema";
 import type { McpServerDescriptor, SessionRecord } from "../domain/models";
 import {
   type FileDeliveryHandler,
@@ -10,6 +12,7 @@ export interface FileDeliveryMcpProviderOptions {
   supportsSession: (session: SessionRecord) => boolean;
   deliverFile: FileDeliveryHandler;
   maxBytes?: number;
+  config?: AppConfig;
 }
 
 /**
@@ -32,6 +35,7 @@ export class FileDeliveryMcpProvider implements McpProviderPort {
       workspaceRoot: context.workspaceRoot,
       onDeliverFile: this.options.deliverFile,
       maxBytes: this.options.maxBytes,
+      allowsOutput: path => !!this.options.config && permitsOutputDirectory(path, this.options.config),
     });
     this.activeServers.add(handle);
 

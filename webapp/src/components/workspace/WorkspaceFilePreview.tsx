@@ -26,6 +26,7 @@ import {
 import { api } from "@/lib/api";
 import { useMediaDownload } from "@/hooks/use-media-download";
 import { haptic, mountPlatformBackButton } from "@/lib/platform";
+import { WorkspaceStreamPreview } from "./WorkspaceStreamPreview";
 import { WorkspaceCodePreview } from "./WorkspaceCodePreview";
 import { inspectHtmlPreview, workspacePreviewFormat } from "@/lib/workspace-preview";
 import { WorkspaceMarkdownPreview } from "./WorkspaceMarkdownPreview";
@@ -72,7 +73,7 @@ export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
             关闭
           </DialogClose>
         </div>
-        {path && <WorkspaceFileContents key={path} {...props} path={path} />}
+        {path && <WorkspaceFileContents key={JSON.stringify([props.sessionId, path])} {...props} path={path} />}
       </DialogContent>
     </Dialog>
   );
@@ -84,6 +85,7 @@ function WorkspaceFileContents({
   const format = workspacePreviewFormat(path);
   const isHtmlFile = format === "html";
   const isSvgFile = /\.svg$/i.test(path);
+  const streamed = format === "video" || format === "audio" || format === "pdf";
   const isImageFile = format === "image";
   const isMarkdownPath = format === "markdown";
 
@@ -104,7 +106,7 @@ function WorkspaceFileContents({
   const htmlShowingSource =
     isHtmlFile && (htmlViewMode === "source" || htmlAutoSource);
   const previewingHtml = isHtmlFile && !htmlShowingSource;
-  const needTextQuery = !isHtmlFile && !previewingImage;
+  const needTextQuery = !isHtmlFile && !previewingImage && !streamed;
 
   const query = useWorkspaceFile(sessionId, path, needTextQuery || (isHtmlFile && htmlShowingSource && htmlQuery.data === undefined));
   const imageQuery = useWorkspaceFileRawBlob(sessionId, path, previewingImage);
@@ -237,7 +239,7 @@ function WorkspaceFileContents({
     );
   }
 
-  if (previewingImage) {
+  if (previewingImage || streamed) {
     return (
       <>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 sm:px-4">
@@ -271,7 +273,9 @@ function WorkspaceFileContents({
           </Button>
           <span className="text-xs text-muted-foreground" role="status">{statusMsg}</span>
         </div>
-        {imageQuery.isLoading || !imageObjectUrl ? (
+        {streamed ? (
+          <WorkspaceStreamPreview kind={format} sessionId={sessionId} path={path} />
+        ) : imageQuery.isLoading || !imageObjectUrl ? (
           imageQuery.isError ? (
             <div className="space-y-3 p-5">
               <p className="text-sm text-muted-foreground" role="alert">无法加载图片预览。</p>

@@ -1,10 +1,10 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useRef, useState, type ComponentProps } from "react";
+import { createContext, useContext, useRef, type ComponentProps } from "react";
 import { useInView } from "motion/react";
 import { defaultComponents } from "streamdown";
-import { resolveWorkspaceReference, type ReferencedWorkspaceFile } from "@shared/markdown-links";
+import { isReaderImage, resolveWorkspaceReference, type ReferencedWorkspaceFile } from "@shared/markdown-links";
 import { useReaderImage } from "@/hooks/use-reader-image";
 import { Button } from "@/components/ui/button";
-const Gallery = lazy(() => import("./ReaderGallery"));
+import { OpenReaderGallery } from "./turn-reader/ReaderGalleryScope";
 
 export const ReaderImageContext = createContext<{
   sessionId: string | null;
@@ -18,14 +18,11 @@ function WorkspaceImage({ sessionId, file, alt }: {
   file: ReferencedWorkspaceFile;
   alt: string;
 }) {
-  const { files } = useContext(ReaderImageContext);
+  const openGallery = useContext(OpenReaderGallery);
   const anchor = useRef<HTMLSpanElement>(null);
   const visible = useInView(anchor, { once: true, margin: "480px 0px" });
   const { src, failure, onError, retry, viaDownload, download, transfer } =
     useReaderImage(sessionId, file.relPath, true, visible);
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-
   if (failure) {
     return (
       <span className="my-2 flex flex-col items-start gap-1 text-sm text-muted-foreground">
@@ -50,18 +47,11 @@ function WorkspaceImage({ sessionId, file, alt }: {
     </span>;
   }
   return (
-    <>
-      <Button variant="ghost" className="my-2 block h-auto max-w-full cursor-zoom-in p-0"
-        aria-label={`查看大图 ${alt}`} title={transfer} onClick={() => setOpen(true)}>
-        <img className="block h-auto max-w-full rounded-lg" src={src} alt={alt} onError={onError} />
-      </Button>
-      {open && (
-        <Suspense fallback={<span role="status">正在打开原图…</span>}>
-          <Gallery sessionId={sessionId} files={files} path={file.relPath}
-            existing={download ? src : undefined} onClose={close} />
-        </Suspense>
-      )}
-    </>
+    <Button variant="ghost" className="my-2 block h-auto max-w-full cursor-zoom-in p-0"
+      aria-label={`查看大图 ${alt}`} title={transfer}
+      onClick={() => openGallery?.({ sessionId, file: { ...file, imageAlt: alt }, existing: download ? src : undefined })}>
+      <img className="block h-auto max-w-full rounded-lg" src={src} alt={alt} onError={onError} />
+    </Button>
   );
 }
 
@@ -76,10 +66,10 @@ export function ReaderImage(props: ComponentProps<typeof defaultComponents.img>)
   }
   if (!file) {
     return <span className="text-sm text-muted-foreground">
-      {alt} · 图片在工作区外，请让 Agent 作为附件重新发送
+      {alt} · 图片路径无效或格式不受支持，请让 Agent 作为附件重新发送
     </span>;
   }
-  if (!/\.(png|jpe?g|gif|webp)$/i.test(file.fileName) || !files.some((f) => f.relPath === file.relPath)) {
+  if (!isReaderImage(file.fileName) || !files.some((f) => f.relPath === file.relPath)) {
     return <span className="text-sm text-muted-foreground">{alt} · 未提供内联预览</span>;
   }
   return <WorkspaceImage key={`${sessionId}:${file.relPath}`} sessionId={sessionId} file={file} alt={alt} />;

@@ -31,14 +31,14 @@ export type FileDeliveryMcpHandle = LoopbackMcpHandle;
 const SEND_FILE_TOOL: Tool = {
   name: TELE_SEND_FILE_TOOL_NAME,
   description:
-    "Send a file from the current session workspace (including `.tele_bot_uploads/`) directly to the user's chat as a downloadable document. Use this whenever you generate or edit a deliverable file (including screenshots, reports and archives) that the user wants to receive in chat. Save requested screenshots under .tele_bot_uploads/ in this workspace. For Mini App previews also use Markdown image paths starting with ./.tele_bot_uploads/. Local links alone do not send files to Telegram. Only report delivery after a successful tool result.",
+    "Send a deliverable directly to the current session chat. Use a workspace path or an allowed absolute output path, including screenshots, documents and archives outside the workspace. For Mini App previews also include a Markdown image link to the same path. Only report delivery after success.",
   inputSchema: {
     type: "object",
     properties: {
       path: {
         type: "string",
         description:
-          "Path to the file relative to the workspace root (or an absolute path / file:// URI inside the workspace root).",
+          "Workspace-relative path or absolute local output path (file:/// also supported).",
       },
       caption: {
         type: "string",
@@ -61,7 +61,7 @@ function formatByteSize(bytes: number): string {
 
 /**
  * Starts a lightweight loopback-only HTTP MCP server (`127.0.0.1:0`) secured with per-session
- * Bearer auth, host/origin validation, and symlink-safe workspace path checks, exposing
+ * Bearer auth, host/origin validation, and symlink-safe file checks, exposing
  * `tele_send_file` for direct outbound file delivery to the active chat.
  */
 export async function startFileDeliveryMcpServer(options: {
@@ -69,6 +69,7 @@ export async function startFileDeliveryMcpServer(options: {
   workspaceRoot: string;
   onDeliverFile: FileDeliveryHandler;
   maxBytes?: number;
+  allowsOutput?: (path: string) => boolean;
 }): Promise<FileDeliveryMcpHandle> {
   const maxBytes = options.maxBytes ?? MAX_FILE_UPLOAD_BYTES;
 
@@ -118,7 +119,7 @@ export async function startFileDeliveryMcpServer(options: {
         size: number;
       };
       try {
-        const read = await readWorkspaceFileRaw(options.workspaceRoot, rawPath, maxBytes);
+        const read = await readWorkspaceFileRaw(options.workspaceRoot, rawPath, maxBytes, options.allowsOutput);
         if (read.size === 0) {
           return {
             isError: true,

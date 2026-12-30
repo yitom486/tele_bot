@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createStreamdownMarkdownNormalizer, normalizeStreamdownMarkdown } from "../webapp/src/lib/markdown-preprocess";
 
 describe("normalizeStreamdownMarkdown", () => {
-  test("keeps local screenshots in the workspace while preserving web images and code", () => {
+  test("preserves absolute output paths while preserving web images and code", () => {
     const root = "/home/user/project";
     const md = [
       "![今日](./.tele_bot_uploads/a%20b.png)",
@@ -12,7 +12,7 @@ describe("normalizeStreamdownMarkdown", () => {
     ].join("\n");
     const normalized = normalizeStreamdownMarkdown(md, root);
     expect(normalized.split("\n")[0]).toBe(normalized.split("\n")[1]);
-    expect(normalized).not.toContain("Downloads");
+    expect(normalized).toContain("![阅读](/home/user/Downloads/private.png)");
     expect(normalized).toContain("![链接](https://example.org/a.png)");
     expect(normalized).toContain("`![示例](./a.png)`");
   });

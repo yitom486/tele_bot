@@ -1,3 +1,4 @@
+import type { WorkspacePreview } from "./workspace-preview";
 import type { OperationsConfig } from "../config/schema";
 import type { HostReading, HostSample, ServiceReading } from "../shared/operations";
 import type { TurnMeasurement } from "../shared/session-metrics";
@@ -137,6 +138,7 @@ export interface SessionRepositoryPort {
   saveTurnRecord(input: SaveTurnInput, maxPerSession?: number): TurnRecord;
   markInterruptedTurns(sessionId?: string, excludeTurnIds?: string[]): number;
   getTurnById(id: string): TurnRecord | null;
+  completedAnswers(sessionId: string): Iterable<string>;
   listTurnsBySession(sessionId: string, limit?: number, offset?: number): TurnRecord[];
   enqueuePendingPrompt(input: EnqueuePendingPromptInput): {
     record: PendingPromptRecord;
@@ -470,11 +472,13 @@ export interface WorkspaceFsPort {
     workspaceRoot: string,
     relPath: string,
   ): Promise<{ relPath: string; entries: WorkspaceDirEntryDto[] }>;
-  readFile(workspaceRoot: string, relPath: string): Promise<WorkspaceFileContentDto>;
+  readFile(workspaceRoot: string, relPath: string, allowsOutput?: (path: string) => boolean): Promise<WorkspaceFileContentDto>;
+  openPreview(root: string, path: string, allowsOutput: (path: string) => boolean): Promise<WorkspacePreview>;
   readFileRaw?(
     workspaceRoot: string,
     inputPath: string,
     maxBytes?: number,
+    allowsOutput?: (path: string) => boolean,
   ): Promise<{
     absPath: string;
     relPath: string;

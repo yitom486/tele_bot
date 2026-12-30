@@ -1,3 +1,4 @@
+import { exerciseReaderGallery } from "./mobile-reader-gallery";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -19,6 +20,8 @@ import { exerciseRtcFallback } from "./mobile-webrtc";
 import { exerciseEasyTier } from "./mobile-easytier";
 import { exerciseWorkspaceScroll } from "./mobile-workspace-scroll";
 import { exerciseWorkspaceMarkdown } from "./mobile-workspace-markdown";
+import { exerciseWorkspacePreview } from "./mobile-workspace-preview";
+import { exerciseWorkspaceVideo } from "./mobile-workspace-video";
 
 async function exerciseTokenUsage(page: Page, distDir: string) {
   const h = await createIntegrationHarness({ distDir });
@@ -69,20 +72,22 @@ async function exerciseWorkspaceImages(page: Page, distDir: string) {
     const [session] = h.container.repo.listSessions({ chatId: h.ownerId });
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
     writeFileSync(join(h.wsA, "shot.png"), png);
+    const external = join(h.wsB, "outside.png");
+    writeFileSync(external, png);
     h.container.repo.saveTurnRecord({
       sessionId: session.id, userPrompt: "看截图",
       answerMarkdown: [
         `![首页](${h.wsA}/shot.png)`, "![阅读](./shot.png)", `![反馈](file://${h.wsA}/shot.png)`,
-        "![原图](/home/user/Downloads/outside.png)", "![丢失](./missing.png)",
+        `![原图](file://${external})`, "![丢失](./missing.png)",
         "`![代码](./example.png)`",
       ].join("\n\n"),
       thoughtText: "", tools: [], plan: [], modelLabel: "mock", thinkingLabel: "", modeLabel: "",
       phase: "done", elapsedSec: 1,
     });
     await page.goto(`${h.baseUrl}/?session=${session.id}&initData=${encodeURIComponent(h.signInitData())}`);
-    await page.getByText(/工作区外/).first().waitFor();
+    await page.getByRole("button", { name: "查看大图 原图" }).waitFor();
     await page.waitForFunction(() => Array.from(document.images)
-      .filter((img) => img.src.startsWith("blob:") && img.naturalWidth === 1).length === 3);
+      .filter((img) => img.src.startsWith("blob:") && img.naturalWidth === 1).length === 4);
     await page.getByText(/图片读取失败/).waitFor();
     const send = page.getByRole("button", { name: "将 shot.png 发送到 Telegram 对话" });
     assert.equal(await send.count(), 1);
@@ -95,7 +100,7 @@ async function exerciseWorkspaceImages(page: Page, distDir: string) {
       route.fulfill({ json: { ok: true, sentToChat: false } }));
     await send.tap();
     await page.getByText("未收到对话投递确认").waitFor();
-    assert.deepEqual(paths.sort(), ["missing.png", "shot.png"]);
+    assert.deepEqual(paths.sort(), [external, "missing.png", "shot.png"].sort());
     console.log("PASS mobile reader: authenticated images, deduplicated actions, outside and missing files");
   } finally {
     await h.dispose();
@@ -482,6 +487,12 @@ try {
     const docPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseWorkspaceMarkdown(docPage, distDir);
     await docPage.close();
+    const videoPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseWorkspaceVideo(videoPage, distDir);
+    await videoPage.close();
+    const previewPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
+    await exerciseWorkspacePreview(previewPage, distDir);
+    await previewPage.close();
     const projectPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseProjectConfig(projectPage, distDir);
     await projectPage.close();
@@ -525,6 +536,11 @@ try {
     });
     await exerciseWorkspaceImages(imagePage, distDir);
     await imagePage.close();
+    const galleryPage = await browser.newPage({
+      viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
+    });
+    await exerciseReaderGallery(galleryPage, distDir);
+    await galleryPage.close();
     const recoveryPage = await browser.newPage({
       viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true,
     });

@@ -168,6 +168,7 @@ export function createAppContainer(options: CreateAppContainerOptions): AppConta
     : [
         new CodemodeMcpProvider(config, { traceMcp: telemetry.traceMcp }),
         new FileDeliveryMcpProvider({
+          config,
           supportsSession: (session) => {
             const channel = channelRegistry.get(session.channel);
             return Boolean(channel?.capabilities.supportsDocuments && channel.sendDocument);

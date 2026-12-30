@@ -77,14 +77,24 @@
 | `GET` | `/api/sessions/:id/turns` | Telegram `initData` | 分页查询历史回合（`?limit=30&offset=0`） |
 | `GET` | `/api/turns/:turnId` | Telegram `initData` | 获取单个回合完整正文、思考文本、工具轨迹与所属会话快照 |
 | `GET` | `/api/sessions/:id/files` | Telegram `initData` | 只读列出工作区子目录（`?path=`，防逃逸校验） |
-| `GET` | `/api/sessions/:id/file` | Telegram `initData` | 只读读取工作区文件内容（`?path=`，拦截二进制与大文件截断） |
-| `GET` | `/api/sessions/:id/file/raw` | Telegram `initData` | 追加 `&thumbnail=1` 时返回适合阅读页的位图，大图等比缩小至 720×1080 以内，超出 2400 万像素或无法解码返回 422。默认读取工作区原始文件（`?path=`，上限 10 MB，用于 Mini App 沙箱 HTML/图片完整预览，附带 `CSP: sandbox` 与 `nosniff`） |
+| `GET` | `/api/sessions/:id/images` | Telegram `initData` | 当前会话已完成回复中的本机图片引用，按首次出现的路径去重。仅返回元数据，不缓存，读图仍需单独鉴权 |
+| `GET` | `/api/sessions/:id/file` | Telegram `initData` | 读取工作区或已引用交付文件的文本（`?path=`，拦截二进制与大文件截断） |
+| `POST` | `/api/sessions/:id/file/preview` | 工作台登录凭据 | JSON 请求体提供 `path`，返回预览编号 `id` 和文件字节数 `size`，设置限于该路径的 HttpOnly Cookie |
+| `GET` / `HEAD` | `/api/preview/:id` | 单文件预览 Cookie | 返回音视频、PDF 或文件元数据。支持单个字节范围，成功返回 206，范围无效返回 416。文件发生替换时需重新打开 |
+| `DELETE` | `/api/preview/:id` | 单文件预览 Cookie | 关闭预览并撤销该编号 |
+| `GET` | `/api/sessions/:id/file/raw` | Telegram `initData` | 追加 `&thumbnail=1` 时返回适合阅读页的位图，大图等比缩小至 720×1080 以内，超出 2400 万像素或无法解码返回 422。默认读取工作区或已引用的交付文件（`?path=`，上限 10 MB，用于 Mini App 沙箱 HTML/图片完整预览，附带 `CSP: sandbox` 与 `nosniff`） |
 | `GET` | `/api/sessions/:id/git-diff` | Telegram `initData` | 读取工作区当前 Git 分支、状态行与 Diff（校验会话归属权） |
 | `POST` | `/api/export/mermaid` | Telegram `initData` | 生成签名 PNG/SVG/MMD 临时下载链接，支持 `deliverToChat: true` 直发对话 |
-| `POST` | `/api/export/workspace-file` | Telegram `initData` | 校验工作区路径与会话归属权，生成签名文件临时下载链接（<= 25 MB），支持 `deliverToChat: true` 直发 Telegram 文档 |
+| `POST` | `/api/export/workspace-file` | Telegram `initData` | 校验文件路径、外部交付引用与会话归属权，生成签名文件临时下载链接（<= 25 MB），支持 `deliverToChat: true` 直发 Telegram 文档 |
 | `GET` | `/api/downloads/:token?part=0` | Telegram `initData` + 导出用户 | 按导出响应的 `transferPath` 读取 1 MiB 分块，从 0 开始，最后一块可短于 1 MiB。无效参数返回 400，令牌过期或不属于当前用户返回 404，超出文件范围返回 416。 |
 | `GET` / `HEAD` | `/dl/:token/:fileName` | 高熵 Token | HTTPS 文件下载（RFC 5987 UTF-8 `Content-Disposition: attachment` + `CSP: sandbox`）。链接可重复使用，最长有效 5 分钟。进程重启或缓存超出 64 项、64 MiB 中任一上限时，链接可能提前失效。收到 404 后重新导出。 |
 | `GET` | `/*` | 公开静态资源 | 托管 `webapp/dist/` 构建产物（SPA Fallback 至 `index.html`） |
+
+音视频和 PDF 预览使用页面同源入口。反向代理需转发 Cookie、Set-Cookie、Range 和 Content-Range，保留 206 响应，禁止缓存或压缩预览响应。每个网关最多保留 64 个单文件授权，只保存元数据。每次成功读取后有效期延长至 30 分钟。网关重启、编号被淘汰或凭据失效时，请重新打开文件。旧版 MP4 接口 `/api/sessions/:id/file/video` 和 `/api/video/:id` 仍可用。
+
+浏览器需允许本站 Cookie。服务端不转码，音视频能否播放取决于浏览器支持的编码。分段预览不受普通预览的 10 MiB 限制，下载和发到聊天仍使用各自的限制。部署时保留构建产物中的 PDF Worker、`assets/pdfjs-*/` 子目录，并按 JavaScript 和 WebAssembly 类型分别提供 .mjs 与 .wasm 文件。
+
+阅读器的 `file`、`file/raw`、`file/preview` 和 `export/workspace-file` 接受工作区相对路径，也接受该会话已完成回复中引用的外部交付文件绝对路径。可用格式见 `src/shared/markdown-links.ts` 中的 `OUTPUT_EXTENSION`。本机路径按网关所在主机解释。文件移动、删除或对应回复被清理后，原链接可能失效。遇到拒绝访问，请核对会话归属、引用、目标文件和父目录的真实路径，以及 `workspaces.allowedRoots` 和 `allowCustomPaths`。使用独立 worker 时需同时更新 worker、网关和 Mini App。
 
 > **兼容说明**：若同时开启旧版独立端口通知配置 `notifications.webhook.enabled: true`（默认 `127.0.0.1:8787`），`NotificationBus` 仍会额外监听 `GET /health` 与 `POST /notify`。常规部署推荐直接使用统一端口 `8788` 上的 `POST /webhook/notify`。
 > **多白名单用户隔离**：当 `allowedUserIds` 配置多个用户时，所有会话列表、配置操作、回合详情、工作区浏览、导出直发与 WebSocket 广播均按会话 `ownerUserId` 严格隔离，跨用户访问返回 `403`。

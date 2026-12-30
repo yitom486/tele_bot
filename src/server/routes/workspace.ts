@@ -37,6 +37,11 @@ export function createWorkspaceRoutes(workspaceUseCases: WorkspaceUseCases): Hon
     return c.json({ ok: true, ...result });
   });
 
+  route.get("/sessions/:id/images", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    return c.json(workspaceUseCases.listSessionImages(c.req.param("id"), c.get("user").principalId));
+  });
+
   route.get("/sessions/:id/files", async (c) => {
     const user = c.get("user");
     const listing = await workspaceUseCases.listSessionFiles(

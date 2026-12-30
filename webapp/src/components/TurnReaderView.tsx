@@ -1,3 +1,4 @@
+import { ReaderGalleryScope } from "@/components/turn-reader/ReaderGalleryScope";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AssistantRuntimeProvider, useExternalStoreRuntime } from "@assistant-ui/react";
@@ -395,27 +396,29 @@ export function TurnReaderView({
 
       {/* assistant-ui Thread */}
       <Card className="flex-1 min-h-0 overflow-hidden py-0">
-        <ReaderWorkspaceContext.Provider value={readerWorkspace}>
-          <QuickComposerContext.Provider value={quickComposerValue}>
-            <AssistantRuntimeProvider runtime={runtime}>
-              <ComposerDraftBridge
-                sessionId={sessionId}
-                busySubmitTriggerRef={busySubmitTriggerRef}
-                onHydrateAttachment={handleHydrateAttachment}
-              />
-              <Thread
-                components={THREAD_COMPONENTS}
-                autoFocus={false}
-                scrollerKey={sessionId}
-                isActive={isActive}
-                scrollToBottomSignal={scrollToBottomSignal}
-                onComposerTextChange={handleComposerTextChange}
-                onBusyEnter={handleBusyEnter}
-                onComposerKeyDown={handleComposerKeyDown}
-              />
-            </AssistantRuntimeProvider>
-          </QuickComposerContext.Provider>
-        </ReaderWorkspaceContext.Provider>
+        <ReaderGalleryScope sessionId={sessionId} active={isActive}>
+          <ReaderWorkspaceContext.Provider value={readerWorkspace}>
+            <QuickComposerContext.Provider value={quickComposerValue}>
+              <AssistantRuntimeProvider runtime={runtime}>
+                <ComposerDraftBridge
+                  sessionId={sessionId}
+                  busySubmitTriggerRef={busySubmitTriggerRef}
+                  onHydrateAttachment={handleHydrateAttachment}
+                />
+                <Thread
+                  components={THREAD_COMPONENTS}
+                  autoFocus={false}
+                  scrollerKey={sessionId}
+                  isActive={isActive}
+                  scrollToBottomSignal={scrollToBottomSignal}
+                  onComposerTextChange={handleComposerTextChange}
+                  onBusyEnter={handleBusyEnter}
+                  onComposerKeyDown={handleComposerKeyDown}
+                />
+              </AssistantRuntimeProvider>
+            </QuickComposerContext.Provider>
+          </ReaderWorkspaceContext.Provider>
+        </ReaderGalleryScope>
       </Card>
     </div>
   );

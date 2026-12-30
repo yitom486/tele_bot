@@ -1,3 +1,5 @@
+import type { WorkspacePreview } from "./workspace-preview";
+import type { SessionImagesDto } from "../shared/reader-citations";
 import type { SessionMetricsDto } from "../shared/session-metrics";
 import type { ProjectConfigResult, ProjectConfigChange } from "../shared/project-config";
 import type { UploadAction, UploadReceipt } from "../shared/large-upload";
@@ -341,6 +343,7 @@ export interface WorkspaceUseCases {
     pinnedWorkspaces: string[];
     recentWorkspaces: WorkspaceQuickEntryDto[];
   };
+  listSessionImages(sessionId: string, userId: PrincipalId | number): SessionImagesDto;
   listSessionFiles(
     sessionId: string,
     relPath: string,
@@ -351,6 +354,7 @@ export interface WorkspaceUseCases {
     relPath: string,
     userId?: PrincipalId | number,
   ): Promise<WorkspaceFileContentDto>;
+  openSessionPreview(sessionId: string, path: string, userId: PrincipalId): Promise<WorkspacePreview>;
   readSessionFileRaw(
     sessionId: string,
     relPath: string,

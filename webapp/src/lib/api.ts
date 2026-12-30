@@ -1,3 +1,4 @@
+import type { SessionImagesDto } from "@shared/reader-citations";
 import type { OperationsReport } from "@shared/operations";
 import type { SessionMetricsDto } from "@shared/session-metrics";
 import type { ProjectConfigDto, ProjectConfigChange } from "@shared/project-config";
@@ -450,6 +451,8 @@ export const api = {
     apiFetch<{ turn: TurnRecord; session: SessionRuntimeView | null }>(
       `/api/turns/${encodeURIComponent(turnId)}`,
     ),
+  listSessionImages: (id: string, signal: AbortSignal) =>
+    apiFetch<SessionImagesDto>('/api/sessions/' + encodeURIComponent(id) + '/images', { signal }),
   listFiles: (id: string, path = "") =>
     apiFetch<{ relPath: string; entries: WorkspaceDirEntry[] }>(
       `/api/sessions/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}`,
@@ -458,6 +461,27 @@ export const api = {
     apiFetch<WorkspaceFileContent>(
       `/api/sessions/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`,
     ),
+  // Stay on the page origin so native Range requests receive the scoped cookie.
+  openPreview: async (sessionId: string, path: string, signal: AbortSignal) => {
+    const response = await fetch("/api/sessions/" + encodeURIComponent(sessionId) + "/file/preview", {
+      method: "POST", headers: { ...getAuthHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({ path }), signal, credentials: "same-origin", redirect: "error",
+      cache: "no-store", referrerPolicy: "no-referrer",
+    });
+    if (response.status === 401) throw new Error(telegramLoginMessage(undefined));
+    if (response.status === 403) throw new Error("没有权限预览该文件。");
+    if (!response.ok) throw new Error("无法预览，请检查文件是否存在、格式是否正确。");
+    const result: unknown = await response.json();
+    if (!result || typeof result !== "object" || !("id" in result) ||
+        typeof result.id !== "string" || !/^[0-9a-f-]{36}$/.test(result.id)) throw new Error("预览地址无效。");
+    if (!("size" in result) || typeof result.size !== "number" || !Number.isSafeInteger(result.size) || result.size < 1) {
+      throw new Error("预览文件大小无效。");
+    }
+    return { url: "/api/preview/" + result.id, size: result.size };
+  },
+  closePreview: (url: string) => fetch(url, {
+    method: "DELETE", credentials: "same-origin", redirect: "error", keepalive: true, referrerPolicy: "no-referrer",
+  }).catch(() => undefined),
   readFileRawText: async (id: string, path: string): Promise<string> => {
     const res = await connection.fetchApi(
       `/api/sessions/${encodeURIComponent(id)}/file/raw?path=${encodeURIComponent(path)}`,

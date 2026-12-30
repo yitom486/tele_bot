@@ -691,6 +691,13 @@ export class BotRepository implements SessionRepositoryPort {
     };
   }
 
+  *completedAnswers(sessionId: string): Iterable<string> {
+    const answers = this.db.query<{ answer_markdown: string }, [string]>(
+      "SELECT answer_markdown FROM turns WHERE session_id = ? AND phase = 'done' ORDER BY created_at DESC, rowid DESC",
+    );
+    for (const row of answers.iterate(sessionId)) yield row.answer_markdown;
+  }
+
   listTurnsBySession(sessionId: string, limit = 30, offset = 0): TurnRecord[] {
     const rows = this.db
       .query<{

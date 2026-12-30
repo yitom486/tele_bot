@@ -1,3 +1,4 @@
+import { sessionImages, sessionReferencesOutput } from "./session-output";
 import { SessionAccessDeniedError, SessionNotFoundError, type PrincipalId } from "../domain/models";
 import { buildQuickWorkspaceEntries, isSessionOwnedByUser } from "../domain/rules";
 import type { UploadAction } from "../shared/large-upload";
@@ -62,6 +63,11 @@ export class WorkspaceService implements WorkspaceUseCases {
     return session;
   }
 
+  listSessionImages(sessionId: string, userId: PrincipalId | number) {
+    const session = this.requireActiveSession(sessionId, userId);
+    return { sessionId, files: sessionImages(this.deps.repo, session) };
+  }
+
   listSessionFiles(sessionId: string, relPath: string, userId?: PrincipalId | number) {
     const session = this.requireActiveSession(sessionId, userId);
     return this.deps.workspace.listDir(session.workspaceRoot, relPath);
@@ -69,7 +75,16 @@ export class WorkspaceService implements WorkspaceUseCases {
 
   readSessionFile(sessionId: string, relPath: string, userId?: PrincipalId | number) {
     const session = this.requireActiveSession(sessionId, userId);
-    return this.deps.workspace.readFile(session.workspaceRoot, relPath);
+    return this.deps.workspace.readFile(
+      session.workspaceRoot, relPath, path => sessionReferencesOutput(this.deps.repo, session, path),
+    );
+  }
+
+  openSessionPreview(sessionId: string, path: string, userId: PrincipalId) {
+    const session = this.requireActiveSession(sessionId, userId);
+    return this.deps.workspace.openPreview(
+      session.workspaceRoot, path, output => sessionReferencesOutput(this.deps.repo, session, output),
+    );
   }
 
   async readSessionFileRaw(
@@ -82,7 +97,10 @@ export class WorkspaceService implements WorkspaceUseCases {
     if (!this.deps.workspace.readFileRaw) {
       throw new Error("Raw workspace file reading is not available");
     }
-    const found = await this.deps.workspace.readFileRaw(session.workspaceRoot, relPath, maxBytes);
+    const found = await this.deps.workspace.readFileRaw(
+      session.workspaceRoot, relPath, maxBytes,
+      path => sessionReferencesOutput(this.deps.repo, session, path),
+    );
     return {
       fileName: found.fileName,
       relPath: found.relPath,

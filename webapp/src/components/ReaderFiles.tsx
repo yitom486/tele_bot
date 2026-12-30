@@ -3,15 +3,17 @@ import {
   Download,
   Eye,
   FileArchive,
+  FileAudio,
   FileCode2,
   FileText,
+  FileVideo,
   Globe,
   Image as ImageIcon,
   Loader2,
   Send,
 } from "lucide-react";
 import { defaultComponents } from "streamdown";
-import type { ReferencedWorkspaceFile } from "@shared/markdown-links";
+import { isReaderImage, type ReferencedWorkspaceFile } from "@shared/markdown-links";
 import { FileIconDisplay, FileName, fileVariants } from "@/components/assistant-ui/elements/file";
 import { Button } from "@/components/ui/button";
 import { useReaderFileActions } from "@/hooks/use-reader-file-actions";
@@ -19,6 +21,7 @@ import { haptic } from "@/lib/platform";
 import { setPreviewReturnFocus, workspacePreviewFormat } from "@/lib/workspace-preview";
 import { cn } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/workbench-store";
+import { OpenReaderGallery } from "./turn-reader/ReaderGalleryScope";
 import { ReaderWorkspaceContext } from "./turn-reader/ReaderWorkspaceContext";
 
 export const CitationContext = createContext<ReadonlyMap<string, ReferencedWorkspaceFile>>(new Map());
@@ -36,6 +39,10 @@ function fileIconFor(fileName: string, previewFormat: ReturnType<typeof workspac
   switch (previewFormat) {
     case "html":
       return Globe;
+    case "audio":
+      return FileAudio;
+    case "video":
+      return FileVideo;
     case "image":
       return ImageIcon;
     case "code":
@@ -52,6 +59,15 @@ function ReaderFile({ sessionId, file, compact = false }: {
 }) {
   const { fileName, relPath } = file;
   const { disabled, busy, feedback, failed, run } = useReaderFileActions(sessionId, relPath);
+  const openGallery = useContext(OpenReaderGallery);
+  const preview = (trigger: HTMLElement) => {
+    if (openGallery && isReaderImage(fileName)) {
+      haptic("light");
+      openGallery({ sessionId, file });
+    } else {
+      openFilePreview(sessionId, relPath, trigger);
+    }
+  };
   const previewFormat = workspacePreviewFormat(fileName);
   const previewable = previewFormat !== null;
   const Icon = fileIconFor(fileName, previewFormat);
@@ -73,7 +89,7 @@ function ReaderFile({ sessionId, file, compact = false }: {
           size="sm"
           title={previewable ? `预览 ${relPath}` : relPath}
           aria-label={previewable ? `预览 ${fileName}` : fileName}
-          onClick={(event) => openFilePreview(sessionId, relPath, event.currentTarget)}
+          onClick={(event) => preview(event.currentTarget)}
           className="min-w-0 max-w-[min(15rem,calc(100%-4.5rem))] shrink gap-1 px-1.5 text-xs hover:text-primary"
         >
           <Icon className={cn("size-3.5 shrink-0", previewFormat === "html" ? "text-primary" : "text-muted-foreground")} />
@@ -94,7 +110,7 @@ function ReaderFile({ sessionId, file, compact = false }: {
               size="sm"
               className="h-9 px-1.5 text-xs text-primary"
               aria-label={`预览 ${fileName}`}
-              onClick={(event) => openFilePreview(sessionId, relPath, event.currentTarget)}
+              onClick={(event) => preview(event.currentTarget)}
             >
               <Eye /> 预览
             </Button>

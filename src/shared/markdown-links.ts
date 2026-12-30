@@ -135,22 +135,44 @@ export function formatLocalFileLink(
 
 export const MAX_WORKSPACE_REFERENCES = 12;
 
+export function isReaderImage(name: string): boolean {
+  return /\.(png|jpe?g|gif|webp)$/i.test(name);
+}
+
 export interface ReferencedWorkspaceFile {
   imageAlt?: string;
+  /** Relative for workspace files, absolute for external outputs. */
   relPath: string;
   fileName: string;
   lineRange: string | null;
 }
 
-/** Undefined leaves web URLs to Streamdown. Null means a local path outside the workspace. */
+// Outside the workspace, only explicit, literal paths to deliverable formats are candidates.
+// This is a display filter. Server-side ownership, reference and filesystem checks still apply.
+const OUTPUT_EXTENSION = /\.(?:png|jpe?g|webp|gif|svg|avif|bmp|tiff?|pdf|html?|md|markdown|txt|csv|tsv|docx?|xlsx?|pptx?|odt|ods|rtf|epub|zip|7z|tar|gz|xz|zst|mp3|wav|ogg|m4a|mp4|webm|mov|apkg|deb|rpm|dmg|msi|exe|apk|appimage)$/i;
+
+export function isExternalOutputPath(path: string): boolean {
+  return path.length <= 4096 && path.startsWith("/") && OUTPUT_EXTENSION.test(path) &&
+    !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\\]/.test(path) &&
+    !path.slice(1).split("/").some(part => !part || part === "." || part === "..") &&
+    !path.slice(path.lastIndexOf("/") + 1).startsWith(".");
+}
+
+export function readerFilePath(path: string, root?: string, allowBare = false): string | null {
+  return workspaceRelativePath(path, root, allowBare) ??
+    (root && isExternalOutputPath(path) ? path : null);
+}
+
+/** Undefined leaves web URLs to Streamdown. Null means an invalid or unsupported local path. */
 export function resolveWorkspaceReference(
   url: string, workspaceRoot?: string, image = false,
 ): ReferencedWorkspaceFile | null | undefined {
   if (!url || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(url) && !isLocalPathOrFileUrl(url)) {
     return undefined;
   }
+  if (isLocalFileUrl(url) && !/^file:\/\/\//i.test(url)) return null;
   const ref = extractLocalFileRef(url);
-  const relPath = workspaceRelativePath(ref.decodedPath, workspaceRoot, image && !isLocalFileUrl(url));
+  const relPath = readerFilePath(ref.decodedPath, workspaceRoot, image && !isLocalFileUrl(url));
   return relPath ? { relPath, fileName: ref.basename, lineRange: ref.lineRange } : null;
 }
 
@@ -173,13 +195,14 @@ export function workspaceRelativePath(
 }
 
 /**
- * Extracts unique workspace-scoped file links (`file://...`, absolute paths under `workspaceRoot`,
+ * Extracts unique workspace and output file links (`file://...`, absolute output paths,
  * or relative `./...` paths) referenced in Markdown outside fenced and inline code spans.
  */
 export function extractWorkspaceFileLinks(
   markdown: string,
   workspaceRoot?: string,
   maxItems = MAX_WORKSPACE_REFERENCES,
+  citations?: ReadonlyMap<string, ReferencedWorkspaceFile>,
 ): ReferencedWorkspaceFile[] {
   if (!markdown || !markdown.includes("](")) return [];
   const seen = new Set<string>();
@@ -210,7 +233,8 @@ export function extractWorkspaceFileLinks(
     });
 
     for (const match of withoutInlineCode.matchAll(/(!?)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-      const file = resolveWorkspaceReference(match[2]!, workspaceRoot, match[1] === "!");
+      const cited = citations?.get(match[2]!);
+      const file = cited ? { ...cited } : resolveWorkspaceReference(match[2]!, workspaceRoot, match[1] === "!");
       if (!file) continue;
       if (match[1] === "!") {
         file.imageAlt = match[0].slice(2, match[0].indexOf("](")) || file.fileName;

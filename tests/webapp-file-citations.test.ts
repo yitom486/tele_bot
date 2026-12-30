@@ -9,6 +9,16 @@ function cite(path: string) {
 }
 
 describe("Codex workspace file citations", () => {
+  test("keeps absolute output links distinct across directories and normalizes file URLs once", () => {
+    const png = "/home/user/.local/state/reports/主题 1.png";
+    const html = "/tmp/reports/index.html";
+    const md = "![主题](file://" + encodeURI(png) + ") [报告](" + html + ") " + cite("/tmp/other/index.html");
+    const parsed = prepareReaderCitations(md, root);
+    expect(parsed.referencedFiles.map(f => f.relPath)).toEqual([png, html]);
+    expect([...parsed.files.values()].map(f => f.relPath)).toEqual(["/tmp/other/index.html"]);
+    expect(normalizeStreamdownMarkdown(md, root)).toContain("![主题](" + encodeURI(png) + ")");
+  });
+
   test("standalone and inline citations keep literal paths and never put them in link targets", () => {
     const name = "验收 {新} #1 (最终版) 100%20完整.pdf";
     const input = [
@@ -42,7 +52,7 @@ describe("Codex workspace file citations", () => {
     expect(formatFileCitations(example)).toBe(example);
   });
 
-  test("untrusted or out-of-root directives cannot turn into actions", () => {
+  test("malformed or unsupported directives cannot turn into actions", () => {
     for (const path of [
       root + "-copy/secrets", "../private.pdf", "./../private.pdf", root + "/a/../../private.pdf",
       "https://host/file.pdf", "file://host/file.pdf", "file:///home/user/repo/%2e%2e/file.pdf",

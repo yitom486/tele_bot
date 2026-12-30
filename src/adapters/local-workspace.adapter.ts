@@ -1,6 +1,6 @@
 import { transferUpload } from "../webapp/large-upload";
 import { realpathExistingDirectory } from "../config/fs-paths";
-import { validateWorkspacePath } from "../config/loader";
+import { permitsOutputDirectory, validateWorkspacePath } from "../config/loader";
 import type { AppConfig } from "../config/schema";
 import { InvalidAllowedRootsError, type WorkspaceValidationResult } from "../domain/models";
 import { resolveDefaultBrowsePath } from "../domain/rules";
@@ -10,6 +10,7 @@ import {
   directoryExistsSync,
   getWorkspaceGitDiff,
   listWorkspaceDir,
+  openWorkspacePreview,
   readWorkspaceFile,
   readWorkspaceFileRaw,
   resolveBrowseRoots,
@@ -67,12 +68,20 @@ export class LocalWorkspaceFsAdapter implements WorkspaceFsPort {
     return listWorkspaceDir(workspaceRoot, relPath);
   }
 
-  readFile(workspaceRoot: string, relPath: string) {
-    return readWorkspaceFile(workspaceRoot, relPath);
+  private outputPolicy(allowsOutput?: (path: string) => boolean) {
+    return (path: string) => !!allowsOutput?.(path) && permitsOutputDirectory(path, this.config);
   }
 
-  readFileRaw(workspaceRoot: string, inputPath: string, maxBytes?: number) {
-    return readWorkspaceFileRaw(workspaceRoot, inputPath, maxBytes);
+  readFile(workspaceRoot: string, relPath: string, allowsOutput?: (path: string) => boolean) {
+    return readWorkspaceFile(workspaceRoot, relPath, undefined, this.outputPolicy(allowsOutput));
+  }
+
+  openPreview(root: string, path: string, allowsOutput: (path: string) => boolean) {
+    return openWorkspacePreview(root, path, this.outputPolicy(allowsOutput));
+  }
+
+  readFileRaw(workspaceRoot: string, inputPath: string, maxBytes?: number, allowsOutput?: (path: string) => boolean) {
+    return readWorkspaceFileRaw(workspaceRoot, inputPath, maxBytes, this.outputPolicy(allowsOutput));
   }
 
   getGitDiff(workspaceRoot: string) {

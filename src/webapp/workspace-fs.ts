@@ -1,7 +1,10 @@
+import { isExternalOutputPath } from "../shared/markdown-links";
+import { streamFormat, type StreamFormat } from "../shared/preview-formats";
+import type { WorkspacePreview } from "../ports/workspace-preview";
 import type { ResolvedAttachment } from "../ports/outbound";
 import { SIMPLE_UPLOAD_LIMIT } from "../shared/large-upload";
 import { randomBytes } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { constants, existsSync, realpathSync } from "node:fs";
 import { mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
@@ -178,6 +181,8 @@ const MIME_BY_EXT: Record<string, string> = {
   ".ogg": "audio/ogg",
   ".m4a": "audio/mp4",
   ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
   ".ts": "text/plain; charset=utf-8",
   ".tsx": "text/plain; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -193,27 +198,18 @@ export function guessMimeTypeFromFileName(fileName: string): string {
   return MIME_BY_EXT[ext] ?? "application/octet-stream";
 }
 
-/**
- * Resolves a user- or agent-supplied path (relative to `workspaceRoot`, absolute inside
- * `workspaceRoot`, or `file://` URI inside `workspaceRoot`) into a normalized relative path.
- * Throws if the path escapes `workspaceRoot`.
- */
-export function resolveWorkspaceInputPath(workspaceRoot: string, rawInput: string): {
-  absPath: string;
-  relPath: string;
-} {
+/** Relative paths stay in the workspace. Only explicit absolute outputs can cross it. */
+export function resolveWorkspaceInputPath(
+  workspaceRoot: string, rawInput: string, allowsOutput?: (path: string) => boolean,
+): { absPath: string; relPath: string } {
   let trimmed = rawInput.trim();
-  if (!trimmed) {
-    throw new Error("File path is required");
-  }
+  if (!trimmed) throw new Error("File path is required");
   if (/^file:\/\//i.test(trimmed)) {
-    const hashIdx = trimmed.indexOf("#");
-    trimmed = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).replace(/^file:\/\//i, "");
-    try {
-      trimmed = decodeURIComponent(trimmed);
-    } catch {
-      // keep raw path on malformed percent encoding
-    }
+    if (!/^file:\/\/\/(?!\/)/i.test(trimmed)) throw new Error("Invalid local file URL");
+    trimmed = decodeURIComponent(trimmed.split("#", 1)[0]!.slice("file://".length));
+  }
+  if (trimmed.includes("\0") || trimmed.split(/[/\\]/).includes("..")) {
+    throw new Error("Path escapes workspace root");
   }
 
   const normRoot = realpathSync(resolve(workspaceRoot));
@@ -222,11 +218,16 @@ export function resolveWorkspaceInputPath(workspaceRoot: string, rawInput: strin
   let candidateRel = trimmed;
   if (trimmed.startsWith("/") || /^[A-Za-z]:[/\\]/.test(trimmed)) {
     const resolvedInput = resolve(trimmed);
-    const realInput = existsSync(resolvedInput) ? realpathSync(resolvedInput) : resolvedInput;
-    if (realInput !== normRoot && !realInput.startsWith(rootWithSep)) {
-      throw new Error("Path escapes workspace root");
+    if (resolvedInput !== normRoot && !resolvedInput.startsWith(rootWithSep)) {
+      if (!isExternalOutputPath(trimmed) || trimmed !== resolvedInput || !allowsOutput?.(trimmed)) {
+        throw new Error("Path escapes workspace root");
+      }
+      if (existsSync(trimmed) && realpathSync(trimmed) !== trimmed) {
+        throw new Error("Symlink target escapes workspace root");
+      }
+      return { absPath: trimmed, relPath: trimmed };
     }
-    candidateRel = relative(normRoot, realInput);
+    candidateRel = relative(normRoot, resolvedInput);
   }
 
   const absPath = resolveInsideWorkspace(normRoot, candidateRel);
@@ -237,24 +238,107 @@ export function resolveWorkspaceInputPath(workspaceRoot: string, rawInput: strin
   return { absPath, relPath };
 }
 
+async function openLocalFile(
+  workspaceRoot: string, inputPath: string,
+  allowsOutput?: (path: string) => boolean,
+) {
+  const { absPath, relPath } = resolveWorkspaceInputPath(workspaceRoot, inputPath, allowsOutput);
+  if (!existsSync(absPath)) {
+    throw new Error("File not found");
+  }
+  const handle = await open(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) throw new Error(st.isDirectory() ? "Target path is a directory" : "Not a regular file");
+    if (relPath === absPath) {
+      const target = await stat(absPath);
+      if (st.nlink !== 1 || st.dev !== target.dev || st.ino !== target.ino || realpathSync(absPath) !== absPath) {
+        throw new Error("File target escapes workspace root");
+      }
+    }
+    return { absPath, relPath, handle, st };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+// Reject mismatched containers before creating a grant. Decoding remains client-side.
+function matchesContainer(format: StreamFormat, header: Buffer) {
+  const start = header.toString("latin1");
+  switch (format.extension) {
+    case "mp4":
+    case "m4a": return start.startsWith("ftyp", 4);
+    case "mov": return /^(ftyp|moov|wide|mdat|free)$/.test(start.slice(4, 8));
+    case "webm": return header.readUInt32BE(0) === 0x1a45dfa3;
+    case "mp3": return start.startsWith("ID3") || (header.readUInt16BE(0) & 0xffe0) === 0xffe0;
+    case "wav": return start.startsWith("RIFF") && start.startsWith("WAVE", 8);
+    case "ogg": return start.startsWith("OggS");
+    case "pdf": return start.startsWith("%PDF-");
+  }
+}
+
+export async function openWorkspacePreview(
+  root: string, path: string, allowsOutput: (path: string) => boolean,
+): Promise<WorkspacePreview> {
+  const format = streamFormat(path);
+  if (!format) throw new Error("不支持此预览格式");
+  const { absPath, handle, st } = await openLocalFile(root, path, allowsOutput);
+  try {
+    const current = await stat(absPath);
+    if (realpathSync(absPath) !== absPath || current.dev !== st.dev || current.ino !== st.ino) {
+      throw new Error("Preview target escapes workspace root");
+    }
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    if (streamFormat(absPath) !== format || bytesRead !== header.length || !matchesContainer(format, header)) {
+      throw new Error("文件内容与预览格式不匹配");
+    }
+    return {
+      mime: format.mime,
+      size: st.size,
+      version: [st.dev, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(":"),
+      async read(offset, length) {
+        const bytes = new Uint8Array(length);
+        const result = await handle.read(bytes, 0, length, offset);
+        if (!result.bytesRead) throw new Error("预览文件已更改");
+        return bytes.subarray(0, result.bytesRead);
+      },
+      close: () => handle.close(),
+    };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+async function readLocalFile(
+  workspaceRoot: string, inputPath: string, maxBytes: number, truncate: boolean,
+  allowsOutput?: (path: string) => boolean,
+) {
+  const { absPath, relPath, handle, st } = await openLocalFile(workspaceRoot, inputPath, allowsOutput);
+  try {
+    if (!truncate && st.size > maxBytes) throw new Error("File exceeds " + Math.round(maxBytes / (1024 * 1024)) + " MB limit");
+    const data = Buffer.alloc(Math.min(st.size, maxBytes));
+    let offset = 0;
+    while (offset < data.length) {
+      const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+      if (!bytesRead) throw new Error("File changed during read");
+      offset += bytesRead;
+    }
+    return { absPath, relPath, data, size: st.size };
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function readWorkspaceFileRaw(
   workspaceRoot: string,
   inputPath: string,
   maxBytes = MAX_FILE_UPLOAD_BYTES,
+  allowsOutput?: (path: string) => boolean,
 ): Promise<WorkspaceRawFile> {
-  const { absPath, relPath } = resolveWorkspaceInputPath(workspaceRoot, inputPath);
-  if (!existsSync(absPath)) {
-    throw new Error("File not found");
-  }
-  const st = await stat(absPath);
-  if (st.isDirectory()) {
-    throw new Error("Target path is a directory");
-  }
-  if (st.size > maxBytes) {
-    const mb = Math.round(maxBytes / (1024 * 1024));
-    throw new Error(`File exceeds ${mb} MB limit`);
-  }
-  const data = await readFile(absPath);
+  const { absPath, relPath, data } = await readLocalFile(workspaceRoot, inputPath, maxBytes, false, allowsOutput);
   const fileName = basename(absPath);
   return {
     absPath,
@@ -270,60 +354,17 @@ export async function readWorkspaceFile(
   workspaceRoot: string,
   relPath: string,
   maxBytes = 256 * 1024,
+  allowsOutput?: (path: string) => boolean,
 ): Promise<WorkspaceFileContent> {
-  if (!relPath.trim()) {
-    throw new Error("File path is required");
-  }
-  const abs = resolveInsideWorkspace(workspaceRoot, relPath);
-  const st = await stat(abs);
-  if (st.isDirectory()) {
-    throw new Error("Target path is a directory");
-  }
-
-  const readLen = Math.max(0, Math.min(st.size, maxBytes + 1));
-  let rawBuf: Buffer;
-  if (readLen === 0) {
-    rawBuf = Buffer.alloc(0);
-  } else {
-    const fh = await open(abs, "r");
-    try {
-      const buf = Buffer.alloc(readLen);
-      let totalRead = 0;
-      while (totalRead < readLen) {
-        const { bytesRead } = await fh.read(buf, totalRead, readLen - totalRead, totalRead);
-        if (bytesRead === 0) break;
-        totalRead += bytesRead;
-      }
-      rawBuf = totalRead === readLen ? buf : buf.subarray(0, totalRead);
-    } finally {
-      await fh.close();
-    }
-  }
-
-  const head = rawBuf.subarray(0, Math.min(8192, rawBuf.length));
-  const isBinary = head.includes(0);
-  const normRel = relative(realpathSync(resolve(workspaceRoot)), abs).replace(/\\/g, "/");
-
-  if (isBinary) {
-    return {
-      relPath: normRel,
-      content: "",
-      truncated: false,
-      isBinary: true,
-      size: st.size,
-      language: "plaintext",
-    };
-  }
-
-  const truncated = st.size > maxBytes || rawBuf.byteLength > maxBytes;
-  const slice = rawBuf.byteLength > maxBytes ? rawBuf.subarray(0, maxBytes) : rawBuf;
+  const file = await readLocalFile(workspaceRoot, relPath, maxBytes, true, allowsOutput);
+  const isBinary = file.data.subarray(0, 8192).includes(0);
   return {
-    relPath: normRel,
-    content: slice.toString("utf8"),
-    truncated,
-    isBinary: false,
-    size: st.size,
-    language: guessLanguage(abs),
+    relPath: file.relPath,
+    content: isBinary ? "" : file.data.toString("utf8"),
+    truncated: !isBinary && file.size > maxBytes,
+    isBinary,
+    size: file.size,
+    language: isBinary ? "plaintext" : guessLanguage(file.absPath),
   };
 }
 

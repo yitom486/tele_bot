@@ -1,42 +1,6 @@
-import { fileCitationLabel, formatFileCitations } from "@shared/file-citations";
-import {
-  extractWorkspaceFileLinks, formatLocalFileLink, isLocalPathOrFileUrl, resolveWorkspaceReference, MAX_WORKSPACE_REFERENCES,
-  workspaceRelativePath, type ReferencedWorkspaceFile,
-} from "@shared/markdown-links";
-
-/** Only opaque, in-message anchors enter Streamdown. Filenames never become Markdown links. */
-export function prepareReaderCitations(md: string, workspaceRoot?: string, streaming = false) {
-  const files = new Map<string, ReferencedWorkspaceFile>();
-  const paths = new Set<string>();
-  const reserved = md.includes("#tele-file-") ? new Set(md.match(/#tele-file-\d+/g)) : null;
-  let nextKey = 0;
-  const markdown = formatFileCitations(md, (file) => {
-    const label = fileCitationLabel(file);
-    if (streaming || !workspaceRoot || (file.purpose && file.purpose !== "output")) return label;
-    const path = workspaceRelativePath(file.path, workspaceRoot, true);
-    if (!path || /^(?:~|[a-z][a-z0-9+.-]*:)/i.test(path)) return label + "（工作区外或路径无效）";
-    if (paths.has(path) || files.size >= MAX_WORKSPACE_REFERENCES) return label;
-    let key: string;
-    do {
-      key = "#tele-file-" + nextKey++;
-    } while (reserved?.has(key));
-    paths.add(path);
-    files.set(key, { relPath: path, fileName: file.fileName, lineRange: null });
-    return "[附件](" + key + ")";
-  }, streaming);
-  // Citations and ordinary links share the same action limit. A cited image still
-  // participates in the gallery when its Markdown image is present in the same reply.
-  const footerFiles: ReferencedWorkspaceFile[] = [];
-  const referencedFiles: ReferencedWorkspaceFile[] = [];
-  for (const file of streaming ? [] : extractWorkspaceFileLinks(markdown, workspaceRoot)) {
-    if (!paths.has(file.relPath)) {
-      if (files.size + footerFiles.length >= MAX_WORKSPACE_REFERENCES) continue;
-      footerFiles.push(file);
-    }
-    referencedFiles.push(file);
-  }
-  return { markdown, files, referencedFiles, footerFiles };
-}
+import { formatFileCitations } from "@shared/file-citations";
+import { formatLocalFileLink, isLocalPathOrFileUrl, resolveWorkspaceReference } from "@shared/markdown-links";
+export { prepareReaderCitations } from "@shared/reader-citations";
 
 interface Fence {
   marker: string;
@@ -76,7 +40,7 @@ function normalizeLine(line: string, fence: Fence, workspaceRoot?: string, mathO
             const ref = resolveWorkspaceReference(url, workspaceRoot, true);
             if (ref === undefined) return full;
             if (!ref) return open + "/";
-            const path = workspaceRoot.replace(/\/+$/, "") + "/" + ref.relPath;
+            const path = ref.relPath.startsWith("/") ? ref.relPath : workspaceRoot.replace(/\/+$/, "") + "/" + ref.relPath;
             return open + path.split("/").map(encodeURIComponent).join("/").replaceAll("(", "%28").replaceAll(")", "%29");
           })
         : part;

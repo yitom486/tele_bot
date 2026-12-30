@@ -1,3 +1,5 @@
+import { streamFormat } from "@shared/preview-formats";
+
 const CODE_EXT_RE =
   /\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|c|cc|cpp|cxx|h|hpp|cs|rb|php|sh|bash|zsh|fish|ps1|sql|css|scss|sass|less|vue|svelte|astro|toml|ini|cfg|conf|env|graphql|gql|proto|diff|patch|lua|r|swift|dart|exs?|scala|zig|nix|dockerfile|makefile|gitignore|npmrc|editorconfig|example)$/i;
 
@@ -6,6 +8,8 @@ const CODE_BASENAME_RE =
 
 /** Preview offers are based on the formats supported by the workspace viewer. */
 export function workspacePreviewFormat(path: string) {
+  const stream = streamFormat(path);
+  if (stream) return stream.kind;
   if (/\.html?$/i.test(path)) return "html";
   if (/\.(?:png|jpe?g|webp|gif|svg)$/i.test(path)) return "image";
   if (/\.(?:md|markdown|mdown|mkd)$/i.test(path)) return "markdown";

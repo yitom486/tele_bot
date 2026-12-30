@@ -6,11 +6,16 @@ test("offers attachment previews only for supported workspace formats", () => {
   expect(workspacePreviewFormat("view.htm")).toBe("html");
   expect(workspacePreviewFormat("report.html")).toBe("html");
   expect(workspacePreviewFormat("image.PNG")).toBe("image");
+  expect(workspacePreviewFormat("target/gp4/demo.MP4")).toBe("video");
+  expect(workspacePreviewFormat("demo.mp4.txt")).toBe("text");
   expect(workspacePreviewFormat("brief.txt")).toBe("text");
   expect(workspacePreviewFormat("src/app.tsx")).toBe("code");
   expect(workspacePreviewFormat("sidecars/relay/main.go")).toBe("code");
   expect(workspacePreviewFormat("Dockerfile")).toBe("code");
-  expect(workspacePreviewFormat("report.pdf")).toBeNull();
+  expect(workspacePreviewFormat("report.pdf")).toBe("pdf");
+  for (const ext of ["mp3", "M4A", "wav", "ogg"]) expect(workspacePreviewFormat("music." + ext)).toBe("audio");
+  for (const ext of ["mov", "WebM"]) expect(workspacePreviewFormat("clip." + ext)).toBe("video");
+  expect(workspacePreviewFormat("report.pdf.zip")).toBeNull();
   expect(workspacePreviewFormat("report.html.zip")).toBeNull();
 });
 
