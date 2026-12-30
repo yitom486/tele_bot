@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from "react";
 import {
   ArrowLeft,
   Code2,
@@ -25,7 +25,11 @@ import {
 } from "@/hooks/use-queries";
 import { api } from "@/lib/api";
 import { useMediaDownload } from "@/hooks/use-media-download";
-import { haptic, mountPlatformBackButton } from "@/lib/platform";
+import {
+  exitPlatformFullscreen, haptic, isPlatformFullscreen, mountPlatformBackButton,
+  requestPlatformFullscreen, subscribePlatformFullscreen, supportsPlatformFullscreen,
+} from "@/lib/platform";
+import { WorkspaceHtmlPreview } from "./WorkspaceHtmlPreview";
 import { WorkspaceStreamPreview } from "./WorkspaceStreamPreview";
 import { WorkspaceCodePreview } from "./WorkspaceCodePreview";
 import { inspectHtmlPreview, workspacePreviewFormat } from "@/lib/workspace-preview";
@@ -46,20 +50,48 @@ interface WorkspaceFilePreviewProps {
 export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
   const { path, canGoBack, returnFocus, onClose, onBack } = props;
   const open = path !== null;
-  const handleNativeBack = useEffectEvent(onBack);
+  const [expanded, setExpanded] = useState(false);
+  const ownsFullscreen = useRef(false);
+  function changeExpanded(value: boolean) {
+    if (value && supportsPlatformFullscreen() && !isPlatformFullscreen()) {
+      ownsFullscreen.current = true;
+      requestPlatformFullscreen();
+    }
+    setExpanded(value);
+  }
+  useEffect(() => {
+    setExpanded(false);
+    return () => {
+      if (ownsFullscreen.current) exitPlatformFullscreen();
+      ownsFullscreen.current = false;
+    };
+  }, [path, props.sessionId]);
+  useEffect(() => {
+    if (!expanded) {
+      if (ownsFullscreen.current) exitPlatformFullscreen();
+      ownsFullscreen.current = false;
+      return;
+    }
+    return subscribePlatformFullscreen(active => {
+      if (!active) setExpanded(false);
+    });
+  }, [expanded]);
+  const handleNativeBack = useEffectEvent(() => expanded ? setExpanded(false) : onBack());
   useEffect(() => {
     if (open) return mountPlatformBackButton(() => handleNativeBack());
   }, [open]);
 
   return (
-    <Dialog open={open} onOpenChange={(visible) => { if (!visible) onClose(); }}>
+    <Dialog open={open} onOpenChange={(visible) => { if (!visible) { if (expanded) setExpanded(false); else onClose(); } }}>
       <DialogContent
         aria-describedby={undefined}
         finalFocus={() => returnFocus.current}
         showCloseButton={false}
-        className="top-0 left-0 flex h-[min(var(--app-viewport-height,100dvh),100dvh)] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 sm:top-1/2 sm:left-1/2 sm:h-[min(86dvh,52rem)] sm:max-w-5xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl"
+        className={"top-0 left-0 flex h-[min(var(--app-viewport-height,100dvh),100dvh)] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 " + (expanded
+          ? "sm:max-w-none pt-[var(--tg-effective-top-inset,0px)]"
+          : "sm:top-1/2 sm:left-1/2 sm:h-[min(86dvh,52rem)] sm:max-w-5xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl")}
       >
-        <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-2 pb-1.5 pt-[calc(0.375rem+var(--tg-effective-top-inset,0px))] sm:px-4 sm:pt-2">
+        <div className={expanded ? "hidden" : "flex shrink-0 items-center gap-1.5 border-b border-border px-2 pb-1.5 pt-[calc(0.375rem+var(--tg-effective-top-inset,0px))] sm:px-4 sm:pt-2"}>
           {canGoBack && (
             <Button size="icon" variant="ghost" className="size-11 shrink-0 sm:size-8" onClick={onBack} aria-label="上一个文件">
               <ArrowLeft />
@@ -73,15 +105,15 @@ export function WorkspaceFilePreview(props: WorkspaceFilePreviewProps) {
             关闭
           </DialogClose>
         </div>
-        {path && <WorkspaceFileContents key={JSON.stringify([props.sessionId, path])} {...props} path={path} />}
+        {path && <WorkspaceFileContents key={JSON.stringify([props.sessionId, path])} {...props} path={path} expanded={expanded} onExpand={changeExpanded} />}
       </DialogContent>
     </Dialog>
   );
 }
 
 function WorkspaceFileContents({
-  sessionId, path, fragment, onOpenFile, onQuote,
-}: Pick<WorkspaceFilePreviewProps, "sessionId" | "fragment" | "onOpenFile" | "onQuote"> & { path: string }) {
+  sessionId, path, fragment, onOpenFile, onQuote, expanded, onExpand,
+}: Pick<WorkspaceFilePreviewProps, "sessionId" | "fragment" | "onOpenFile" | "onQuote"> & { path: string; expanded: boolean; onExpand: (value: boolean) => void }) {
   const format = workspacePreviewFormat(path);
   const isHtmlFile = format === "html";
   const isSvgFile = /\.svg$/i.test(path);
@@ -155,88 +187,26 @@ function WorkspaceFileContents({
     refs.length <= 2 ? refs.join("、") : `${refs.slice(0, 2).join("、")} 等 ${refs.length} 项`;
 
   if (previewingHtml) {
-    return (
-      <>
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 sm:px-4">
-          <Button variant="ghost" size="sm" className="h-9 gap-1" onClick={() => setHtmlViewMode("source")}>
-            <Code2 /> 查看源码
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-9 gap-1"
-            disabled={exportBusy !== null}
-            onClick={() => void handleExport(false)}
-          >
-            {exportBusy === "download" ? <Loader2 className="size-3.5 animate-spin" /> : <Download />}
-            下载
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-9 gap-1"
-            disabled={exportBusy !== null}
-            onClick={() => void handleExport(true)}
-          >
-            {exportBusy === "chat" ? <Loader2 className="size-3.5 animate-spin" /> : <Send />}
-            发到聊天
-          </Button>
-          <Button variant="ghost" size="sm" className="h-9 gap-1" onClick={() => onQuote(path)}>
-            <MessageSquarePlus /> 引用到对话
-          </Button>
-          <span className="text-xs text-muted-foreground" role="status">{statusMsg}</span>
-        </div>
-        {htmlQuery.isLoading ? (
-          <div className="flex flex-1 items-center justify-center gap-2 p-5 text-sm text-muted-foreground" role="status">
-            <Loader2 className="size-4 animate-spin" />
-            正在加载页面预览…
-          </div>
-        ) : htmlQuery.isError || htmlQuery.data === undefined ? (
-          <div className="space-y-3 p-5">
-            <p className="text-sm text-muted-foreground" role="alert">
-              无法渲染此 HTML 文件（{htmlQuery.error instanceof Error ? htmlQuery.error.message : "加载失败"}）。你可以切换查看源码或直接下载。
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => void htmlQuery.refetch()}>重试</Button>
-              <Button size="sm" variant="outline" onClick={() => setHtmlViewMode("source")}>查看源码</Button>
-            </div>
-          </div>
-        ) : (
-          <>
-            {htmlInspection && htmlInspection.kind !== "standalone" && (
-              <div
-                role="status"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200"
-              >
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <Info className="size-3.5 shrink-0" />
-                  <span className="truncate">
-                    沙箱仅渲染单文件 HTML，未加载本地资源（{formatHtmlRefs(htmlInspection.refs)}）
-                  </span>
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 shrink-0 px-2 text-xs"
-                  onClick={() => setHtmlViewMode("source")}
-                >
-                  查看源码
-                </Button>
-              </div>
-            )}
-            <div className="min-h-0 flex-1 overflow-hidden bg-white pb-[max(0px,var(--tg-effective-bottom-inset,0px),env(safe-area-inset-bottom))]">
-              <iframe
-                title={path}
-                sandbox="allow-scripts"
-                referrerPolicy="no-referrer"
-                srcDoc={htmlQuery.data}
-                className="h-full w-full border-0 bg-white"
-              />
-            </div>
-          </>
-        )}
-      </>
+    if (htmlQuery.isLoading) return (
+      <p className="m-auto flex items-center gap-2 text-sm text-muted-foreground" role="status">
+        <Loader2 className="size-4 animate-spin" />正在加载页面预览…
+      </p>
     );
+    if (htmlQuery.data === undefined || !htmlInspection) return (
+      <div className="space-y-3 p-5">
+        <p className="text-sm text-muted-foreground" role="alert">无法读取 HTML 页面，文件可能已移动或超出预览大小限制。</p>
+        <Button size="sm" variant="outline" onClick={() => void htmlQuery.refetch()}>重试</Button>
+        <Button size="sm" variant="outline" onClick={() => setHtmlViewMode("source")}>查看源码</Button>
+        <Button size="sm" variant="outline" disabled={!!exportBusy} onClick={() => void handleExport(false)}>下载</Button>
+        <p role="status">{statusMsg}</p>
+      </div>
+    );
+    return <WorkspaceHtmlPreview
+      sessionId={sessionId} path={path} html={htmlQuery.data} inspection={htmlInspection}
+      expanded={expanded} onExpand={onExpand} onSource={() => setHtmlViewMode("source")}
+      onExport={handleExport} onQuote={() => onQuote(path)} exporting={!!exportBusy} status={statusMsg}
+      onRefresh={() => { setStatusMsg(""); void htmlQuery.refetch(); }}
+    />;
   }
 
   if (previewingImage || streamed) {

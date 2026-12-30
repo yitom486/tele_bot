@@ -482,10 +482,10 @@ export const api = {
   closePreview: (url: string) => fetch(url, {
     method: "DELETE", credentials: "same-origin", redirect: "error", keepalive: true, referrerPolicy: "no-referrer",
   }).catch(() => undefined),
-  readFileRawText: async (id: string, path: string): Promise<string> => {
+  readFileRawText: async (id: string, path: string, signal: AbortSignal): Promise<string> => {
     const res = await connection.fetchApi(
       `/api/sessions/${encodeURIComponent(id)}/file/raw?path=${encodeURIComponent(path)}`,
-      { headers: getAuthHeaders() },
+      { headers: getAuthHeaders(), signal },
     );
     if (!res.ok) {
       const json = (await res.json().catch(() => ({}))) as { error?: string };

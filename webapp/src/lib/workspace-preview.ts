@@ -75,9 +75,17 @@ export function inspectHtmlPreview(html: string): HtmlPreviewInspection {
     return "";
   });
 
+  for (const match of scrubbed.matchAll(/url\(\s*["']?([^)"']+?)["']?\s*\)/gi)) {
+    const url = match[1];
+    if (/\.(png|jpe?g|gif|webp|svg)(?:[?#]|$)/i.test(url)) record(url, false);
+  }
   // Skip <style> bodies before scanning <link> tags.
   scrubbed = scrubbed.replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "");
 
+  for (const match of scrubbed.matchAll(/<img\b([^>]*)>/gi)) {
+    const src = readTagAttr(match[1], "src");
+    if (src) record(src, false);
+  }
   const linkTagRe = /<link\b([^>]*)\/?>/gi;
   for (const match of scrubbed.matchAll(linkTagRe)) {
     const attrs = match[1] ?? "";

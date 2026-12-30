@@ -208,7 +208,7 @@ export function useWorkspaceFileRawText(
 ) {
   return useQuery({
     queryKey: ["workspace-file-raw-text", sessionId, relPath],
-    queryFn: () => api.readFileRawText(sessionId!, relPath!),
+    queryFn: ({ signal }) => api.readFileRawText(sessionId!, relPath!, signal),
     enabled: Boolean(enabled && sessionId && relPath),
     staleTime: 10_000,
     retry: false,

@@ -59,6 +59,13 @@ describe("inspectHtmlPreview", () => {
     expect(inspectHtmlPreview(html)).toEqual({ kind: "bundler_entry", refs: ["/src/main.tsx"] });
   });
 
+  test("recognizes local images and CSS backgrounds without treating inline data as a file", () => {
+    const html = `<style>.cover { background: url('./cover.png') }</style>
+      <img src="./figures/one.png"><img loading="lazy" src="data:image/png;base64,AA==">
+      <img src="https://example.org/s.png"><script>const example = '<img src="./ignore.jpg">'</script>`;
+    expect(inspectHtmlPreview(html)).toEqual({ kind: "local_assets", refs: ["./cover.png", "./figures/one.png"] });
+  });
+
   test("detects local relative JS/CSS assets while ignoring HTML comments", () => {
     const html = `<!doctype html><html><head>
       <!-- <script src="/src/ignored.tsx"></script> -->

@@ -20,6 +20,7 @@ import { exerciseRtcFallback } from "./mobile-webrtc";
 import { exerciseEasyTier } from "./mobile-easytier";
 import { exerciseWorkspaceScroll } from "./mobile-workspace-scroll";
 import { exerciseWorkspaceMarkdown } from "./mobile-workspace-markdown";
+import { exerciseWorkspaceHtml } from "./mobile-workspace-html";
 import { exerciseWorkspacePreview } from "./mobile-workspace-preview";
 import { exerciseWorkspaceVideo } from "./mobile-workspace-video";
 
@@ -487,6 +488,9 @@ try {
     const docPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseWorkspaceMarkdown(docPage, distDir);
     await docPage.close();
+    const htmlPage = await browser.newPage({ viewport: { width: 360, height: 716 }, isMobile: true, hasTouch: true });
+    await exerciseWorkspaceHtml(htmlPage, distDir);
+    await htmlPage.close();
     const videoPage = await browser.newPage({ viewport: { width: 360, height: 760 }, isMobile: true, hasTouch: true });
     await exerciseWorkspaceVideo(videoPage, distDir);
     await videoPage.close();
